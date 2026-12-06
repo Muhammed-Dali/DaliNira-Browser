@@ -210,7 +210,12 @@ jobs:
             build-essential bubblewrap ca-certificates cmake ffmpeg git iproute2 ninja-build nodejs python3 zstd \
             libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
             qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
-            qt6-declarative-dev libglib2.0-dev dbus
+            qt6-declarative-dev libglib2.0-dev dbus \
+            gsettings-desktop-schemas glib-networking
+          # The GNOME proxy cases need the org.gnome.system.proxy schema,
+          # which every GNOME desktop has: without it DaliNira correctly
+          # sees no GNOME proxy setting at all, and those cases cannot run.
+          test -f /usr/share/glib-2.0/schemas/org.gnome.system.proxy.gschema.xml
 
       - name: Allow unprivileged network namespaces (disposable runner)
         run: |

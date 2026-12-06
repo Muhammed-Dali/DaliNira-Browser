@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "2026-11-10.1",
+  "version": "2026-12-06.1",
   "about": "Reviewed record of DaliNira's security baseline results (scripts/security_regression_gate.py). Every case of every baseline mode with its expected status; the KNOWN_FAIL entries are UNRESOLVED vulnerabilities (security debt), not accepted risks. Change this file only in a reviewed edit with a new version: a fix turns a finding's case to PASS (the baseline reports UNEXPECTED_PASS until then); a new finding is a regression unless it is reviewed and recorded here.",
   "modes": {
     "adult-store": {
@@ -83,9 +83,6 @@
     "qt-services": {
       "cases": {
         "SERVICE-DOWNLOADS": "UNTESTED",
-        "SERVICE-FILTERS-ENV-DEAD": "PASS",
-        "SERVICE-FILTERS-ENV-PROXY": "PASS",
-        "SERVICE-FILTERS-NONE": "PASS",
         "SERVICE-NEWTAB": "UNTESTED",
         "SERVICE-PULSE": "UNTESTED",
         "SERVICE-SUGGEST-ENV-DEAD": "PASS",
@@ -202,6 +199,7 @@
     "proxy-gio": "Protected in-process GProxyResolver (DaliNira's own GIO network paths). The Gecko engine's proxy, PAC, SOCKS and WebRTC containment is covered by the browser-gecko-security-baseline-* and browser-gecko-proxy-* headless tests, which run a real Gecko engine and are not part of this gate.",
     "requireProxy": "Overrides no_proxy and local bypasses. This behavior needs separate runtime coverage.",
     "adult-store": "The switch and the blocklist only. Runtime blocking of links, redirects, frames, popups and downloads is covered with a real Gecko engine by browser-gecko-security-baseline-adult-headless.",
+    "filters-removed-20261206": "The qt-services cases SERVICE-FILTERS-* (the native DaliNira filter list download) were removed: the native filter engine and its list service were deleted in 9.0.0 (blocking is uBlock Origin's and Gecko's), so the baseline no longer drives or reports them. The other qt-services cases are unchanged.",
     "gecko-only-20261110": "Gecko is the only engine. The retired Chromium and WebKit modes (adult-chromium, proxy-chromium, webkit-files, chromium-runtime, proxy-webkit), their findings, limitations, resolutions and notes were removed with those engines; ADULT-IP-LITERAL is engine-independent and moved to adult-store; adult-webkit was renamed adult-store (cases ADULT-WK-* -> ADULT-STORE-*). The complete previous record (version 2026-11-03.5) is archive/gecko-migration-20261109/claude-final/security_known_findings.before-gecko-only.json."
   },
   "pendingReview": [],
