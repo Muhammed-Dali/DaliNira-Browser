@@ -3432,6 +3432,30 @@ int main(int argc, char *argv[]) {
   if (args == QStringList{QStringLiteral("--real-gecko-privacy-smoke")}) {
     return runRealGeckoPrivacySmoke(makePrivateDirectory(base + QStringLiteral("/rgp")));
   }
+  if (args == QStringList{QStringLiteral("--wayland-frame-seal-detection")}) {
+    // A runtime without the frame-seal patch must not be offered native
+    // Wayland (its pages stay blank); one with it may. The marker sits in the
+    // middle of the library, as in a real libxul.
+    const auto writeLibxul = [&](const QString &name, const QByteArray &middle) {
+      const QString dir = makePrivateDirectory(base + QLatin1Char('/') + name);
+      QFile file(dir + QStringLiteral("/libxul.so"));
+      if (!file.open(QIODevice::WriteOnly)) return QString();
+      file.write(QByteArray(4096, '\x7f') + middle + QByteArray(4096, '\0'));
+      return dir;
+    };
+    const QString sealed = writeLibxul(QStringLiteral("seal-yes"), QByteArrayLiteral("\0dng_frame_seal_manager_v1\0"));
+    const QString plain = writeLibxul(QStringLiteral("seal-no"), QByteArrayLiteral("\0wl_subsurface\0dng_frame_seal\0"));
+    const QString missing = makePrivateDirectory(base + QStringLiteral("/seal-missing"));
+    using dalinira::engine::GeckoRuntime;
+    if (sealed.isEmpty() || plain.isEmpty() || !GeckoRuntime::supportsWaylandFrameSeal(sealed) ||
+        GeckoRuntime::supportsWaylandFrameSeal(plain) || GeckoRuntime::supportsWaylandFrameSeal(missing) ||
+        GeckoRuntime::supportsWaylandFrameSeal(QString())) {
+      std::cerr << "FAIL Wayland frame-seal runtime detection" << std::endl;
+      return 1;
+    }
+    std::cout << "PASS Wayland frame-seal runtime detection (sealed, unsealed, missing, empty)" << std::endl;
+    return 0;
+  }
   if (args == QStringList{QStringLiteral("--software-display-environment")}) {
     checkLaunchEnvironment();
     std::cout << "PASS sealed software-X11 environment isolation; no host or engine launched" << std::endl;

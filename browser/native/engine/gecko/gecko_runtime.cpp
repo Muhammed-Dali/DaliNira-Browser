@@ -6,6 +6,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 
+#include <algorithm>
+#include <functional>
+#include <string_view>
+
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -221,6 +225,22 @@ QString GeckoRuntime::standardFontsRoot() {
   if (executablePath.isEmpty()) return {};
   const QString root = QFileInfo(QFileInfo(executablePath).absolutePath() + QStringLiteral("/fonts-standard")).canonicalFilePath();
   return !root.isEmpty() && QFileInfo(root).isDir() ? root : QString();
+}
+
+bool GeckoRuntime::supportsWaylandFrameSeal(const QString &greDirectory) {
+  if (greDirectory.isEmpty()) return false;
+  QFile library(QDir(greDirectory).filePath(QStringLiteral("libxul.so")));
+  if (!library.open(QIODevice::ReadOnly) || library.size() <= 0) return false;
+  const uchar *bytes = library.map(0, library.size());
+  if (!bytes) return false;
+  // The protocol's interface name is compiled into libxul only by the patch
+  // (wl_interface name and the registry bind in nsWaylandDisplay).
+  static constexpr std::string_view kMarker = "dng_frame_seal_manager_v1";
+  const auto *begin = reinterpret_cast<const char *>(bytes);
+  const auto *end = begin + library.size();
+  const bool found = std::search(begin, end, std::boyer_moore_horspool_searcher(kMarker.begin(), kMarker.end())) != end;
+  library.unmap(const_cast<uchar *>(bytes));
+  return found;
 }
 
 }  // namespace dalinira::engine

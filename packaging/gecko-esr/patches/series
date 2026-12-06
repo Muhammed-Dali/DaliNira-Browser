@@ -1,0 +1,3 @@
+# DaliNira Gecko patches, applied in this order by tools/build_gecko_esr.sh.
+# SHA256  FILE
+b609174b51d20c99dfe0ca1398c72ab8dc5e3f13f1402ad893bfd3f0d5df0d78  0001-dalinira-wayland-frame-seal-v2.patch

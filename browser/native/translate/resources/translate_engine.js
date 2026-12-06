@@ -368,7 +368,10 @@
 
       let count = 0;
       while (walker.nextNode() && count < 10) {
-        sampleText += ' ' + walker.currentNode.nodeValue.trim();
+        // The page's own language: a node this runtime translated is sampled
+        // by its original text, never by the translation.
+        const original = originalTexts.get(walker.currentNode);
+        sampleText += ' ' + (original !== undefined ? original : walker.currentNode.nodeValue).trim();
         count++;
         if (sampleText.length > 500) break;
       }
@@ -565,6 +568,12 @@
     },
 
     reset: function () {
+      // The browser resets on every URL change, including in-page ones (#anchor
+      // links, pushState) that keep this document. Dropping the node map while
+      // the page still shows translations left it translated with nothing to
+      // restore, and the next detection read the translated text as the source
+      // language ("Turkish -> Turkish"). Put the original text back first.
+      if (isTranslating || nodeMap.size > 0) this.restoreOriginal();
       this.stopObserving();
       nodeMap.clear();
       pendingNewNodes.clear();

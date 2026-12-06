@@ -540,6 +540,8 @@ inline QString translateEngineScript() {
     },
 
     reset: function () {
+      // Same-document navigations reset too: restore before forgetting.
+      if (isTranslating || nodeMap.size > 0) this.restoreOriginal();
       this.stopObserving();
       nodeMap.clear();
       pendingNewNodes.clear();

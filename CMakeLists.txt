@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(DaliNiraBrowser VERSION 9.0.1 LANGUAGES CXX)
+project(DaliNiraBrowser VERSION 9.0.2 LANGUAGES CXX)
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
   set(CMAKE_INSTALL_PREFIX "/usr" CACHE PATH "Default install prefix" FORCE)
@@ -525,6 +525,10 @@ if(DALINIRA_BUILD_TESTS)
   add_test(NAME browser-gecko-web-app-identity-protocol
     COMMAND dalinira-browser-gecko-adapter-test --web-app-identity-protocol)
   set_tests_properties(browser-gecko-web-app-identity-protocol PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 20)
+  add_test(NAME browser-gecko-wayland-frame-seal-detection
+    COMMAND dalinira-browser-gecko-adapter-test --wayland-frame-seal-detection)
+  set_tests_properties(browser-gecko-wayland-frame-seal-detection PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 20)
   add_test(NAME browser-gecko-software-display-environment
     COMMAND dalinira-browser-gecko-adapter-test --software-display-environment)
@@ -3205,7 +3209,7 @@ endforeach()
 # test commands are not packaged: the tests that drive a real Gecko host
 # through them cannot run and are disabled (reported "Not Run (Disabled)").
 if(NOT DALINIRA_GECKO_TEST_HOOKS)
-  set(DALINIRA_GECKO_HOST_FREE_TESTS browser-gecko-adapter browser-gecko-extension-action-protocol browser-gecko-extension-registry browser-gecko-extension-store-protocol browser-gecko-software-display-environment browser-gecko-translation-negotiation
+  set(DALINIRA_GECKO_HOST_FREE_TESTS browser-gecko-adapter browser-gecko-extension-action-protocol browser-gecko-extension-registry browser-gecko-extension-store-protocol browser-gecko-software-display-environment browser-gecko-wayland-frame-seal-detection browser-gecko-translation-negotiation
     browser-gecko-startup-visibility-unit browser-gecko-site-cookie-default-unit
     browser-gecko-focus-handoff browser-gecko-startup-cancellation-sealed browser-gecko-startup-x11-fixture-sealed
     browser-gecko-navigation-confirmation-unit browser-gecko-audio-boundary-unit browser-gecko-host-package-no-test-hooks

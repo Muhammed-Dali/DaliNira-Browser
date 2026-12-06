@@ -6,7 +6,7 @@ on:
       release_tag:
         description: Published release to submit as dalinira-bin
         required: true
-        default: v9.0.1
+        default: v9.0.2
         type: string
 
 permissions:

@@ -959,15 +959,8 @@ void BrowserWindow::setupUi() {
   zoomButton_->hide();
   navLayout->addWidget(zoomButton_);
 
-  findButton_ = new QToolButton(navBar_);
-  findButton_->setObjectName(QStringLiteral("findInPageButton"));
-  findButton_->setIcon(BrowserIcons::icon(BrowserIcon::FindInPage));
-  findButton_->setToolTip(I18n::text(QStringLiteral("toolbar.find_in_page")));
-  configureNavigationButton(findButton_);
-  connect(findButton_, &QToolButton::clicked, this, &BrowserWindow::showFindBar);
-  // The find popup hangs under this button; follow it when the toolbar reflows.
-  findButton_->installEventFilter(this);
-  navLayout->addWidget(findButton_);
+  // Find in page has no toolbar button: it is not an extension. It opens
+  // from Ctrl+F and the main menu ("Find in page…").
 
   auto *siteProtection = services_.profileService ? services_.profileService->siteProtection() : nullptr;
 
@@ -1732,9 +1725,6 @@ void BrowserWindow::retranslateUi() {
     translateAction_->setToolTip(I18n::text(QStringLiteral("toolbar.translate_page")));
   }
   updateInstallAppAction();
-  if (findButton_) {
-    findButton_->setToolTip(I18n::text(QStringLiteral("toolbar.find_in_page")));
-  }
   if (passwordsBtn_) {
     passwordsBtn_->setToolTip(QStringLiteral("Lang Password"));
   }
@@ -2028,10 +2018,17 @@ void BrowserWindow::wireEngineViewSignals(dalinira::engine::EngineView *engineVi
         updateBookmarkBarVisibility();
         updateExtensionAction();
       }
-      if (urlActuallyChanged) {
+      // A #fragment jump stays in the same document: keep a translated page
+      // translated (as Chrome does) instead of resetting it.
+      const bool fragmentOnly = urlActuallyChanged && previousUrl.isValid() &&
+          previousUrl.adjusted(QUrl::RemoveFragment) == tabs_[idx].url.adjusted(QUrl::RemoveFragment);
+      auto *translator = tabs_[idx].translator.data();
+      if (fragmentOnly && translator && translator->state() == PageTranslator::State::Translated) {
+        translator->handleSpaNavigation(tabs_[idx].url);
+      } else if (urlActuallyChanged) {
         if (tabStrip_ && tabStrip_->currentIndex() == idx) dismissTranslateBubble();
         tabs_[idx].translationOffered = false;
-        if (tabs_[idx].translator) tabs_[idx].translator->reset();
+        if (translator) translator->reset();
       }
     }
   });
@@ -7566,11 +7563,6 @@ bool BrowserWindow::eventFilter(QObject *watched, QEvent *event) {
                             std::clamp(popup->y(), available.top(), std::max(available.top(), available.bottom() - popup->height() + 1)));
       popup->move(position);
     }
-  }
-
-  if (watched == findButton_ && (event->type() == QEvent::Move || event->type() == QEvent::Resize ||
-                                 event->type() == QEvent::Show || event->type() == QEvent::Hide)) {
-    if (findBar_ && findBar_->isVisible()) updateFindBarPosition();
   }
 
   if (event->type() == QEvent::MouseButtonRelease &&

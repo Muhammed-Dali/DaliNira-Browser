@@ -43,9 +43,6 @@ void BrowserWindow::showFindBar() {
             this, &BrowserWindow::hideFindBar);
   }
   const bool reopening = findBar_->isHidden();
-  // As in Chrome, the find button is in the toolbar only while the bar is
-  // open (Ctrl+F, the menu); the bar hangs under it.
-  if (findButton_) findButton_->show();
   findBar_->refreshAppearance();
   keepOverlayAboveNativePage(findBar_);
   updateFindBarPosition();
@@ -87,7 +84,6 @@ void BrowserWindow::hideFindBar() {
   if (findBar_) {
     findBar_->hide();
   }
-  if (findButton_) findButton_->hide();
   handleClearFind();
   if (auto *engineView = currentEngineView()) {
     engineView->setFocus(Qt::ShortcutFocusReason);
@@ -101,16 +97,14 @@ void BrowserWindow::updateFindBarPosition() {
   const int availableWidth = std::max(220, width() - horizontalMargin * 2);
   const int popupWidth = std::min(findBar_->sizeHint().width(), availableWidth);
   const int popupHeight = findBar_->sizeHint().height();
-  const int navBottom = navigationInSidePanel() && findButton_ && findButton_->isVisible()
-      ? findButton_->mapTo(this, QPoint(0, findButton_->height())).y()
-      : navBar_ ? navBar_->mapTo(this, QPoint(0, navBar_->height())).y() : 80;
+  // With the navigation in the side panel the toolbar is not above the page:
+  // the bar then sits at the top of the window.
+  const int navBottom = navBar_ && !navigationInSidePanel()
+      ? navBar_->mapTo(this, QPoint(0, navBar_->height())).y()
+      : 0;
   const int top = std::min(std::max(0, height() - popupHeight), navBottom + verticalGap);
-  // Hang under the toolbar's find button like the other toolbar popups, but
-  // never past the window edge (narrow windows, button hidden in fullscreen).
-  int rightEdge = width() - horizontalMargin;
-  if (findButton_ && findButton_->isVisible()) {
-    rightEdge = std::min(rightEdge, findButton_->mapTo(this, QPoint(findButton_->width(), 0)).x());
-  }
+  // Top-right corner under the toolbar, never past the window edge.
+  const int rightEdge = width() - horizontalMargin;
   const int left = std::clamp(rightEdge - popupWidth, horizontalMargin,
                               std::max(horizontalMargin, width() - horizontalMargin - popupWidth));
   findBar_->setGeometry(left, top, popupWidth, popupHeight);

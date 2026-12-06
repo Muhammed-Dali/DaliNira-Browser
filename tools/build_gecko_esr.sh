@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Build DaliNira's dedicated Gecko runtime (Firefox ESR, unmodified upstream
-# source) from the pinned, signature-verified source archive.
+# Build DaliNira's dedicated Gecko runtime (Firefox ESR) from the pinned,
+# signature-verified source archive plus the hash-pinned DaliNira patches in
+# packaging/gecko-esr/patches (the Wayland frame seal for native Wayland).
 #
 #   tools/build_gecko_esr.sh [--release] LABEL WORKDIR
 #
@@ -20,6 +21,8 @@
 #   python3 scripts/system-health-guard.py --state STATE --timeout SECONDS -- \
 #       tools/build_gecko_esr.sh a WORKDIR
 set -euo pipefail
+# Bash regex ranges such as [a-z] follow the locale; under tr_TR they miss 'i'.
+export LC_ALL=C
 
 release=false
 if [[ "${1:-}" == --release ]]; then
@@ -71,6 +74,25 @@ mkdir -- "$root" || { echo "$root must be a new build directory" >&2; exit 4; }
 mkdir -p "$root/home" "$root/state"
 tar -C "$root" -xf "$archive"
 src="$root/firefox-153.7.0"
+
+# DaliNira's own patches, in packaging/gecko-esr/patches/series order. Each
+# line is "SHA256  FILE"; a patch whose hash differs from its line is refused,
+# and every hunk must apply exactly (no fuzz), so all builders patch the same
+# source.
+series="$recipe/patches/series"
+if [[ -f "$series" ]]; then
+  while read -r patch_sha patch_name; do
+    [[ -z "${patch_sha:-}" || "$patch_sha" == \#* ]] && continue
+    patch_file="$recipe/patches/$patch_name"
+    [[ "$patch_name" =~ ^[A-Za-z0-9._-]+\.patch$ && -f "$patch_file" ]] ||
+      { echo "missing or invalid patch: $patch_name" >&2; exit 3; }
+    [ "$(sha256sum "$patch_file" | cut -d' ' -f1)" = "$patch_sha" ] ||
+      { echo "patch hash differs from the series pin: $patch_name" >&2; exit 3; }
+    patch -d "$src" -p1 --fuzz=0 --no-backup-if-mismatch --batch --quiet < "$patch_file" ||
+      { echo "patch does not apply exactly: $patch_name" >&2; exit 3; }
+    echo "applied $patch_name"
+  done < "$series"
+fi
 cp "$recipe/mozconfig" "$root/mozconfig.recipe"
 printf '. %q\nmk_add_options MOZ_OBJDIR=%q\n' "$root/mozconfig.recipe" "$root/obj" > "$root/mozconfig"
 

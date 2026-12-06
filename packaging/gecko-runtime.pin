@@ -1,0 +1,6 @@
+# The reviewed Gecko runtime archive that development builds download
+# (scripts/fetch-gecko-runtime.sh). Keep it equal to the published release
+# asset and to the GitHub variables DALINIRA_GECKO_RUNTIME_URL / _SHA256;
+# the extracted runtime must also match packaging/gecko-release.json.
+url=https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/gecko-runtime-153.7.0esr/dalinira-gecko-runtime-153.7.0esr-x86_64.tar.zst
+sha256=9d369344825f670eec8762e410c0746a228f06c25cc2794c8b0d0b4ba39f95c2

@@ -1,0 +1,940 @@
+diff --color -ruN a/gfx/layers/wr/RenderRootTypes.cpp b/gfx/layers/wr/RenderRootTypes.cpp
+--- a/gfx/layers/wr/RenderRootTypes.cpp
++++ b/gfx/layers/wr/RenderRootTypes.cpp
+@@ -22,6 +22,7 @@
+   WriteParam(aWriter, aParam.mSmallShmems);
+   WriteParam(aWriter, std::move(aParam.mLargeShmems));
+   WriteParam(aWriter, aParam.mScrollData);
++  WriteParam(aWriter, aParam.mDngInnerWindowId);
+ }
+ 
+ bool ParamTraits<DisplayListData>::Read(IPC::MessageReader* aReader,
+@@ -35,7 +36,8 @@
+          ReadParam(aReader, &aResult->mResourceUpdates) &&
+          ReadParam(aReader, &aResult->mSmallShmems) &&
+          ReadParam(aReader, &aResult->mLargeShmems) &&
+-         ReadParam(aReader, &aResult->mScrollData);
++         ReadParam(aReader, &aResult->mScrollData) &&
++         ReadParam(aReader, &aResult->mDngInnerWindowId);
+ }
+ 
+ static void WriteScrollUpdates(IPC::MessageWriter* aWriter,
+diff --color -ruN a/gfx/layers/wr/RenderRootTypes.h b/gfx/layers/wr/RenderRootTypes.h
+--- a/gfx/layers/wr/RenderRootTypes.h
++++ b/gfx/layers/wr/RenderRootTypes.h
+@@ -25,6 +25,7 @@
+   nsTArray<RefCountedShmem> mSmallShmems;
+   nsTArray<mozilla::ipc::Shmem> mLargeShmems;
+   Maybe<WebRenderScrollData> mScrollData;
++  uint64_t mDngInnerWindowId = 0;
+ };
+ 
+ struct TransactionData {
+diff --color -ruN a/gfx/layers/wr/WebRenderBridgeParent.cpp b/gfx/layers/wr/WebRenderBridgeParent.cpp
+--- a/gfx/layers/wr/WebRenderBridgeParent.cpp
++++ b/gfx/layers/wr/WebRenderBridgeParent.cpp
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "mozilla/layers/WebRenderBridgeParent.h"
++#include "mozilla/webrender/DngFrameProvenance.h"
+ 
+ #include "mozmemory.h"
+ #include "CompositableHost.h"
+@@ -543,6 +544,9 @@
+       IsRootWebRenderBridgeParent());
+ 
+   mDestroyed = true;
++  if (IsRootWebRenderBridgeParent()) {
++    wr::DngFrameProvenance::UnregisterRoot(mPipelineId);
++  }
+   if (mRemoteTextureTxnScheduler) {
+     mRemoteTextureTxnScheduler = nullptr;
+   }
+@@ -1331,6 +1335,7 @@
+   aTxn.SetDisplayList(aWrEpoch, mLateInit->mIdNamespace, pipelineId, aDLDesc,
+                       dlItems, dlSpatialTreeData);
+ 
++
+   if (aRenderOffscreen) {
+     aTxn.RenderOffscreen(pipelineId);
+     aTxn.RemovePipeline(pipelineId);
+@@ -1446,6 +1451,21 @@
+   // sent to WebRender, so that the UpdateHitTestingTree call is guaranteed to
+   // be in the updater queue at the time that the scene swap completes.
+   if (aDisplayList.mScrollData) {
++    if (IsRootWebRenderBridgeParent() && !aRenderOffscreen &&
++        aDisplayList.mDLItems && aDisplayList.mDLSpatialTree) {
++      std::vector<uint64_t> embedded;
++      const auto& scroll = aDisplayList.mScrollData.ref();
++      for (size_t i = 0; i < scroll.GetLayerCount(); ++i) {
++        if (const auto* layer = scroll.GetLayerData(i)) {
++          if (Maybe<LayersId> ref = layer->GetReferentId();
++              ref && ref->IsValid()) {
++            embedded.push_back(uint64_t(*ref));
++          }
++        }
++      }
++      wr::DngFrameProvenance::NoteRootDisplayList(mPipelineId, aWrEpoch,
++                                                  std::move(embedded));
++    }
+     UpdateAPZScrollData(aWrEpoch, std::move(aDisplayList.mScrollData.ref()));
+   }
+ 
+@@ -1456,6 +1476,13 @@
+   success =
+       ProcessWebRenderParentCommands(aDisplayList.mCommands, txn) && success;
+ 
++  if (aDisplayList.mDLItems && aDisplayList.mDLSpatialTree &&
++      !IsRootWebRenderBridgeParent() && !aRenderOffscreen) {
++    wr::DngFrameProvenance::NoteDisplayList(
++        mPipelineId, aWrEpoch,
++        gfx::RoundedToInt(aDisplayList.mRect).Size().ToUnknownSize(),
++        aDisplayList.mDngInnerWindowId);
++  }
+   if (aDisplayList.mDLItems && aDisplayList.mDLSpatialTree) {
+     success = SetDisplayList(
+                   aDisplayList.mRect, std::move(aDisplayList.mDLItems.ref()),
+diff --color -ruN a/gfx/layers/wr/WebRenderLayerManager.cpp b/gfx/layers/wr/WebRenderLayerManager.cpp
+--- a/gfx/layers/wr/WebRenderLayerManager.cpp
++++ b/gfx/layers/wr/WebRenderLayerManager.cpp
+@@ -17,6 +17,8 @@
+ #include "mozilla/layers/WebRenderBridgeChild.h"
+ #include "mozilla/PerfStats.h"
+ #include "nsDisplayList.h"
++#include "nsPresContext.h"
++#include "mozilla/dom/Document.h"
+ #include "nsLayoutUtils.h"
+ #include "WebRenderCanvasRenderer.h"
+ #include "LayerUserData.h"
+@@ -462,6 +464,13 @@
+     dlData.mRect =
+         LayoutDeviceRect(LayoutDevicePoint(), LayoutDeviceSize(size));
+     dlData.mScrollData.emplace(std::move(mScrollData));
++    if (aDisplayListBuilder) {
++      if (nsIFrame* rootFrame = aDisplayListBuilder->RootReferenceFrame()) {
++        if (dom::Document* doc = rootFrame->PresContext()->Document()) {
++          dlData.mDngInnerWindowId = doc->InnerWindowID();
++        }
++      }
++    }
+     dlData.mDLDesc.gecko_display_list_type =
+         aDisplayListBuilder && aDisplayListBuilder->PartialBuildFailed()
+             ? wr::GeckoDisplayListType::Full(aGeckoDLBuildTime)
+diff --color -ruN a/gfx/webrender_bindings/DngFrameProvenance.cpp b/gfx/webrender_bindings/DngFrameProvenance.cpp
+--- a/gfx/webrender_bindings/DngFrameProvenance.cpp
++++ b/gfx/webrender_bindings/DngFrameProvenance.cpp
+@@ -0,0 +1,216 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "DngFrameProvenance.h"
++
++#include <deque>
++#include <unordered_map>
++#include <utility>
++
++#include "mozilla/StaticMutex.h"
++
++namespace mozilla::wr {
++
++namespace {
++
++constexpr size_t kEpochsPerPipeline = 64;
++constexpr size_t kMaxPipelines = 512;
++
++struct EpochRecord {
++  uint32_t epoch;
++  gfx::IntSize size;
++  uint64_t document;
++};
++
++struct Entry {
++  std::deque<EpochRecord> sizes;
++};
++
++struct RootEpochRecord {
++  uint32_t epoch;
++  std::vector<uint64_t> embedded;
++};
++
++struct RootEntry {
++  std::deque<RootEpochRecord> epochs;
++};
++
++StaticMutex sMutex MOZ_UNANNOTATED;
++std::unordered_map<uint64_t, Entry>* sTopLevel = nullptr;
++std::unordered_map<uint64_t, RootEntry>* sRoots = nullptr;
++
++std::unordered_map<uint64_t, Entry>& Map() {
++  if (!sTopLevel) {
++    sTopLevel = new std::unordered_map<uint64_t, Entry>();
++  }
++  return *sTopLevel;
++}
++
++std::unordered_map<uint64_t, RootEntry>& Roots() {
++  if (!sRoots) {
++    sRoots = new std::unordered_map<uint64_t, RootEntry>();
++  }
++  return *sRoots;
++}
++
++}  // namespace
++
++void DngFrameProvenance::RegisterTopLevel(layers::LayersId aLayersId) {
++  StaticMutexAutoLock lock(sMutex);
++  auto& map = Map();
++  if (map.size() >= kMaxPipelines) {
++    return;
++  }
++  map[uint64_t(aLayersId)];
++}
++
++void DngFrameProvenance::UnregisterTopLevel(layers::LayersId aLayersId) {
++  StaticMutexAutoLock lock(sMutex);
++  Map().erase(uint64_t(aLayersId));
++}
++
++void DngFrameProvenance::NoteDisplayList(const PipelineId& aPipeline,
++                                         const Epoch& aEpoch,
++                                         const gfx::IntSize& aSize,
++                                         uint64_t aDocument) {
++  StaticMutexAutoLock lock(sMutex);
++  auto& map = Map();
++  auto found = map.find(AsUint64(aPipeline));
++  if (found == map.end()) {
++    return;
++  }
++  auto& sizes = found->second.sizes;
++  if (!sizes.empty() && sizes.back().epoch == aEpoch.mHandle) {
++    sizes.back() = {aEpoch.mHandle, aSize, aDocument};
++    return;
++  }
++  sizes.push_back({aEpoch.mHandle, aSize, aDocument});
++  while (sizes.size() > kEpochsPerPipeline) {
++    sizes.pop_front();
++  }
++}
++
++void DngFrameProvenance::NoteRootDisplayList(
++    const PipelineId& aPipeline, const Epoch& aEpoch,
++    std::vector<uint64_t> aEmbeddedLayers) {
++  StaticMutexAutoLock lock(sMutex);
++  auto& roots = Roots();
++  const uint64_t key = AsUint64(aPipeline);
++  if (roots.find(key) == roots.end() && roots.size() >= kMaxPipelines) {
++    return;
++  }
++  auto& epochs = roots[key].epochs;
++  if (!epochs.empty() && epochs.back().epoch == aEpoch.mHandle) {
++    epochs.back().embedded = std::move(aEmbeddedLayers);
++    return;
++  }
++  epochs.push_back({aEpoch.mHandle, std::move(aEmbeddedLayers)});
++  while (epochs.size() > kEpochsPerPipeline) {
++    epochs.pop_front();
++  }
++}
++
++void DngFrameProvenance::UnregisterRoot(const PipelineId& aPipeline) {
++  StaticMutexAutoLock lock(sMutex);
++  Roots().erase(AsUint64(aPipeline));
++}
++
++DngFrameProvenance::Rendered DngFrameProvenance::RenderedContent(
++    const WrPipelineInfo& aInfo) {
++  StaticMutexAutoLock lock(sMutex);
++  auto& map = Map();
++  auto& roots = Roots();
++
++  // Locate the rendered root pipeline(s) for this frame and collect only the
++  // top-level content pipelines actually embedded in their display lists.
++  // WebRender's scene.pipeline_epochs retains inactive/background tabs until
++  // destruction, so iterating all epochs would falsely conflict whenever a
++  // window holds more than one tab.
++  std::vector<uint64_t> embedded;
++  bool foundRoot = false;
++  for (const WrPipelineEpoch& rendered : aInfo.epochs) {
++    auto rootIt = roots.find(AsUint64(rendered.pipeline_id));
++    if (rootIt == roots.end()) {
++      continue;
++    }
++    const RootEpochRecord* rootRec = nullptr;
++    for (const auto& candidate : rootIt->second.epochs) {
++      if (candidate.epoch == rendered.epoch.mHandle) {
++        rootRec = &candidate;
++      }
++    }
++    if (!rootRec) {
++      return Rendered();
++    }
++    foundRoot = true;
++    for (uint64_t id : rootRec->embedded) {
++      if (map.find(id) != map.end()) {
++        embedded.push_back(id);
++      }
++    }
++  }
++
++  Rendered result;
++  bool any = false;
++  if (foundRoot) {
++    if (embedded.empty()) {
++      return Rendered();
++    }
++    for (uint64_t targetId : embedded) {
++      auto found = map.find(targetId);
++      if (found == map.end()) {
++        return Rendered();
++      }
++      const WrPipelineEpoch* rendered = nullptr;
++      for (const WrPipelineEpoch& ep : aInfo.epochs) {
++        if (AsUint64(ep.pipeline_id) == targetId) {
++          rendered = &ep;
++          break;
++        }
++      }
++      if (!rendered) {
++        return Rendered();
++      }
++      const EpochRecord* record = nullptr;
++      for (const auto& candidate : found->second.sizes) {
++        if (candidate.epoch == rendered->epoch.mHandle) {
++          record = &candidate;
++        }
++      }
++      if (!record || record->size.IsEmpty() || !record->document ||
++          (any && (record->size != result.mSize ||
++                   record->document != result.mDocument))) {
++        return Rendered();
++      }
++      result.mSize = record->size;
++      result.mDocument = record->document;
++      any = true;
++    }
++    return any ? result : Rendered();
++  }
++
++  for (const WrPipelineEpoch& rendered : aInfo.epochs) {
++    auto found = map.find(AsUint64(rendered.pipeline_id));
++    if (found == map.end()) {
++      continue;
++    }
++    const EpochRecord* record = nullptr;
++    for (const auto& candidate : found->second.sizes) {
++      if (candidate.epoch == rendered.epoch.mHandle) {
++        record = &candidate;
++      }
++    }
++    if (!record || record->size.IsEmpty() || !record->document ||
++        (any && (record->size != result.mSize ||
++                 record->document != result.mDocument))) {
++      return Rendered();
++    }
++    result.mSize = record->size;
++    result.mDocument = record->document;
++    any = true;
++  }
++  return any ? result : Rendered();
++}
++
++}  // namespace mozilla::wr
+diff --color -ruN a/gfx/webrender_bindings/DngFrameProvenance.h b/gfx/webrender_bindings/DngFrameProvenance.h
+--- a/gfx/webrender_bindings/DngFrameProvenance.h
++++ b/gfx/webrender_bindings/DngFrameProvenance.h
+@@ -0,0 +1,44 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#ifndef MOZILLA_GFX_DNGFRAMEPROVENANCE_H
++#define MOZILLA_GFX_DNGFRAMEPROVENANCE_H
++
++#include <vector>
++
++#include "mozilla/gfx/Point.h"
++#include "mozilla/layers/LayersTypes.h"
++#include "mozilla/webrender/WebRenderTypes.h"
++
++namespace mozilla::wr {
++
++// DaliNira: which device size the rendered top-level content was laid out
++// for. Top-level remote browsers are registered from the parent process main
++// thread; display-list sizes (and which top-level content layers each root
++// display list embeds) are recorded on the compositor thread; the renderer
++// resolves the size/document of the top-level content actually rendered in
++// the frame.
++class DngFrameProvenance final {
++ public:
++  static void RegisterTopLevel(layers::LayersId aLayersId);
++  static void UnregisterTopLevel(layers::LayersId aLayersId);
++  static void NoteDisplayList(const PipelineId& aPipeline, const Epoch& aEpoch,
++                              const gfx::IntSize& aSize, uint64_t aDocument);
++  static void NoteRootDisplayList(const PipelineId& aPipeline,
++                                  const Epoch& aEpoch,
++                                  std::vector<uint64_t> aEmbeddedLayers);
++  static void UnregisterRoot(const PipelineId& aPipeline);
++  struct Rendered {
++    gfx::IntSize mSize;
++    uint64_t mDocument = 0;
++  };
++  // Size and document shared by every rendered top-level content pipeline
++  // embedded in the frame's root display list; empty when there is none,
++  // they disagree, or an epoch is unknown.
++  static Rendered RenderedContent(const WrPipelineInfo& aInfo);
++};
++
++}  // namespace mozilla::wr
++
++#endif
+diff --color -ruN a/gfx/webrender_bindings/moz.build b/gfx/webrender_bindings/moz.build
+--- a/gfx/webrender_bindings/moz.build
++++ b/gfx/webrender_bindings/moz.build
+@@ -6,6 +6,7 @@
+     BUG_COMPONENT = ("Core", "Graphics: WebRender")
+ 
+ EXPORTS.mozilla.webrender += [
++    "DngFrameProvenance.h",
+     "RenderBufferTextureHost.h",
+     "RenderCompositor.h",
+     "RenderCompositorEGL.h",
+@@ -29,6 +30,7 @@
+ ]
+ 
+ UNIFIED_SOURCES += [
++    "DngFrameProvenance.cpp",
+     "Moz2DImageRenderer.cpp",
+     "RenderBufferTextureHost.cpp",
+     "RenderCompositor.cpp",
+diff --color -ruN a/gfx/webrender_bindings/RenderCompositorEGL.cpp b/gfx/webrender_bindings/RenderCompositorEGL.cpp
+--- a/gfx/webrender_bindings/RenderCompositorEGL.cpp
++++ b/gfx/webrender_bindings/RenderCompositorEGL.cpp
+@@ -19,6 +19,9 @@
+ #  include "mozilla/WidgetUtilsGtk.h"
+ #  include "mozilla/widget/GtkCompositorWidget.h"
+ #endif
++#ifdef MOZ_WAYLAND
++#  include "mozilla/widget/WaylandSurface.h"  // DaliNira: SealNextCommitLocked
++#endif
+ 
+ #ifdef MOZ_WIDGET_ANDROID
+ #  include "mozilla/java/GeckoSurfaceTextureWrappers.h"
+@@ -178,6 +181,18 @@
+   if (auto* gtkWidget = mWidget->AsGTK()) {
+     lock = gtkWidget->LockSurface();
+   }
++  // DaliNira: eglSwapBuffers attaches and commits the rendered buffer on
++  // this surface; seal that very commit (protocol v2 seal_next_commit) with
++  // the provenance RendererOGL recorded for this frame. Same thread, same
++  // connection, surface lock held: seal -> attach -> commit in order.
++  if (lock) {
++    if (widget::WaylandSurface* surface = lock->GetWaylandSurface()) {
++      surface->SealNextCommitLocked(*lock, mWidget->DngContentWidth(),
++                                    mWidget->DngContentHeight(),
++                                    mWidget->DngDocument(),
++                                    mWidget->DngFrame());
++    }
++  }
+ #endif
+   gl()->SwapBuffers();
+   return frameId;
+diff --color -ruN a/gfx/webrender_bindings/RendererOGL.cpp b/gfx/webrender_bindings/RendererOGL.cpp
+--- a/gfx/webrender_bindings/RendererOGL.cpp
++++ b/gfx/webrender_bindings/RendererOGL.cpp
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "RendererOGL.h"
++#include "DngFrameProvenance.h"
+ 
+ #include "base/task.h"
+ #include "GLContext.h"
+@@ -243,6 +244,11 @@
+       wr_renderer_render(mRenderer, size.width, size.height, bufferAge,
+                          aOutStats, &dirtyRects, &didRasterize);
+   FlushPipelineInfo();
++  if (widget::CompositorWidget* dngWidget = mCompositor->GetWidget()) {
++    auto content = DngFrameProvenance::RenderedContent(mLastPipelineInfo->Raw());
++    dngWidget->SetDngFrameProvenance(content.mSize.width, content.mSize.height,
++                                     content.mDocument, ++mDngFrame);
++  }
+ 
+   // Track whether any tiles were rasterized for reftest support.
+   // Use OR to accumulate - once rasterization is detected, keep it set
+diff --color -ruN a/gfx/webrender_bindings/RendererOGL.h b/gfx/webrender_bindings/RendererOGL.h
+--- a/gfx/webrender_bindings/RendererOGL.h
++++ b/gfx/webrender_bindings/RendererOGL.h
+@@ -194,6 +194,7 @@
+   std::unordered_map<uint64_t, wr::Epoch> mContentPipelineEpochs;
+ 
+   RefPtr<WebRenderPipelineInfo> mLastPipelineInfo;
++  uint64_t mDngFrame = 0;
+ 
+   // Tracks whether the last render rasterized any tiles.
+   // Used by reftest to verify no rasterization occurred.
+diff --color -ruN a/layout/ipc/RemoteLayerTreeOwner.cpp b/layout/ipc/RemoteLayerTreeOwner.cpp
+--- a/layout/ipc/RemoteLayerTreeOwner.cpp
++++ b/layout/ipc/RemoteLayerTreeOwner.cpp
+@@ -23,6 +23,7 @@
+ #include "nsIWidget.h"
+ #include "nsStyleStructInlines.h"
+ #include "nsSubDocumentFrame.h"
++#include "mozilla/webrender/DngFrameProvenance.h"
+ 
+ using namespace mozilla::dom;
+ using namespace mozilla::gfx;
+@@ -92,6 +93,10 @@
+   mLayersConnected = gpm->AllocateAndConnectLayerTreeId(
+       compositor, mTabProcessId, GetEmbedderLayersId(mBrowserParent),
+       &mLayersId, &mCompositorOptions);
++  if (mLayersConnected && mLayersId.IsValid() &&
++      !mBrowserParent->GetBrowserBridgeParent()) {
++    wr::DngFrameProvenance::RegisterTopLevel(mLayersId);
++  }
+ 
+   mInitialized = true;
+   return true;
+@@ -99,6 +104,7 @@
+ 
+ void RemoteLayerTreeOwner::Destroy() {
+   if (mLayersId.IsValid()) {
++    wr::DngFrameProvenance::UnregisterTopLevel(mLayersId);
+     GPUProcessManager::Get()->UnmapLayerTreeId(mLayersId, mTabProcessId);
+   }
+ 
+diff --color -ruN a/widget/CompositorWidget.h b/widget/CompositorWidget.h
+--- a/widget/CompositorWidget.h
++++ b/widget/CompositorWidget.h
+@@ -11,6 +11,7 @@
+ #include "mozilla/gfx/Rect.h"
+ #include "mozilla/layers/CompositorOptions.h"
+ #include "mozilla/layers/LayersTypes.h"
++#include "mozilla/Atomics.h"
+ 
+ class nsIWidget;
+ 
+@@ -268,6 +269,20 @@
+    */
+   virtual CompositorWidgetDelegate* AsDelegate() { return nullptr; }
+ 
++  // DaliNira: rendered top-level content size of the frame being presented
++  // (0x0 when unknown) and the renderer's frame number.
++  void SetDngFrameProvenance(int32_t aWidth, int32_t aHeight, uint64_t aDocument,
++                             uint64_t aFrame) {
++    mDngContentWidth = aWidth;
++    mDngContentHeight = aHeight;
++    mDngDocument = aDocument;
++    mDngFrame = aFrame;
++  }
++  uint64_t DngDocument() const { return mDngDocument; }
++  int32_t DngContentWidth() const { return mDngContentWidth; }
++  int32_t DngContentHeight() const { return mDngContentHeight; }
++  uint64_t DngFrame() const { return mDngFrame; }
++
+  protected:
+   explicit CompositorWidget(const layers::CompositorOptions& aOptions);
+   virtual ~CompositorWidget();
+@@ -276,6 +291,11 @@
+   RefPtr<gfx::DrawTarget> mLastBackBuffer;
+ 
+   layers::CompositorOptions mOptions;
++
++  Atomic<int32_t> mDngContentWidth{0};
++  Atomic<int32_t> mDngContentHeight{0};
++  Atomic<uint64_t> mDngFrame{0};
++  Atomic<uint64_t> mDngDocument{0};
+ };
+ 
+ }  // namespace widget
+diff --color -ruN a/widget/gtk/nsWaylandDisplay.cpp b/widget/gtk/nsWaylandDisplay.cpp
+--- a/widget/gtk/nsWaylandDisplay.cpp
++++ b/widget/gtk/nsWaylandDisplay.cpp
+@@ -847,6 +847,15 @@
+     auto* sessionManager = WaylandRegistryBind<xx_session_manager_v1>(
+         registry, id, &xx_session_manager_v1_interface, 1);
+     display->SetSessionManager(sessionManager);
++  } else if (iface.EqualsLiteral("dng_frame_seal_manager_v1")) {
++    // DaliNira: offered only by DaliNira's private compositor to its admitted
++    // host. Seals carry render-side frame provenance (see WindowSurfaceWaylandMB).
++    // v2 adds seal_next_commit for the EGL path (RenderCompositorEGL), where
++    // eglSwapBuffers attaches and commits a buffer Gecko never sees.
++    int vers = MIN(version, 2);
++    auto* seal = WaylandRegistryBind<dng_frame_seal_manager_v1>(
++        registry, id, &dng_frame_seal_manager_v1_interface, vers);
++    display->SetFrameSeal(seal, vers);
+   } else if (iface.EqualsLiteral("xdg_activation_v1")) {
+     auto* activation = WaylandRegistryBind<xdg_activation_v1>(
+         registry, id, &xdg_activation_v1_interface, 1);
+diff --color -ruN a/widget/gtk/nsWaylandDisplay.h b/widget/gtk/nsWaylandDisplay.h
+--- a/widget/gtk/nsWaylandDisplay.h
++++ b/widget/gtk/nsWaylandDisplay.h
+@@ -19,6 +19,7 @@
+ #include "mozilla/widget/pointer-gestures-unstable-v1-client-protocol.h"
+ #include "mozilla/widget/relative-pointer-unstable-v1-client-protocol.h"
+ #include "mozilla/widget/viewporter-client-protocol.h"
++#include "mozilla/widget/dng-frame-seal-v1-client-protocol.h"
+ #include "mozilla/widget/xdg-activation-v1-client-protocol.h"
+ #include "mozilla/widget/xdg-output-unstable-v1-client-protocol.h"
+ #include "mozilla/widget/color-management-v1-client-protocol.h"
+@@ -80,6 +81,12 @@
+   }
+   zwp_linux_dmabuf_v1* GetDmabuf() { return mDmabuf; };
+   xdg_activation_v1* GetXdgActivation() { return mXdgActivation; };
++  dng_frame_seal_manager_v1* GetFrameSeal() { return mFrameSeal; };
++  void SetFrameSeal(dng_frame_seal_manager_v1* aSeal, int aVersion) {
++    mFrameSeal = aSeal;
++    mFrameSealVersion = aVersion;
++  };
++  int GetFrameSealVersion() const { return mFrameSealVersion; };
+   org_kde_kwin_appmenu_manager* GetAppMenuManager() { return mAppMenuManager; }
+   wp_fractional_scale_manager_v1* GetFractionalScaleManager() {
+     return mFractionalScaleManager;
+@@ -222,6 +229,8 @@
+   bool mDmabufIsFeedback = false;
+   zwp_linux_dmabuf_v1* mDmabuf = nullptr;
+   xdg_activation_v1* mXdgActivation = nullptr;
++  dng_frame_seal_manager_v1* mFrameSeal = nullptr;
++  int mFrameSealVersion = 0;
+   org_kde_kwin_appmenu_manager* mAppMenuManager = nullptr;
+   wp_fractional_scale_manager_v1* mFractionalScaleManager = nullptr;
+   xx_fractional_scale_manager_v2* mFractionalScaleManagerV2 = nullptr;
+diff --color -ruN a/widget/gtk/wayland/dng-frame-seal-v1-client-protocol.h b/widget/gtk/wayland/dng-frame-seal-v1-client-protocol.h
+--- a/widget/gtk/wayland/dng-frame-seal-v1-client-protocol.h
++++ b/widget/gtk/wayland/dng-frame-seal-v1-client-protocol.h
+@@ -0,0 +1,145 @@
++/* Generated by wayland-scanner 1.26.0 */
++
++#ifndef DNG_FRAME_SEAL_V1_CLIENT_PROTOCOL_H
++#define DNG_FRAME_SEAL_V1_CLIENT_PROTOCOL_H
++
++#include <stdint.h>
++#include <stddef.h>
++#include "wayland-client.h"
++
++#ifdef  __cplusplus
++extern "C" {
++#endif
++
++/**
++ * @page page_dng_frame_seal_v1 The dng_frame_seal_v1 protocol
++ * @section page_ifaces_dng_frame_seal_v1 Interfaces
++ * - @subpage page_iface_dng_frame_seal_manager_v1 - render-side frame provenance for one surface commit
++ * @section page_copyright_dng_frame_seal_v1 Copyright
++ * <pre>
++ *
++ * DaliNira private protocol. Offered only by DaliNira's private nested
++ * compositor, only to the admitted Gecko host process.
++ * </pre>
++ */
++struct dng_frame_seal_manager_v1;
++struct wl_buffer;
++struct wl_surface;
++
++#ifndef DNG_FRAME_SEAL_MANAGER_V1_INTERFACE
++#define DNG_FRAME_SEAL_MANAGER_V1_INTERFACE
++/**
++ * @page page_iface_dng_frame_seal_manager_v1 dng_frame_seal_manager_v1
++ * @section page_iface_dng_frame_seal_manager_v1_desc Description
++ *
++ * The Gecko host's render thread announces, immediately before it attaches
++ * and commits a rendered buffer, the device-pixel size of the top-level
++ * content document whose display list was rendered into that buffer. The
++ * seal is consumed by the very next commit of that surface that applies
++ * that buffer; any other commit discards it. A seal is a statement of the
++ * host's renderer, never of page content.
++ * @section page_iface_dng_frame_seal_manager_v1_api API
++ * See @ref iface_dng_frame_seal_manager_v1.
++ */
++/**
++ * @defgroup iface_dng_frame_seal_manager_v1 The dng_frame_seal_manager_v1 interface
++ *
++ * The Gecko host's render thread announces, immediately before it attaches
++ * and commits a rendered buffer, the device-pixel size of the top-level
++ * content document whose display list was rendered into that buffer. The
++ * seal is consumed by the very next commit of that surface that applies
++ * that buffer; any other commit discards it. A seal is a statement of the
++ * host's renderer, never of page content.
++ */
++extern const struct wl_interface dng_frame_seal_manager_v1_interface;
++#endif
++
++#define DNG_FRAME_SEAL_MANAGER_V1_DESTROY 0
++#define DNG_FRAME_SEAL_MANAGER_V1_SEAL 1
++#define DNG_FRAME_SEAL_MANAGER_V1_SEAL_NEXT_COMMIT 2
++
++
++/**
++ * @ingroup iface_dng_frame_seal_manager_v1
++ */
++#define DNG_FRAME_SEAL_MANAGER_V1_DESTROY_SINCE_VERSION 1
++/**
++ * @ingroup iface_dng_frame_seal_manager_v1
++ */
++#define DNG_FRAME_SEAL_MANAGER_V1_SEAL_SINCE_VERSION 1
++/**
++ * @ingroup iface_dng_frame_seal_manager_v1
++ */
++#define DNG_FRAME_SEAL_MANAGER_V1_SEAL_NEXT_COMMIT_SINCE_VERSION 2
++
++/** @ingroup iface_dng_frame_seal_manager_v1 */
++static inline void
++dng_frame_seal_manager_v1_set_user_data(struct dng_frame_seal_manager_v1 *dng_frame_seal_manager_v1, void *user_data)
++{
++	wl_proxy_set_user_data((struct wl_proxy *) dng_frame_seal_manager_v1, user_data);
++}
++
++/** @ingroup iface_dng_frame_seal_manager_v1 */
++static inline void *
++dng_frame_seal_manager_v1_get_user_data(struct dng_frame_seal_manager_v1 *dng_frame_seal_manager_v1)
++{
++	return wl_proxy_get_user_data((struct wl_proxy *) dng_frame_seal_manager_v1);
++}
++
++static inline uint32_t
++dng_frame_seal_manager_v1_get_version(struct dng_frame_seal_manager_v1 *dng_frame_seal_manager_v1)
++{
++	return wl_proxy_get_version((struct wl_proxy *) dng_frame_seal_manager_v1);
++}
++
++/**
++ * @ingroup iface_dng_frame_seal_manager_v1
++ */
++static inline void
++dng_frame_seal_manager_v1_destroy(struct dng_frame_seal_manager_v1 *dng_frame_seal_manager_v1)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) dng_frame_seal_manager_v1,
++			 DNG_FRAME_SEAL_MANAGER_V1_DESTROY, NULL, wl_proxy_get_version((struct wl_proxy *) dng_frame_seal_manager_v1), WL_MARSHAL_FLAG_DESTROY);
++}
++
++/**
++ * @ingroup iface_dng_frame_seal_manager_v1
++ *
++ * content_width/content_height: size of the rendered top-level content
++ * display list, 0 if it is not known or not unique for this frame.
++ * document: inner window id of that top-level content document, 0 if
++ * unknown or not unique. frame: the renderer's monotonically increasing
++ * frame number.
++ */
++static inline void
++dng_frame_seal_manager_v1_seal(struct dng_frame_seal_manager_v1 *dng_frame_seal_manager_v1, struct wl_surface *surface, struct wl_buffer *buffer, uint32_t content_width, uint32_t content_height, uint32_t document_hi, uint32_t document_lo, uint32_t frame_hi, uint32_t frame_lo)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) dng_frame_seal_manager_v1,
++			 DNG_FRAME_SEAL_MANAGER_V1_SEAL, NULL, wl_proxy_get_version((struct wl_proxy *) dng_frame_seal_manager_v1), 0, surface, buffer, content_width, content_height, document_hi, document_lo, frame_hi, frame_lo);
++}
++
++/**
++ * @ingroup iface_dng_frame_seal_manager_v1
++ *
++ * For renderers whose buffer is attached and committed by a library
++ * (EGL's eglSwapBuffers) so the wl_buffer is never known to the caller.
++ * The seal is pending surface state without a buffer. The very next
++ * wl_surface.commit of surface binds it to the buffer that commit
++ * attaches; a commit without a new attach (or with a null attach)
++ * discards it. After binding it is exactly a seal of that buffer: the
++ * same rules as the seal request apply (only that commit, only that
++ * buffer, frames strictly increasing). A later seal or seal_next_commit
++ * before that commit replaces it. Arguments as for seal.
++ */
++static inline void
++dng_frame_seal_manager_v1_seal_next_commit(struct dng_frame_seal_manager_v1 *dng_frame_seal_manager_v1, struct wl_surface *surface, uint32_t content_width, uint32_t content_height, uint32_t document_hi, uint32_t document_lo, uint32_t frame_hi, uint32_t frame_lo)
++{
++	wl_proxy_marshal_flags((struct wl_proxy *) dng_frame_seal_manager_v1,
++			 DNG_FRAME_SEAL_MANAGER_V1_SEAL_NEXT_COMMIT, NULL, wl_proxy_get_version((struct wl_proxy *) dng_frame_seal_manager_v1), 0, surface, content_width, content_height, document_hi, document_lo, frame_hi, frame_lo);
++}
++
++#ifdef  __cplusplus
++}
++#endif
++
++#endif
+diff --color -ruN a/widget/gtk/wayland/dng-frame-seal-v1-protocol.c b/widget/gtk/wayland/dng-frame-seal-v1-protocol.c
+--- a/widget/gtk/wayland/dng-frame-seal-v1-protocol.c
++++ b/widget/gtk/wayland/dng-frame-seal-v1-protocol.c
+@@ -0,0 +1,57 @@
++/* Generated by wayland-scanner 1.26.0 */
++
++/*
++ * DaliNira private protocol. Offered only by DaliNira's private nested
++ * compositor, only to the admitted Gecko host process.
++ */
++
++#include <stdbool.h>
++#include <stdlib.h>
++#include <stdint.h>
++#include "wayland-util.h"
++
++#ifndef __has_attribute
++# define __has_attribute(x) 0  /* Compatibility with non-clang compilers. */
++#endif
++
++#if (__has_attribute(visibility) || defined(__GNUC__) && __GNUC__ >= 4)
++#define WL_PRIVATE __attribute__ ((visibility("hidden")))
++#else
++#define WL_PRIVATE
++#endif
++
++#pragma GCC visibility push(default)
++extern const struct wl_interface wl_buffer_interface;
++extern const struct wl_interface wl_surface_interface;
++#pragma GCC visibility pop
++
++static const struct wl_interface *dng_frame_seal_v1_types[] = {
++	&wl_surface_interface,
++	&wl_buffer_interface,
++	NULL,
++	NULL,
++	NULL,
++	NULL,
++	NULL,
++	NULL,
++	&wl_surface_interface,
++	NULL,
++	NULL,
++	NULL,
++	NULL,
++	NULL,
++	NULL,
++};
++
++static const struct wl_message dng_frame_seal_manager_v1_requests[] = {
++	{ "destroy", "", dng_frame_seal_v1_types + 0 },
++	{ "seal", "oouuuuuu", dng_frame_seal_v1_types + 0 },
++	{ "seal_next_commit", "2ouuuuuu", dng_frame_seal_v1_types + 8 },
++};
++
++WL_PRIVATE const struct wl_interface dng_frame_seal_manager_v1_interface = {
++	"dng_frame_seal_manager_v1", 2,
++	3, dng_frame_seal_manager_v1_requests,
++	0, NULL,
++};
++
+diff --color -ruN a/widget/gtk/wayland/moz.build b/widget/gtk/wayland/moz.build
+--- a/widget/gtk/wayland/moz.build
++++ b/widget/gtk/wayland/moz.build
+@@ -8,6 +8,7 @@
+ SOURCES += [
+     "color-management-v1-protocol.c",
+     "color-representation-v1-protocol.c",
++    "dng-frame-seal-v1-protocol.c",
+     "fractional-scale-v1-protocol.c",
+     "gtk-primary-selection-protocol.c",
+     "idle-inhibit-unstable-v1-protocol.c",
+@@ -29,6 +30,7 @@
+ EXPORTS.mozilla.widget += [
+     "color-management-v1-client-protocol.h",
+     "color-representation-v1-client-protocol.h",
++    "dng-frame-seal-v1-client-protocol.h",
+     "fractional-scale-v1-client-protocol.h",
+     "gtk-primary-selection-client-protocol.h",
+     "idle-inhibit-unstable-v1-client-protocol.h",
+diff --color -ruN a/widget/gtk/WaylandSurface.cpp b/widget/gtk/WaylandSurface.cpp
+--- a/widget/gtk/WaylandSurface.cpp
++++ b/widget/gtk/WaylandSurface.cpp
+@@ -1335,6 +1335,34 @@
+          mBufferAttached;
+ }
+ 
++void WaylandSurface::SetFrameSealLocked(const WaylandSurfaceLock& aSurfaceLock,
++                                        int32_t aContentWidth,
++                                        int32_t aContentHeight,
++                                        uint64_t aDocument, uint64_t aFrame) {
++  MOZ_DIAGNOSTIC_ASSERT(&aSurfaceLock == mSurfaceLock);
++  mFrameSealPending = true;
++  mFrameSealWidth = std::max(aContentWidth, 0);
++  mFrameSealHeight = std::max(aContentHeight, 0);
++  mFrameSealFrame = aFrame;
++  mFrameSealDocument = aDocument;
++}
++
++void WaylandSurface::SealNextCommitLocked(
++    const WaylandSurfaceLock& aSurfaceLock, int32_t aContentWidth,
++    int32_t aContentHeight, uint64_t aDocument, uint64_t aFrame) {
++  MOZ_DIAGNOSTIC_ASSERT(&aSurfaceLock == mSurfaceLock);
++  auto* display = WaylandDisplayGet();
++  auto* seal = display ? display->GetFrameSeal() : nullptr;
++  if (!seal || display->GetFrameSealVersion() < 2 || !mSurface) {
++    return;
++  }
++  dng_frame_seal_manager_v1_seal_next_commit(
++      seal, mSurface, uint32_t(std::max(aContentWidth, 0)),
++      uint32_t(std::max(aContentHeight, 0)), uint32_t(aDocument >> 32),
++      uint32_t(aDocument & 0xffffffff), uint32_t(aFrame >> 32),
++      uint32_t(aFrame & 0xffffffff));
++}
++
+ bool WaylandSurface::AttachLocked(const WaylandSurfaceLock& aSurfaceLock,
+                                   RefPtr<WaylandBuffer> aBuffer) {
+   MOZ_DIAGNOSTIC_ASSERT(&aSurfaceLock == mSurfaceLock);
+@@ -1368,8 +1396,19 @@
+     return false;
+   }
+ 
+-  wl_surface_attach(mSurface, transaction->BufferBorrowLocked(aSurfaceLock), 0,
+-                    0);
++  wl_buffer* attached = transaction->BufferBorrowLocked(aSurfaceLock);
++  wl_surface_attach(mSurface, attached, 0, 0);
++  if (mFrameSealPending) {
++    mFrameSealPending = false;
++    if (auto* seal = WaylandDisplayGet()->GetFrameSeal(); seal && attached) {
++      dng_frame_seal_manager_v1_seal(
++          seal, mSurface, attached, uint32_t(mFrameSealWidth),
++          uint32_t(mFrameSealHeight), uint32_t(mFrameSealDocument >> 32),
++          uint32_t(mFrameSealDocument & 0xffffffff),
++          uint32_t(mFrameSealFrame >> 32),
++          uint32_t(mFrameSealFrame & 0xffffffff));
++    }
++  }
+   mLatestAttachedBuffer = reinterpret_cast<uintptr_t>(aBuffer.get());
+   mSurfaceNeedsCommit = true;
+   mBufferAttached = true;
+diff --color -ruN a/widget/gtk/WaylandSurface.h b/widget/gtk/WaylandSurface.h
+--- a/widget/gtk/WaylandSurface.h
++++ b/widget/gtk/WaylandSurface.h
+@@ -158,6 +158,17 @@
+ 
+   // Attach WaylandBuffer which shows WaylandBuffer content
+   // on screen.
++  // DaliNira: frame provenance sealed onto the next attached buffer.
++  void SetFrameSealLocked(const WaylandSurfaceLock& aSurfaceLock,
++                          int32_t aContentWidth, int32_t aContentHeight,
++                          uint64_t aDocument, uint64_t aFrame);
++  // DaliNira (protocol v2): seal the buffer the very next commit of this
++  // surface attaches. For the EGL path, where eglSwapBuffers attaches and
++  // commits a wl_buffer Gecko never sees. Call with the surface lock held,
++  // immediately before SwapBuffers on the same thread. No-op without v2.
++  void SealNextCommitLocked(const WaylandSurfaceLock& aSurfaceLock,
++                            int32_t aContentWidth, int32_t aContentHeight,
++                            uint64_t aDocument, uint64_t aFrame);
+   bool AttachLocked(const WaylandSurfaceLock& aSurfaceLock,
+                     RefPtr<WaylandBuffer> aBuffer);
+   bool IsBufferAttached(WaylandBuffer* aBuffer);
+@@ -462,6 +473,11 @@
+   // can release them.
+   AutoTArray<RefPtr<BufferTransaction>, 3> mBufferTransactions;
+   uintptr_t mLatestAttachedBuffer = 0;
++  bool mFrameSealPending = false;
++  int32_t mFrameSealWidth = 0;
++  int32_t mFrameSealHeight = 0;
++  uint64_t mFrameSealFrame = 0;
++  uint64_t mFrameSealDocument = 0;
+ 
+   // Indicates mSurface has buffer attached so we can attach subsurface
+   // to it and expect to get frame callbacks from Wayland compositor.
+diff --color -ruN a/widget/gtk/WindowSurfaceWaylandMultiBuffer.cpp b/widget/gtk/WindowSurfaceWaylandMultiBuffer.cpp
+--- a/widget/gtk/WindowSurfaceWaylandMultiBuffer.cpp
++++ b/widget/gtk/WindowSurfaceWaylandMultiBuffer.cpp
+@@ -281,6 +281,12 @@
+   auto waylandSurface = aWaylandSurfaceLock.GetWaylandSurface();
+   waylandSurface->InvalidateRegionLocked(aWaylandSurfaceLock,
+                                          aInvalidRegion.ToUnknownRegion());
++  if (mCompositorWidget) {
++    waylandSurface->SetFrameSealLocked(
++        aWaylandSurfaceLock, mCompositorWidget->DngContentWidth(),
++        mCompositorWidget->DngContentHeight(), mCompositorWidget->DngDocument(),
++        mCompositorWidget->DngFrame());
++  }
+   waylandSurface->AttachLocked(aWaylandSurfaceLock, mInProgressBuffer);
+   waylandSurface->CommitLocked(aWaylandSurfaceLock, /* force commit */ true,
+                                /* force flush */ true);

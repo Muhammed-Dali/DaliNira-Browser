@@ -2,7 +2,8 @@
 # Build the Gecko-only application in build/.
 # Usage: build-dalinira.sh [--yes] [--build-dir DIR]
 # A configured build keeps its Gecko runtime and other cached options.
-# Set DALINIRA_GECKO_DEVELOPMENT_RUNTIME for a fresh development checkout.
+# The Gecko runtime: DALINIRA_GECKO_DEVELOPMENT_RUNTIME, else the configured
+# one, else the reviewed release runtime (scripts/fetch-gecko-runtime.sh).
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${ROOT_DIR}/build"
@@ -14,7 +15,7 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || { echo "--build-dir needs a directory" >&2; exit 2; }
       case "$2" in /*) BUILD_DIR="$2" ;; *) BUILD_DIR="${ROOT_DIR}/$2" ;; esac
       shift ;;
-    -h|--help) sed -n '2,5s/^# //p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,6s/^# //p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -29,8 +30,21 @@ case "${DALINIRA_NATIVE_WAYLAND:-1}" in
   *) echo "DALINIRA_NATIVE_WAYLAND must be 0 or 1" >&2; exit 2 ;;
 esac
 configure_args=("-DDALINIRA_NATIVE_WAYLAND_PREVIEW=$native_wayland_preview")
-if [ -n "${DALINIRA_GECKO_DEVELOPMENT_RUNTIME:-}" ]; then
-  configure_args+=("-DDALINIRA_GECKO_DEVELOPMENT_RUNTIME=${DALINIRA_GECKO_DEVELOPMENT_RUNTIME}")
+# Without an explicit runtime, keep the one this build directory already uses;
+# when there is none or it is gone (a fresh clone, a reinstalled system), use
+# the reviewed release runtime from packaging/gecko-runtime.pin.
+gecko_runtime="${DALINIRA_GECKO_DEVELOPMENT_RUNTIME:-}"
+if [ -z "$gecko_runtime" ]; then
+  cached_runtime=""
+  if [ -f "$BUILD_DIR/CMakeCache.txt" ]; then
+    cached_runtime="$(sed -n 's/^DALINIRA_GECKO_DEVELOPMENT_RUNTIME:PATH=//p' "$BUILD_DIR/CMakeCache.txt")"
+  fi
+  if [ -z "$cached_runtime" ] || [ ! -x "$cached_runtime/firefox" ]; then
+    gecko_runtime="$("$ROOT_DIR/scripts/fetch-gecko-runtime.sh")"
+  fi
+fi
+if [ -n "$gecko_runtime" ]; then
+  configure_args+=("-DDALINIRA_GECKO_DEVELOPMENT_RUNTIME=${gecko_runtime}")
 fi
 cmake -S "$ROOT_DIR" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release "${configure_args[@]}"
 cmake --build "$BUILD_DIR" --target dalinira-browser --parallel "$JOBS"

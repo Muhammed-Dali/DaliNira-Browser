@@ -54,6 +54,11 @@ class GeckoRuntime {
   // found through /proc/self/exe so a /usr/bin symlink does not matter.
   // Empty when there is no such directory.
   static QString standardFontsRoot();
+  // True when the runtime's libxul carries DaliNira's frame-seal Wayland
+  // protocol (dng_frame_seal_manager_v1, the dng-frame-seal Gecko patch). The
+  // native Wayland transport certifies every page frame through it; without it
+  // pages stay blank, so such a runtime must use the X11/XWayland transport.
+  static bool supportsWaylandFrameSeal(const QString &greDirectory);
 };
 
 }  // namespace dalinira::engine

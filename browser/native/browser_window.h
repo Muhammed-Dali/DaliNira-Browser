@@ -839,7 +839,6 @@ private:
   QToolButton *zoomButton_ = nullptr;
   QFrame *zoomPopup_ = nullptr;
   QLabel *zoomPercent_ = nullptr;
-  QToolButton *findButton_ = nullptr;
   // Pinned extensions' toolbar buttons and the extensions (puzzle) menu.
   dalinira::layout::ExtensionsToolbar *extensionsToolbar_ = nullptr;
   // Each extension's first action icon, by add-on id: the tab icon of its

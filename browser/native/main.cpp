@@ -360,6 +360,17 @@ int main(int argc, char *argv[]) {
     qWarning().noquote() << "Native Wayland failed to start with this version before; using the X11 transport"
                          << "(DALINIRA_NATIVE_WAYLAND=force tries it again).";
   }
+  // Native Wayland presents only frames that Gecko certifies through the
+  // frame-seal protocol. A runtime built without that patch draws nothing
+  // under native Wayland (blank pages), so it uses XWayland instead.
+  if (nativeWaylandPreview && !nativeWaylandForced &&
+      displayEnvironment.session() == dalinira::engine::DisplayServer::Wayland &&
+      !dalinira::engine::GeckoRuntime::supportsWaylandFrameSeal(
+          dalinira::engine::GeckoRuntime::developmentPaths().greDirectory)) {
+    nativeWaylandPreview = false;
+    qWarning().noquote() << "The Gecko runtime has no Wayland frame-seal support; using the X11 transport (XWayland)"
+                         << "(DALINIRA_NATIVE_WAYLAND=force tries native Wayland anyway).";
+  }
 #endif
   const auto displayPlan = dalinira::engine::planDisplay(displayEnvironment, nativeWaylandPreview);
   if (!displayPlan.engineSupported) {

@@ -2,6 +2,18 @@
 
 All notable release-facing changes to DaliNira Browser are documented here.
 
+## [9.0.2] - 2026-12-07
+
+### Changed
+
+- Find in Page is in the menu (and Ctrl+F) only; its toolbar button is removed. The find bar opens below the toolbar.
+- Development builds use the reviewed release Gecko runtime when none is configured or the configured one is missing (`scripts/fetch-gecko-runtime.sh`, `packaging/gecko-runtime.pin`).
+
+### Fixed
+
+- Native Wayland in the installed packages: the published Gecko runtime lacked the Wayland frame seal, so pages and the New Tab page were blank, low resolution or unresponsive on Wayland. The frame-seal patch is now part of the reproducible Gecko build recipe and the runtime is rebuilt with it; a runtime without it makes DaliNira use the X11 transport (XWayland) instead of showing blank pages.
+- Page translation: translating again after in-page navigation no longer shows the same language on both sides; the original text is restored and used for language detection, and fragment-only URL changes keep a translation.
+
 ## [9.0.1] - 2026-12-06
 
 ### Added
