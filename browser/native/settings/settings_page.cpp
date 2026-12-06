@@ -16,6 +16,7 @@
 #include "i18n/widget_i18n.h"
 #include "engine/engine_backend.h"
 #include "engine/engine_type.h"
+#include "engine/gecko/gecko_backend.h"
 #include "core/engine_ui_profile.h"
 #include "newtab/gecko_new_tab_controller.h"
 #include "webapp/web_app_quick_launcher_settings.h"
@@ -29,6 +30,7 @@
 #include "layout/theme_catalog.h"
 #include "layout/bookmark_bar_controller.h"
 #include "layout/browser_layout_controller.h"
+#include "layout/toolbar_features.h"
 #include <QProcess>
 
 #include <QAbstractButton>
@@ -146,7 +148,9 @@ ClickableFrame *previewCard(QWidget *parent, QWidget *preview, const QString &ti
   card->clicked = [radio] { radio->click(); };
   return card;
 }
+}  // namespace
 
+namespace dalinira::settings_ui {
 void applySettingsAppearance(QWidget *page) {
   if (!page) return;
   const bool isLight = dalinira::layout::applicationUsesLightTheme();
@@ -257,7 +261,7 @@ void applySettingsAppearance(QWidget *page) {
                     softBgHex, softBorderHex, softTextHex, capturingBg);
   page->setStyleSheet(style);
 }
-}  // namespace
+}  // namespace dalinira::settings_ui
 
 
 SettingsPage::SettingsPage(BrowserProfileService *profileService, Hooks hooks, QWidget *parent)
@@ -318,6 +322,7 @@ SettingsPage::SettingsPage(BrowserProfileService *profileService, Hooks hooks, Q
   addSidebarSeparator();
   addCategory(Category::Passwords, BrowserIcon::LangPassword, I18n::text(QStringLiteral("settings.category.passwords")), I18n::text(QStringLiteral("settings.keywords.passwords")), [this] { return createPasswordsSection(); });
   addCategory(Category::Extensions, BrowserIcon::Tools, I18n::text(QStringLiteral("settings.category.extensions")), I18n::text(QStringLiteral("settings.keywords.extensions")), [this] { return createExtensionsSection(); });
+  addCategory(Category::Features, BrowserIcon::Tune, I18n::text(QStringLiteral("settings.category.features")), I18n::text(QStringLiteral("settings.keywords.features")), [this] { return createFeaturesSection(); });
   if (profileService_ && !profileService_->isPrivate()) {
     addCategory(Category::WebApps, BrowserIcon::Grid, I18n::text(QStringLiteral("webapp.manage.title")),
                 I18n::text(QStringLiteral("webapp.manage.keywords")), [this] { return createWebAppsSection(); });
@@ -448,6 +453,7 @@ void SettingsPage::retranslateUi() {
   updateItem(Category::Search, QStringLiteral("settings.category.search"));
   updateItem(Category::Passwords, QStringLiteral("settings.category.passwords"));
   updateItem(Category::Extensions, QStringLiteral("settings.category.extensions"));
+  updateItem(Category::Features, QStringLiteral("settings.category.features"));
   updateItem(Category::WebApps, QStringLiteral("webapp.manage.title"));
   if (const int row = categoryIndexes_.value(Category::WebApps, -1); row >= 0)
     searchKeywords_[sidebar_->item(row)->data(Qt::UserRole).toInt()] = I18n::text(QStringLiteral("webapp.manage.keywords"));
@@ -485,6 +491,7 @@ void SettingsPage::retranslateUi() {
   updateHeading(Category::Search, QStringLiteral("settings.category.search"), QStringLiteral("settings.description.search"));
   updateHeading(Category::Passwords, QStringLiteral("settings.category.passwords"), QStringLiteral("settings.description.passwords"));
   updateHeading(Category::Extensions, QStringLiteral("settings.category.extensions"), QStringLiteral("settings.extensions.description"));
+  updateHeading(Category::Features, QStringLiteral("settings.category.features"), QStringLiteral("settings.description.features"));
   updateHeading(Category::WebApps, QStringLiteral("webapp.manage.title"), QStringLiteral("webapp.manage.description"));
   updateHeading(Category::Languages, QStringLiteral("settings.category.languages"), QStringLiteral("settings.language.subtitle"));
   updateHeading(Category::Downloads, QStringLiteral("settings.category.downloads"), QStringLiteral("settings.description.downloads"));
@@ -507,7 +514,6 @@ void SettingsPage::retranslateUi() {
 
   if (refreshHistory_) refreshHistory_();
   if (refreshBookmarks_) refreshBookmarks_();
-  if (refreshExtensions_) refreshExtensions_();
   if (refreshWebApps_) refreshWebApps_();
   if (updateContentSubtitles_) updateContentSubtitles_();
   if (updatePrivacySubtitles_) updatePrivacySubtitles_();
@@ -538,8 +544,6 @@ void SettingsPage::setCategory(Category category) {
       if (refreshPrivacy_) refreshPrivacy_();
     } else if (category == Category::Passwords && refreshPasswords_) {
       refreshPasswords_();
-    } else if (category == Category::Extensions && refreshExtensions_) {
-      refreshExtensions_();
     } else if (category == Category::WebApps && alreadySelected && refreshWebApps_) {
       refreshWebApps_();
     }
@@ -589,7 +593,6 @@ void SettingsPage::refreshPreferences() {
     auto *pm = hooks_.performanceManager ? hooks_.performanceManager() : nullptr;
     discardToggle->setChecked(pm ? pm->isDiscardEnabled() : settings.value(QStringLiteral("performance/discardEnabled"), true).toBool());
   }
-  if (refreshExtensions_) refreshExtensions_();
   if (refreshStartup_) refreshStartup_();
   const QString activeTheme = dalinira::layout::appearanceThemeToString(
       dalinira::layout::currentAppearanceTheme());
@@ -2685,216 +2688,98 @@ QWidget *SettingsPage::createHistorySection() {
 }
 
 QWidget *SettingsPage::createExtensionsSection() {
+  // The extensions themselves are managed on their own page
+  // (dalinira::extensions, ExtensionsPage); this section points there.
   Section section = makeSection(
       I18n::text(QStringLiteral("settings.category.extensions")),
       I18n::text(QStringLiteral("settings.extensions.description")));
+  auto *card = makeCard(section.page);
+  auto *open = new QPushButton(I18n::text(QStringLiteral("extensions.toolbar.manage_all")), card);
+  open->setObjectName(QStringLiteral("settings-extensions-open-manager"));
+  connect(open, &QPushButton::clicked, this, [this] { emit navigateRequested(QUrl(QStringLiteral("dalinira://extensions"))); });
+  addRow(card, settingRow(card, I18n::text(QStringLiteral("settings.extensions.manager_title")),
+                          I18n::text(QStringLiteral("settings.extensions.manager_desc")), open,
+                          BrowserIcon::Extensions, true));
+  section.layout->addWidget(card);
 
-  auto *installedCard = makeCard(section.page, I18n::text(QStringLiteral("settings.extensions.installed_card")));
-  auto *listHost = new QWidget(installedCard);
-  listHost->setObjectName(QStringLiteral("settings-extensions-list"));
-  auto *listLayout = new QVBoxLayout(listHost);
-  listLayout->setContentsMargins(0, 0, 0, 0);
-  listLayout->setSpacing(0);
-  cardLayout(installedCard)->addWidget(listHost);
-
-  auto *refreshBar = new QWidget(installedCard);
-  auto *refreshBarLayout = new QHBoxLayout(refreshBar);
-  refreshBarLayout->setContentsMargins(18, 10, 18, 12);
-  refreshBarLayout->addStretch(1);
-  auto *refreshBtn = new QPushButton(I18n::text(QStringLiteral("settings.extensions.refresh_button")), refreshBar);
-  refreshBtn->setObjectName(QStringLiteral("settings-extensions-refresh"));
-  refreshBarLayout->addWidget(refreshBtn);
-  addRow(installedCard, refreshBar);
-  section.layout->addWidget(installedCard);
-
-  auto *policyCard = makeCard(section.page, I18n::text(QStringLiteral("settings.extensions.policy_card")));
-  addRow(policyCard, settingRow(
-      policyCard,
-      I18n::text(QStringLiteral("settings.extensions.policy_signing_title")),
-      I18n::text(QStringLiteral("settings.extensions.policy_signing_desc")),
-      nullptr, BrowserIcon::Privacy, true));
-  addRow(policyCard, settingRow(
-      policyCard,
-      I18n::text(QStringLiteral("settings.extensions.policy_curated_title")),
-      I18n::text(QStringLiteral("settings.extensions.policy_curated_desc")),
-      nullptr, BrowserIcon::Tools, false));
-  section.layout->addWidget(policyCard);
-  section.layout->addStretch();
-
-  const auto rebuildList = [this, listHost, listLayout] {
-    QLayoutItem *item = nullptr;
-    while ((item = listLayout->takeAt(0)) != nullptr) {
-      if (item->widget()) item->widget()->deleteLater();
-      delete item;
+  // Advanced: which extensions may run. Default: DaliNira's tested list;
+  // on: every Mozilla-signed extension from addons.mozilla.org, after a
+  // warning. Tor tabs run none either way.
+  auto *advanced = makeCard(section.page, I18n::text(QStringLiteral("settings.extensions.advanced_card")));
+  auto *allSigned = new GlowToggleSwitch(advanced);
+  allSigned->setObjectName(QStringLiteral("settings-extensions-allow-all-signed"));
+  allSigned->setAccessibleName(I18n::text(QStringLiteral("settings.extensions.allow_all_signed")));
+  allSigned->setChecked(dalinira::engine::GeckoBackend::extensionPolicyMode() == QLatin1String("signed"));
+  connect(allSigned, &QCheckBox::toggled, this, [this, allSigned](bool checked) {
+    if (checked) {
+      QMessageBox confirm(QMessageBox::Warning, I18n::text(QStringLiteral("settings.extensions.allow_all_signed")),
+                          I18n::text(QStringLiteral("settings.extensions.allow_all_signed_warning")),
+                          QMessageBox::NoButton, this);
+      auto *cancel = confirm.addButton(I18n::text(QStringLiteral("common.cancel")), QMessageBox::RejectRole);
+      confirm.addButton(I18n::text(QStringLiteral("settings.extensions.allow_all_signed_confirm")),
+                        QMessageBox::AcceptRole);
+      confirm.setDefaultButton(cancel);
+      confirm.exec();
+      if (confirm.clickedButton() == cancel) {
+        const QSignalBlocker blocker(allSigned);
+        allSigned->setChecked(false);
+        return;
+      }
     }
-
-    const QList<ExtensionEntry> entries = hooks_.extensions ? hooks_.extensions() : QList<ExtensionEntry>{};
-    if (entries.isEmpty()) {
-      auto *emptyRow = new QWidget(listHost);
-      auto *emptyLayout = new QHBoxLayout(emptyRow);
-      emptyLayout->setContentsMargins(18, 16, 18, 16);
-      auto *emptyLbl = new QLabel(I18n::text(QStringLiteral("settings.extensions.empty")), emptyRow);
-      emptyLbl->setObjectName(QStringLiteral("settings-site-empty"));
-      emptyLbl->setWordWrap(true);
-      emptyLayout->addWidget(emptyLbl, 1);
-      listLayout->addWidget(emptyRow);
-      return;
-    }
-
-    for (int i = 0; i < entries.size(); ++i) {
-      const ExtensionEntry &entry = entries[i];
-      if (i > 0) {
-        auto *sep = new QFrame(listHost);
-        sep->setObjectName(QStringLiteral("settings-row-separator"));
-        sep->setFrameShape(QFrame::HLine);
-        sep->setFixedHeight(1);
-        listLayout->addWidget(sep);
-      }
-
-      auto *row = new QWidget(listHost);
-      row->setObjectName(QStringLiteral("settings-row"));
-      auto *rowLayout = new QHBoxLayout(row);
-      rowLayout->setContentsMargins(18, 14, 18, 14);
-      rowLayout->setSpacing(14);
-
-      auto *iconLbl = new QLabel(row);
-      iconLbl->setPixmap(BrowserIcons::icon(BrowserIcon::Tools).pixmap(20, 20));
-      iconLbl->setFixedSize(22, 22);
-      rowLayout->addWidget(iconLbl, 0, Qt::AlignTop);
-
-      auto *infoCol = new QVBoxLayout();
-      infoCol->setContentsMargins(0, 0, 0, 0);
-      infoCol->setSpacing(5);
-
-      auto *titleLine = new QHBoxLayout();
-      titleLine->setContentsMargins(0, 0, 0, 0);
-      titleLine->setSpacing(8);
-
-      const QString displayTitle = entry.version.isEmpty()
-          ? entry.name
-          : QStringLiteral("%1 · v%2").arg(entry.name, entry.version);
-      auto *nameLbl = new QLabel(displayTitle, row);
-      nameLbl->setObjectName(QStringLiteral("settings-row-title"));
-      titleLine->addWidget(nameLbl);
-
-      const QString statusText = !entry.installed
-          ? I18n::text(QStringLiteral("settings.extensions.status_not_installed"))
-          : (entry.active && !entry.userDisabled
-                 ? I18n::text(QStringLiteral("settings.extensions.status_active"))
-                 : I18n::text(QStringLiteral("settings.extensions.status_disabled")));
-      auto *statusBadge = new QLabel(statusText, row);
-      statusBadge->setObjectName(QStringLiteral("settings-mode-badge"));
-      titleLine->addWidget(statusBadge);
-
-      if (entry.signedVerified) {
-        auto *signedBadge = new QLabel(I18n::text(QStringLiteral("settings.extensions.badge_signed")), row);
-        signedBadge->setObjectName(QStringLiteral("settings-mode-badge"));
-        titleLine->addWidget(signedBadge);
-      }
-      if (entry.curatedPolicy) {
-        auto *policyBadge = new QLabel(I18n::text(QStringLiteral("settings.extensions.badge_curated")), row);
-        policyBadge->setObjectName(QStringLiteral("settings-mode-badge"));
-        titleLine->addWidget(policyBadge);
-      }
-      titleLine->addStretch(1);
-      infoCol->addLayout(titleLine);
-
-      QString descText = entry.summary;
-      if (!entry.id.isEmpty()) {
-        descText = descText.isEmpty() ? entry.id : QStringLiteral("%1 (%2)").arg(descText, entry.id);
-      }
-      auto *descLbl = new QLabel(descText, row);
-      descLbl->setObjectName(QStringLiteral("settings-row-description"));
-      descLbl->setWordWrap(true);
-      infoCol->addWidget(descLbl);
-
-      if (!entry.permissions.isEmpty()) {
-        QStringList shownPerms = entry.permissions.mid(0, 6);
-        if (entry.permissions.size() > 6) {
-          shownPerms.append(QStringLiteral("+%1").arg(entry.permissions.size() - 6));
-        }
-        auto *permsLbl = new QLabel(
-            QStringLiteral("%1: %2").arg(I18n::text(QStringLiteral("settings.extensions.permissions_label")),
-                                         shownPerms.join(QStringLiteral(", "))),
-            row);
-        permsLbl->setObjectName(QStringLiteral("settings-row-description"));
-        permsLbl->setWordWrap(true);
-        infoCol->addWidget(permsLbl);
-      }
-      rowLayout->addLayout(infoCol, 1);
-
-      auto *controls = new QHBoxLayout();
-      controls->setContentsMargins(0, 0, 0, 0);
-      controls->setSpacing(8);
-
-      if (entry.installed && entry.active && entry.hasOptions && hooks_.openExtensionOptions) {
-        auto *optionsBtn = new QPushButton(I18n::text(QStringLiteral("settings.extensions.open_options")), row);
-        const QString extId = entry.id;
-        connect(optionsBtn, &QPushButton::clicked, this, [this, extId] {
-          if (hooks_.openExtensionOptions) hooks_.openExtensionOptions(extId);
-        });
-        controls->addWidget(optionsBtn);
-      }
-
-      if (entry.installed && entry.curatedPolicy && hooks_.checkExtensionUpdate) {
-        auto *checkBtn = new QPushButton(I18n::text(QStringLiteral("settings.extensions.check_updates")), row);
-        const QString extId = entry.id;
-        connect(checkBtn, &QPushButton::clicked, this, [this, extId] {
-          if (hooks_.checkExtensionUpdate) hooks_.checkExtensionUpdate(extId);
-        });
-        controls->addWidget(checkBtn);
-      }
-
-      if (!entry.availableUpdateVersion.isEmpty() && hooks_.installExtensionUpdate) {
-        auto *updateBtn = new QPushButton(I18n::text(QStringLiteral("extensions.update.install_now")), row);
-        updateBtn->setToolTip(I18n::text(QStringLiteral("extensions.update.available"))
-                                  .arg(entry.name, entry.availableUpdateVersion, entry.version));
-        const QString extId = entry.id;
-        connect(updateBtn, &QPushButton::clicked, this, [this, extId] {
-          if (hooks_.installExtensionUpdate) hooks_.installExtensionUpdate(extId);
-        });
-        controls->addWidget(updateBtn);
-      }
-
-      if (entry.installed) {
-        auto *toggle = new GlowToggleSwitch(row);
-        toggle->setChecked(!entry.userDisabled);
-        toggle->setEnabled(entry.canToggle && static_cast<bool>(hooks_.setExtensionEnabled));
-        toggle->setAccessibleName(entry.name);
-        const QString extId = entry.id;
-        connect(toggle, &QCheckBox::toggled, this, [this, extId](bool checked) {
-          if (hooks_.setExtensionEnabled) hooks_.setExtensionEnabled(extId, checked);
-        });
-        controls->addWidget(toggle);
-      }
-
-      if (entry.installed && entry.canRemove && hooks_.removeExtension) {
-        auto *removeBtn = new QPushButton(I18n::text(QStringLiteral("common.remove")), row);
-        removeBtn->setProperty("danger", true);
-        const QString extId = entry.id;
-        const QString extName = entry.name;
-        connect(removeBtn, &QPushButton::clicked, this, [this, extId, extName] {
-          if (QMessageBox::question(
-                  this, extName,
-                  I18n::text(QStringLiteral("settings.extensions.remove_confirm")).arg(extName),
-                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) {
-            if (hooks_.removeExtension) hooks_.removeExtension(extId);
-          }
-        });
-        controls->addWidget(removeBtn);
-      }
-
-      rowLayout->addLayout(controls);
-      listLayout->addWidget(row);
-    }
-  };
-
-  refreshExtensions_ = rebuildList;
-  connect(refreshBtn, &QPushButton::clicked, this, [this, rebuildList] {
-    if (hooks_.refreshExtensions) hooks_.refreshExtensions();
-    rebuildList();
+    dalinira::engine::GeckoBackend::setExtensionPolicyMode(checked ? QStringLiteral("signed") : QStringLiteral("tested"));
+    if (auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
+            dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko)))
+      gecko->applyExtensionPolicy();
   });
-  rebuildList();
+  addRow(advanced, settingRow(advanced, I18n::text(QStringLiteral("settings.extensions.allow_all_signed")),
+                              I18n::text(QStringLiteral("settings.extensions.allow_all_signed_desc")), allSigned,
+                              BrowserIcon::Privacy, true));
+  section.layout->addWidget(advanced);
+  section.layout->addStretch();
+  return section.page;
+}
+
+QWidget *SettingsPage::createFeaturesSection() {
+  using namespace dalinira::layout;
+  Section section = makeSection(I18n::text(QStringLiteral("settings.category.features")),
+                                I18n::text(QStringLiteral("settings.description.features")));
+  auto *card = makeCard(section.page, I18n::text(QStringLiteral("settings.features.toolbar_card")));
+  struct Feature {
+    const char *key;
+    QString title;
+    BrowserIcon icon;
+  };
+  const Feature features[] = {
+      {ToolbarFeature::kSongFinder, I18n::text(QStringLiteral("settings.features.pulse_title")), BrowserIcon::Pulse},
+      {ToolbarFeature::kDownloads, I18n::text(QStringLiteral("settings.features.downloads_title")),
+       BrowserIcon::Download},
+      {ToolbarFeature::kPasswords, I18n::text(QStringLiteral("settings.features.passwords_title")),
+       BrowserIcon::LangPassword},
+      {ToolbarFeature::kTor, I18n::text(QStringLiteral("settings.features.tor_title")), BrowserIcon::Privacy}};
+  for (const Feature &feature : features) {
+    const QString key = QString::fromLatin1(feature.key);
+    const QString &title = feature.title;
+    auto *toggle = new GlowToggleSwitch(card);
+    toggle->setObjectName(QStringLiteral("settings-feature-toolbar-") + key);
+    toggle->setAccessibleName(I18n::text(QStringLiteral("settings.features.show_in_toolbar_named")).arg(title));
+    toggle->setChecked(isToolbarFeatureVisible(key));
+    connect(toggle, &QCheckBox::toggled, this, [key](bool checked) { setToolbarFeatureVisible(key, checked); });
+    // Changed in another window: show the stored choice.
+    connect(ToolbarFeatureNotifier::instance(), &ToolbarFeatureNotifier::visibilityChanged, toggle,
+            [toggle, key](const QString &changed, bool visible) {
+      if (changed != key) return;
+      const QSignalBlocker blocker(toggle);
+      toggle->setChecked(visible);
+    });
+    addRow(card, settingRow(card, title, I18n::text(QStringLiteral("settings.features.show_in_toolbar")), toggle,
+                            feature.icon, true));
+  }
+  section.layout->addWidget(card);
+  auto *note = new QLabel(I18n::text(QStringLiteral("settings.features.extensions_note")), section.page);
+  note->setObjectName(QStringLiteral("settings-row-description"));
+  note->setWordWrap(true);
+  section.layout->addWidget(note);
+  section.layout->addStretch();
   return section.page;
 }
 

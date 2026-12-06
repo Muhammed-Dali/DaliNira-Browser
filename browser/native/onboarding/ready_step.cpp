@@ -7,6 +7,7 @@
 #include "onboarding_manager.h"
 #include "search_privacy_step.h"
 
+#include <QCheckBox>
 #include <QDateTime>
 #include <QFile>
 #include <QGraphicsOpacityEffect>
@@ -258,25 +259,31 @@ ReadyStep::ReadyStep(ISearchPrivacyPreferences *searchPrivacyPreferences,
   auto *actions = new QHBoxLayout;
   actions->setSpacing(12);
   actions->addStretch(1);
-  makeDefaultButton_ = new QPushButton(
+  // Becoming the system's default browser is opt-in: the checkbox starts
+  // unticked and the step's primary action only finishes setup.
+  makeDefaultCheck_ = new QCheckBox(
       I18n::text(QStringLiteral("onboarding.ready.make_default")), panel);
-  makeDefaultButton_->setObjectName(QStringLiteral("onboarding-make-default"));
-  makeDefaultButton_->setCursor(Qt::PointingHandCursor);
-  makeDefaultButton_->setMinimumHeight(42);
-  notNowButton_ = new QPushButton(
-      I18n::text(QStringLiteral("onboarding.ready.not_now")), panel);
-  notNowButton_->setObjectName(QStringLiteral("onboarding-default-not-now"));
-  notNowButton_->setCursor(Qt::PointingHandCursor);
-  notNowButton_->setMinimumHeight(42);
-  actions->addWidget(makeDefaultButton_);
-  actions->addWidget(notNowButton_);
+  makeDefaultCheck_->setObjectName(QStringLiteral("onboarding-make-default"));
+  makeDefaultCheck_->setCursor(Qt::PointingHandCursor);
+  makeDefaultCheck_->setChecked(false);
+  auto *checkRow = new QHBoxLayout;
+  checkRow->addStretch(1);
+  checkRow->addWidget(makeDefaultCheck_);
+  checkRow->addStretch(1);
+  root->addLayout(checkRow);
+
+  startButton_ = new QPushButton(
+      I18n::text(QStringLiteral("onboarding.ready.start")), panel);
+  startButton_->setObjectName(QStringLiteral("onboarding-start-browsing"));
+  startButton_->setCursor(Qt::PointingHandCursor);
+  startButton_->setMinimumHeight(42);
+  actions->addWidget(startButton_);
   actions->addStretch(1);
   root->addLayout(actions);
 
   outer->addWidget(panel, 0, Qt::AlignCenter);
 
-  connect(makeDefaultButton_, &QPushButton::clicked, this, &ReadyStep::chooseMakeDefault);
-  connect(notNowButton_, &QPushButton::clicked, this, &ReadyStep::chooseNotNow);
+  connect(startButton_, &QPushButton::clicked, this, &ReadyStep::chooseStart);
   connect(&dalinira::i18n::LanguageManager::instance(), &dalinira::i18n::LanguageManager::languageChanged,
           this, &ReadyStep::retranslateUi);
 
@@ -290,11 +297,10 @@ ReadyStep::ReadyStep(ISearchPrivacyPreferences *searchPrivacyPreferences,
       "#readySummaryHeading { color:#94a3b8; font-size:11px; font-weight:650; background:transparent; border:none; }"
       "#readySummaryValue { color:#ffffff; font-size:15px; font-weight:700; background:transparent; border:none; }"
       "#readyStatus { color:#93c5fd; font-size:13px; background:transparent; border:none; }"
-      "#onboarding-make-default { background:qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #2563eb, stop:1 #06b6d4); color:#ffffff; border:0; border-radius:11px; padding:0 24px; font-size:13.5px; font-weight:700; }"
-      "#onboarding-make-default:hover { background:qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #3b82f6, stop:1 #22d3ee); }"
-      "#onboarding-make-default:focus { border:2px solid #93c5fd; }"
-      "#onboarding-default-not-now { background:rgba(255, 255, 255, 0.08); color:#f1f5f9; border:1px solid rgba(255, 255, 255, 0.18); border-radius:11px; padding:0 22px; font-size:13.5px; font-weight:600; }"
-      "#onboarding-default-not-now:hover, #onboarding-default-not-now:focus { background:rgba(255, 255, 255, 0.14); border-color:rgba(147, 197, 253, 0.5); }"));
+      "#onboarding-start-browsing { background:qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #2563eb, stop:1 #06b6d4); color:#ffffff; border:0; border-radius:11px; padding:0 28px; font-size:13.5px; font-weight:700; }"
+      "#onboarding-start-browsing:hover { background:qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #3b82f6, stop:1 #22d3ee); }"
+      "#onboarding-start-browsing:focus { border:2px solid #93c5fd; }"
+      "#onboarding-make-default { color:#e2e8f0; font-size:13.5px; font-weight:600; background:transparent; spacing:8px; }"));
   refreshSummary();
 }
 
@@ -313,15 +319,15 @@ void ReadyStep::retranslateUi() {
   if (layoutThemeHeading_) layoutThemeHeading_->setText(I18n::text(QStringLiteral("onboarding.ready.appearance")));
   if (searchHeading_) searchHeading_->setText(I18n::text(QStringLiteral("onboarding.ready.search")));
   if (privacyHeading_) privacyHeading_->setText(I18n::text(QStringLiteral("onboarding.ready.privacy")));
-  if (makeDefaultButton_) makeDefaultButton_->setText(I18n::text(QStringLiteral("onboarding.ready.make_default")));
-  if (notNowButton_) notNowButton_->setText(I18n::text(QStringLiteral("onboarding.ready.not_now")));
+  if (makeDefaultCheck_) makeDefaultCheck_->setText(I18n::text(QStringLiteral("onboarding.ready.make_default")));
+  if (startButton_) startButton_->setText(I18n::text(QStringLiteral("onboarding.ready.start")));
   refreshSummary();
 }
 
 void ReadyStep::onStepEntering() {
   finishing_ = false;
-  makeDefaultButton_->setEnabled(true);
-  notNowButton_->setEnabled(true);
+  makeDefaultCheck_->setEnabled(true);
+  startButton_->setEnabled(true);
   statusLabel_->hide();
   retranslateUi();
   if (!OnboardingManager::animationsEnabled()) return;
@@ -439,11 +445,27 @@ void ReadyStep::fitSummaryCards() {
   if (parentWidget()) parentWidget()->updateGeometry();
 }
 
+bool ReadyStep::isMakeDefaultChecked() const {
+  return makeDefaultCheck_ && makeDefaultCheck_->isChecked();
+}
+
+void ReadyStep::setMakeDefaultChecked(bool checked) {
+  if (makeDefaultCheck_) makeDefaultCheck_->setChecked(checked);
+}
+
+void ReadyStep::chooseStart() {
+  if (isMakeDefaultChecked()) {
+    chooseMakeDefault();
+  } else {
+    chooseNotNow();
+  }
+}
+
 void ReadyStep::chooseMakeDefault() {
   if (finishing_) return;
   finishing_ = true;
-  makeDefaultButton_->setEnabled(false);
-  notNowButton_->setEnabled(false);
+  makeDefaultCheck_->setEnabled(false);
+  startButton_->setEnabled(false);
   statusLabel_->setText(I18n::text(QStringLiteral("onboarding.ready.default_working")));
   statusLabel_->show();
   if (!defaultBrowserIntegration_) {

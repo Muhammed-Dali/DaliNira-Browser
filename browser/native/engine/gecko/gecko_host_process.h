@@ -113,6 +113,32 @@ class GeckoHostProcess : public QObject {
 
   static constexpr char kUserJsMarker[] = "// Written by DaliNira for its Gecko host at every launch.\n";
 
+  // uBlock Origin's filter lists on a new profile: uBO's own defaults, the
+  // annoyance/cookie/social lists DaliNira adds, and the regional lists of
+  // the first language in `languages` (uBO itself matches only the UI
+  // language's primary subtag; the table mirrors the bundled uBO's
+  // assets.json). Ordered, no duplicates.
+  static QStringList uboDefaultFilterLists(const QStringList &languages);
+  // Written into the profile once its uBO defaults were decided.
+  static constexpr char kUboDefaultsMarker[] = "dalinira-ubo-defaults-v1";
+  enum class UboDefaultsAction {
+    AlreadyDecided,   // the marker exists: nothing is written
+    ExistingProfile,  // uBO already installed: the user's lists are kept, only the marker is written
+    Seeded,           // new profile: one-launch managed-storage manifest + marker written
+    Failed            // nothing usable written (the launch goes on with uBO's own defaults)
+  };
+  // One-time uBO defaults for a persistent profile. Seeding writes
+  // <homeDirectory>/.mozilla/managed-storage/uBlock0@raymondhill.net.json
+  // (Gecko's XREUserNativeManifests is always the legacy $HOME/.mozilla),
+  // whose toOverwrite.filterLists uBO applies at its first start. The home
+  // lives in the launch's run directory, recreated at every launch, so later
+  // launches have no manifest and the user's own choices stay.
+  static UboDefaultsAction prepareUboDefaults(const QString &profileDirectory, const QString &homeDirectory,
+                                              const QStringList &languages);
+  // The languages start() passes: language/preferredLanguages (the source of
+  // intl.accept_languages), else the system's UI languages.
+  static QStringList uboDefaultsLanguages();
+
   struct ProcessId {
     qint64 pid = 0;
     quint64 startTime = 0;

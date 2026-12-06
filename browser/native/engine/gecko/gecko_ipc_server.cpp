@@ -15,6 +15,7 @@
 #include <QtEndian>
 
 #include <algorithm>
+#include <functional>
 
 #include <QScopeGuard>
 
@@ -58,8 +59,9 @@ const QSet<QString> &hostMessageTypes() {
       QStringLiteral("download-blocked"), QStringLiteral("permission-request"), QStringLiteral("permission-cancelled"),
       QStringLiteral("context-menu"), QStringLiteral("fullscreen"), QStringLiteral("web-app"),
       QStringLiteral("login-form-detected"), QStringLiteral("login-submitted"), QStringLiteral("login-field-focus"),
-      QStringLiteral("extension-action"), QStringLiteral("extension-state"), QStringLiteral("extension-update"),
+      QStringLiteral("extension-action"), QStringLiteral("extension-update"),
       QStringLiteral("extensions-list"), QStringLiteral("tracker-blocked"),
+      QStringLiteral("extension-install"), QStringLiteral("extension-sidebar"),
   };
   return types;
 }
@@ -257,6 +259,14 @@ bool GeckoIpcServer::isValidContextMenuEvent(const QJsonObject &msg, bool allowE
   const bool editable = msg.value(QStringLiteral("kind")).toString() == QLatin1String("editable");
   if (editable && !allowEditable) return false;
   const QSet<QString> &keys = editable ? editableKeys : baseKeys;
+  // Items extensions added (menus API), on any kind of menu.
+  const bool extensionMenu = msg.contains(QStringLiteral("extensionMenu"));
+  if (extensionMenu) {
+    if (!isValidExtensionMenu(msg.value(QStringLiteral("extensionMenu")))) return false;
+    QJsonObject rest = msg;
+    rest.remove(QStringLiteral("extensionMenu"));
+    return isValidContextMenuEvent(rest, allowEditable);
+  }
   if (msg.size() != keys.size()) return false;
   for (auto it = msg.begin(); it != msg.end(); ++it) if (!keys.contains(it.key())) return false;
   const auto text = [&](const char *key, int maxLength) {
@@ -300,6 +310,156 @@ bool GeckoIpcServer::isValidContextMenuEvent(const QJsonObject &msg, bool allowE
   if (!linkUrl.isEmpty() || !linkText.isEmpty()) return false;
   if (kind == QLatin1String("selection")) return !selection.trimmed().isEmpty();
   return kind == QLatin1String("page") && selection.isEmpty();
+}
+
+bool GeckoIpcServer::isValidExtensionMenu(const QJsonValue &value) {
+  static const QRegularExpression menuId(QStringLiteral("^[0-9a-f]{32}$"));
+  static const QRegularExpression token(QStringLiteral("^[0-9]{1,3}$"));
+  static const QSet<QString> menuKeys{QStringLiteral("menuId"), QStringLiteral("groups")};
+  static const QSet<QString> groupKeys{QStringLiteral("extensionId"), QStringLiteral("name"), QStringLiteral("items")};
+  static const QSet<QString> itemKeys{QStringLiteral("token"), QStringLiteral("title"), QStringLiteral("type"),
+                                      QStringLiteral("checked"), QStringLiteral("enabled"), QStringLiteral("children")};
+  static const QSet<QString> types{QStringLiteral("normal"), QStringLiteral("checkbox"), QStringLiteral("radio"),
+                                   QStringLiteral("separator")};
+  const auto exactKeys = [](const QJsonObject &object, const QSet<QString> &keys) {
+    if (object.size() != keys.size()) return false;
+    for (auto it = object.begin(); it != object.end(); ++it) if (!keys.contains(it.key())) return false;
+    return true;
+  };
+  if (!value.isObject()) return false;
+  const QJsonObject menu = value.toObject();
+  if (!exactKeys(menu, menuKeys) || !menuId.match(menu.value(QStringLiteral("menuId")).toString()).hasMatch() ||
+      !menu.value(QStringLiteral("groups")).isArray())
+    return false;
+  const QJsonArray groups = menu.value(QStringLiteral("groups")).toArray();
+  if (groups.isEmpty() || groups.size() > 16) return false;
+  QSet<QString> tokens;
+  std::function<bool(const QJsonValue &, int)> items = [&](const QJsonValue &list, int depth) {
+    // A third-level item has an empty children list (checked below).
+    if (!list.isArray()) return false;
+    if (list.toArray().isEmpty()) return true;
+    if (depth > 3) return false;
+    for (const QJsonValue &entry : list.toArray()) {
+      if (!entry.isObject()) return false;
+      const QJsonObject item = entry.toObject();
+      const QString itemToken = item.value(QStringLiteral("token")).toString();
+      if (!exactKeys(item, itemKeys) || !token.match(itemToken).hasMatch() || tokens.contains(itemToken) ||
+          !item.value(QStringLiteral("title")).isString() || item.value(QStringLiteral("title")).toString().size() > 128 ||
+          !types.contains(item.value(QStringLiteral("type")).toString()) ||
+          !item.value(QStringLiteral("checked")).isBool() || !item.value(QStringLiteral("enabled")).isBool())
+        return false;
+      tokens.insert(itemToken);
+      if (tokens.size() > 64) return false;
+      const QJsonValue children = item.value(QStringLiteral("children"));
+      if (!children.isArray() || (!children.toArray().isEmpty() && depth == 3)) return false;
+      if (!items(children, depth + 1)) return false;
+    }
+    return true;
+  };
+  for (const QJsonValue &entry : groups) {
+    if (!entry.isObject()) return false;
+    const QJsonObject group = entry.toObject();
+    const QJsonValue id = group.value(QStringLiteral("extensionId"));
+    const QJsonValue name = group.value(QStringLiteral("name"));
+    if (!exactKeys(group, groupKeys) || !id.isString() || id.toString().isEmpty() || id.toString().size() > 128 ||
+        !name.isString() || name.toString().size() > 128 || !group.value(QStringLiteral("items")).isArray() ||
+        group.value(QStringLiteral("items")).toArray().isEmpty() || !items(group.value(QStringLiteral("items")), 1))
+      return false;
+  }
+  return true;
+}
+
+bool GeckoIpcServer::isValidExtensionInstallEvent(const QJsonObject &msg) {
+  static const QRegularExpression tabIdPattern(QStringLiteral("^tab-[0-9a-f]{32}$"));
+  static const QRegularExpression requestId(QStringLiteral("^[0-9a-f]{32}$"));
+  static const QSet<QString> envelope{QStringLiteral("type"), QStringLiteral("sessionId"), QStringLiteral("sequence"),
+                                      QStringLiteral("phase")};
+  static const QSet<QString> confirmKeys = envelope + QSet<QString>{
+      QStringLiteral("requestId"), QStringLiteral("kind"), QStringLiteral("addonType"), QStringLiteral("tabId"),
+      QStringLiteral("id"),
+      QStringLiteral("name"), QStringLiteral("version"), QStringLiteral("description"), QStringLiteral("permissions"),
+      QStringLiteral("origins"), QStringLiteral("installedVersion"), QStringLiteral("privateBrowsingAllowed"),
+      QStringLiteral("tested"), QStringLiteral("support"), QStringLiteral("unsupported")};
+  static const QSet<QString> doneKeys = envelope + QSet<QString>{QStringLiteral("id"), QStringLiteral("name"),
+                                                                 QStringLiteral("version"), QStringLiteral("tabId")};
+  static const QSet<QString> failedKeys = doneKeys + QSet<QString>{QStringLiteral("code")};
+  static const QSet<QString> codes{
+      QStringLiteral("unavailable"), QStringLiteral("private-window"), QStringLiteral("origin-not-allowed"),
+      QStringLiteral("not-allowed"), QStringLiteral("unsupported"), QStringLiteral("unsigned"), QStringLiteral("busy"),
+      QStringLiteral("corrupt"), QStringLiteral("incompatible"), QStringLiteral("fullscreen"), QStringLiteral("failed")};
+  const QString phase = msg.value(QStringLiteral("phase")).toString();
+  const QSet<QString> *keys = phase == QLatin1String("confirm") ? &confirmKeys
+      : phase == QLatin1String("installed") ? &doneKeys
+      : phase == QLatin1String("failed") ? &failedKeys : nullptr;
+  if (!keys) return false;
+  for (auto it = msg.begin(); it != msg.end(); ++it) if (!keys->contains(it.key())) return false;
+  const auto text = [&](const char *key, qsizetype limit) {
+    const QJsonValue value = msg.value(QLatin1String(key));
+    return value.isString() && value.toString().size() <= limit;
+  };
+  const auto stringList = [&](const char *key, qsizetype limit) {
+    const QJsonValue value = msg.value(QLatin1String(key));
+    if (!value.isArray() || value.toArray().size() > 32) return false;
+    for (const QJsonValue &entry : value.toArray())
+      if (!entry.isString() || entry.toString().size() > limit) return false;
+    return true;
+  };
+  // A notice may name no tab (an install that outlived its page).
+  const QJsonValue tabId = msg.value(QStringLiteral("tabId"));
+  const bool tabOk = tabId.isString() && tabIdPattern.match(tabId.toString()).hasMatch();
+  if (!text("id", 128) || !text("name", 128) || !text("version", 64) || (!tabId.isUndefined() && !tabOk))
+    return false;
+  if (phase == QLatin1String("failed")) return codes.contains(msg.value(QStringLiteral("code")).toString());
+  if (phase == QLatin1String("installed")) return !msg.value(QStringLiteral("id")).toString().isEmpty();
+  static const QSet<QString> kinds{QStringLiteral("amo"), QStringLiteral("optional"), QStringLiteral("update")};
+  static const QSet<QString> support{QStringLiteral("full"), QStringLiteral("partial"), QStringLiteral("unknown")};
+  static const QSet<QString> addonTypes{QStringLiteral("extension"), QStringLiteral("theme")};
+  return msg.size() == confirmKeys.size() && tabOk && !msg.value(QStringLiteral("id")).toString().isEmpty() &&
+         addonTypes.contains(msg.value(QStringLiteral("addonType")).toString()) &&
+         requestId.match(msg.value(QStringLiteral("requestId")).toString()).hasMatch() &&
+         kinds.contains(msg.value(QStringLiteral("kind")).toString()) && text("description", 256) &&
+         stringList("permissions", 160) && stringList("origins", 160) && text("installedVersion", 64) &&
+         msg.value(QStringLiteral("privateBrowsingAllowed")).isBool() && msg.value(QStringLiteral("tested")).isBool() &&
+         support.contains(msg.value(QStringLiteral("support")).toString()) && stringList("unsupported", 64);
+}
+
+bool GeckoIpcServer::isValidThemeList(const QJsonValue &themes) {
+  if (themes.isUndefined()) return true;
+  if (!themes.isArray() || themes.toArray().size() > 16) return false;
+  static const QSet<QString> keys{
+      QStringLiteral("id"), QStringLiteral("name"), QStringLiteral("version"), QStringLiteral("description"),
+      QStringLiteral("active"), QStringLiteral("userDisabled"), QStringLiteral("signedVerified"),
+      QStringLiteral("removable"), QStringLiteral("colors"), QStringLiteral("colorScheme"), QStringLiteral("hasImage")};
+  static const QRegularExpression colorKey(QStringLiteral("^[a-z_]{1,40}$"));
+  // #rrggbb, or #rrggbbaa for a translucent color (the theme's image shows
+  // through it).
+  static const QRegularExpression color(QStringLiteral("^#[0-9a-f]{6}([0-9a-f]{2})?$"));
+  static const QSet<QString> schemes{QString(), QStringLiteral("light"), QStringLiteral("dark")};
+  for (const QJsonValue &value : themes.toArray()) {
+    if (!value.isObject()) return false;
+    const QJsonObject theme = value.toObject();
+    if (theme.size() != keys.size()) return false;
+    for (auto it = theme.begin(); it != theme.end(); ++it) if (!keys.contains(it.key())) return false;
+    const auto text = [&](const char *key, qsizetype limit, bool nonEmpty) {
+      const QJsonValue v = theme.value(QLatin1String(key));
+      return v.isString() && v.toString().size() <= limit && (!nonEmpty || !v.toString().isEmpty());
+    };
+    if (!text("id", 128, true) || !text("name", 128, true) || !text("version", 64, false) ||
+        !text("description", 256, false))
+      return false;
+    for (const char *flag : {"active", "userDisabled", "signedVerified", "removable", "hasImage"})
+      if (!theme.value(QLatin1String(flag)).isBool()) return false;
+    const QJsonValue scheme = theme.value(QStringLiteral("colorScheme"));
+    if (!scheme.isString() || !schemes.contains(scheme.toString())) return false;
+    const QJsonValue colors = theme.value(QStringLiteral("colors"));
+    if (!colors.isObject() || colors.toObject().size() > 32) return false;
+    const QJsonObject map = colors.toObject();
+    for (auto it = map.begin(); it != map.end(); ++it)
+      if (!colorKey.match(it.key()).hasMatch() || !it.value().isString() ||
+          !color.match(it.value().toString()).hasMatch())
+        return false;
+  }
+  return true;
 }
 
 bool GeckoIpcServer::isValidWindowId(const QString &windowId) {
@@ -891,7 +1051,7 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
       QStringLiteral("permission-cancelled"), QStringLiteral("tab-moved"), QStringLiteral("context-menu"),
       QStringLiteral("fullscreen"), QStringLiteral("web-app"), QStringLiteral("login-form-detected"),
       QStringLiteral("login-submitted"), QStringLiteral("login-field-focus"), QStringLiteral("extension-action"),
-      QStringLiteral("tracker-blocked")};
+      QStringLiteral("tracker-blocked"), QStringLiteral("extension-sidebar")};
   bool valid = !tabEvents.contains(type) || validTabId(msg.value(QStringLiteral("tabId")));
   const auto stringOrNull = [&](const char *key) {
     const auto value = msg.value(QString::fromLatin1(key));
@@ -945,31 +1105,35 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
       const auto value = msg.value(QString::fromLatin1(key));
       return value.isString() && value.toString().size() <= limit;
     };
-    valid = valid && boolean("visible");
+    // Which extension's action: every extension has its own.
+    const auto extensionId = msg.value(QStringLiteral("extensionId"));
+    // kind: browser (toolbar, the default) or page (address bar, pageAction).
+    const auto kind = msg.value(QStringLiteral("kind"));
+    valid = valid && boolean("visible") && extensionId.isString() && !extensionId.toString().isEmpty() &&
+            extensionId.toString().size() <= 128 &&
+            (kind.isUndefined() || kind == QLatin1String("browser") || kind == QLatin1String("page"));
     if (msg.value(QStringLiteral("visible")).toBool())
       valid = valid && boolean("enabled") && boundedString("title", 256) &&
               boundedString("badge", 16) && boundedString("icon", 21848) &&
               color(msg.value(QStringLiteral("foreground"))) && color(msg.value(QStringLiteral("background")));
-  } else if (type == QLatin1String("extension-state")) {
-    const auto idValue = msg.value(QStringLiteral("id"));
-    const auto versionValue = msg.value(QStringLiteral("version"));
-    const auto installed = msg.value(QStringLiteral("installed"));
-    const auto userDisabled = msg.value(QStringLiteral("userDisabled"));
-    valid = valid && idValue.isString() && !idValue.toString().isEmpty() && idValue.toString().size() <= 128 &&
-            boolean("active") && versionValue.isString() && versionValue.toString().size() <= 64;
-    if (!installed.isUndefined() || !userDisabled.isUndefined())
-      valid = valid && installed.isBool() && userDisabled.isBool() &&
-          (!msg.value(QStringLiteral("active")).toBool() || (installed.toBool() && !userDisabled.toBool())) &&
-          (!userDisabled.toBool() || installed.toBool());
+  } else if (type == QLatin1String("extension-install")) {
+    valid = isValidExtensionInstallEvent(msg);
+  } else if (type == QLatin1String("extension-sidebar")) {
+    // One extension's sidebar in the window of tab tabId: open or closed.
+    const auto extensionId = msg.value(QStringLiteral("extensionId"));
+    const auto title = msg.value(QStringLiteral("title"));
+    valid = valid && msg.size() == 7 && extensionId.isString() && !extensionId.toString().isEmpty() &&
+            extensionId.toString().size() <= 128 && boolean("open") && title.isString() && title.toString().size() <= 256;
   } else if (type == QLatin1String("extension-update")) {
-    // An update notice for the curated extension: state and bounded versions.
+    // An update notice for one extension: its id, state and bounded versions.
     static const QSet<QString> states = {QStringLiteral("available"), QStringLiteral("installing"),
                                          QStringLiteral("installed"), QStringLiteral("failed")};
     const auto optionalString = [&](const char *key, qsizetype limit) {
       const auto value = msg.value(QString::fromLatin1(key));
       return value.isUndefined() || (value.isString() && value.toString().size() <= limit);
     };
-    valid = valid && msg.value(QStringLiteral("id")).toString() == QLatin1String("uBlock0@raymondhill.net") &&
+    const auto idValue = msg.value(QStringLiteral("id"));
+    valid = valid && idValue.isString() && !idValue.toString().isEmpty() && idValue.toString().size() <= 128 &&
             states.contains(msg.value(QStringLiteral("state")).toString()) &&
             optionalString("currentVersion", 64) && optionalString("availableVersion", 64) &&
             optionalString("error", 120);
@@ -986,12 +1150,50 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
           const auto v = o.value(QString::fromLatin1(k));
           return v.isString() && (!nonEmpty || !v.toString().isEmpty()) && v.toString().size() <= max;
         };
-        const auto permsVal = o.value(QStringLiteral("permissions"));
-        bool permsOk = permsVal.isArray() && permsVal.toArray().size() <= 32;
-        if (permsOk) {
-          for (const QJsonValue &pv : permsVal.toArray()) {
-            if (!pv.isString() || pv.toString().size() > 160) { permsOk = false; break; }
-          }
+        const auto stringList = [](const QJsonValue &listVal) {
+          if (!listVal.isArray() || listVal.toArray().size() > 32) return false;
+          for (const QJsonValue &pv : listVal.toArray())
+            if (!pv.isString() || pv.toString().size() > 160) return false;
+          return true;
+        };
+        const bool permsOk = stringList(o.value(QStringLiteral("permissions")));
+        // Site access, private windows and automatic updates (current hosts).
+        const auto originsVal = o.value(QStringLiteral("origins"));
+        const auto autoUpdateVal = o.value(QStringLiteral("autoUpdate"));
+        const bool detailsOk = (originsVal.isUndefined() || stringList(originsVal)) &&
+            (autoUpdateVal.isUndefined() ||
+             QStringList{QStringLiteral("default"), QStringLiteral("on"), QStringLiteral("off")}
+                 .contains(autoUpdateVal.toString()));
+        // Fields of current hosts; optional, but typed and bounded when sent.
+        const auto optionalBool = [&](const char *k) {
+          const auto v = o.value(QString::fromLatin1(k));
+          return v.isUndefined() || v.isBool();
+        };
+        const auto optionalExtensionUrl = [&](const char *k) {
+          const auto v = o.value(QString::fromLatin1(k));
+          if (v.isUndefined()) return true;
+          const QString s = v.toString();
+          return v.isString() && s.size() <= 512 && (s.isEmpty() || s.startsWith(QLatin1String("moz-extension://")));
+        };
+        const auto iconVal = o.value(QStringLiteral("icon"));
+        static const QRegularExpression base64(QStringLiteral("^[A-Za-z0-9+/]*={0,2}$"));
+        const bool iconOk = iconVal.isUndefined() ||
+            (iconVal.isString() && iconVal.toString().size() <= 21848 && base64.match(iconVal.toString()).hasMatch());
+        // DaliNira's support of the extension (Stage 3): tested by DaliNira,
+        // support full|partial|unknown, the unsupported APIs, a sidebar.
+        const auto supportVal = o.value(QStringLiteral("support"));
+        const auto unsupportedVal = o.value(QStringLiteral("unsupported"));
+        const bool supportOk = (supportVal.isUndefined() ||
+            QStringList{QStringLiteral("full"), QStringLiteral("partial"), QStringLiteral("unknown")}
+                .contains(supportVal.toString())) &&
+            (unsupportedVal.isUndefined() || stringList(unsupportedVal)) &&
+            optionalBool("tested") && optionalBool("hasSidebar");
+        if (!supportOk || !optionalBool("enabled") || !optionalBool("signed") || !optionalBool("removable") ||
+            !optionalBool("privateBrowsingAllowed") || !optionalBool("canChangePrivateBrowsing") || !detailsOk ||
+            !optionalExtensionUrl("popupUrl") || !optionalExtensionUrl("optionsUrl") ||
+            !optionalExtensionUrl("baseUrl") || !iconOk) {
+          valid = false;
+          break;
         }
         if (!strOk("id", 128, true) || !strOk("name", 128, true) || !strOk("version", 64) ||
             !strOk("description", 256) || !strOk("updateAvailable", 64) ||
@@ -1005,6 +1207,8 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
         }
       }
     }
+    // Firefox themes (current hosts): colors only.
+    valid = valid && isValidThemeList(msg.value(QStringLiteral("themes")));
   } else if (type == QLatin1String("progress")) {
     const auto phase = msg.value(QStringLiteral("phase")).toString();
     const auto value = msg.value(QStringLiteral("value"));

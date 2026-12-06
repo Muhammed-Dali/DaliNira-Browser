@@ -22,6 +22,7 @@
 #include <QFile>
 #include <QHBoxLayout>
 #include <QListWidget>
+#include <QPushButton>
 #include <QRadioButton>
 #include <QFrame>
 #include <QLabel>
@@ -1216,6 +1217,32 @@ static void testReadySummaryAndDefaultBrowserPaths() {
     step.chooseMakeDefault();
     assert(integration.requests == 1);
     assert(finished);
+  }
+
+  // Opt-in only: the checkbox starts unticked, and the primary "Start
+  // browsing" action must not touch the system default unless it is ticked.
+  {
+    MockDefaultBrowserIntegration integration;
+    ReadyStep step(&preferences, &integration);
+    step.onStepEntering();
+    assert(!step.isMakeDefaultChecked());
+    assert(step.findChild<QPushButton *>(QStringLiteral("onboarding-start-browsing")) != nullptr);
+    bool finished = false;
+    QObject::connect(&step, &OnboardingStep::stepCompleted, [&] { finished = true; });
+    step.chooseStart();
+    assert(finished);
+    assert(integration.requests == 0);
+  }
+  {
+    MockDefaultBrowserIntegration integration;
+    ReadyStep step(&preferences, &integration);
+    step.onStepEntering();
+    step.setMakeDefaultChecked(true);
+    bool finished = false;
+    QObject::connect(&step, &OnboardingStep::stepCompleted, [&] { finished = true; });
+    step.chooseStart();
+    assert(finished);
+    assert(integration.requests == 1);
   }
 
   ReadyStep notNow(&preferences, nullptr);

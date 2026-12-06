@@ -95,9 +95,20 @@ class GeckoBackend : public EngineBackend {
                          std::function<void(bool ok, const QJsonObject &data, const QString &error)> done) override;
   void clearSiteDataScoped(const QString &host, bool cookies, bool siteData, bool cache,
                            std::function<void(bool ok, const QJsonObject &data, const QString &error)> done) override;
-  // True while Mozilla-signed uBlock Origin is active in the Gecko host.
-  bool isUBlockOriginActive() const;
   GeckoSession *session() const { return session_; }
+  // Which extensions may run (QSettings kExtensionPolicyKey): "tested"
+  // (DaliNira's tested list, the default) or "signed" (every Mozilla-signed
+  // extension from addons.mozilla.org). Sent to the host when it is ready
+  // and on every change; an isolated (Tor) host runs no extension at all.
+  static constexpr const char *kExtensionPolicyKey = "extensions/policyMode";
+  static QString extensionPolicyMode();
+  static void setExtensionPolicyMode(const QString &mode);
+  // "Update add-ons automatically" (QSettings kExtensionAutoUpdateKey, on by
+  // default): sent with the policy.
+  static constexpr const char *kExtensionAutoUpdateKey = "extensions/autoUpdateDefault";
+  static bool extensionAutoUpdate();
+  static void setExtensionAutoUpdate(bool enabled);
+  void applyExtensionPolicy();
   GeckoNativeDisplayTransport *nativeDisplay() const { return config_.nativeDisplay.get(); }
   // The bundled standard fonts state the running host was started with (a
   // changed setting applies only after a host restart).

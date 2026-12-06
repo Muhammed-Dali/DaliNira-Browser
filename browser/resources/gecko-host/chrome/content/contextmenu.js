@@ -8,6 +8,7 @@
  */
 "use strict";
 const DngContextMenu = (() => {
+  const { DaliNiraHostRegistry } = ChromeUtils.importESModule("chrome://dng/content/DaliNiraHostRegistry.sys.mjs");
   const feature = "context-menu-v1";
   // Text fields' edit menu (undo, cut, copy, paste, delete, select all), on
   // web pages and in the New Tab page's own fields.
@@ -104,7 +105,55 @@ const DngContextMenu = (() => {
       // Only this actor (the field's frame) may receive this menu's command.
       t.contextMenuEdit = { actor, documentId, menuId: data.menuId };
     }
+    const extensionMenu = newTab ? null : extensionItems(t, wg, bc, top, documentId, kind, linkUrl, report);
+    if (extensionMenu) report.extensionMenu = extensionMenu;
     DngIpc.send("context-menu", report);
+  }
+
+  // The items extensions added for this right-click (menus API,
+  // DaliNiraHostRegistry.menus): reported with the menu as { menuId, groups },
+  // their targets kept on the tab for extension_menu_click. A new menu
+  // replaces the previous one's.
+  function extensionItems(t, wg, bc, top, documentId, kind, linkUrl, report) {
+    t.extensionMenu = null;
+    const menus = DaliNiraHostRegistry.menus;
+    if (!menus) return null;
+    let built = null;
+    try {
+      const frameUrl = wg.documentURI?.spec || "";
+      built = menus.build(t, {
+        pageUrl: top.currentWindowGlobal?.documentURI?.spec || "",
+        frameUrl,
+        inFrame: bc !== top,
+        frameId: bc === top ? 0 : bc.id,
+        onLink: kind === "link",
+        linkUrl,
+        linkText: report.linkText,
+        isTextSelected: kind === "selection",
+        selectionText: report.selectionText,
+        onEditable: kind === "editable",
+      });
+    } catch (e) {
+      Cu.reportError(e);
+      return null;
+    }
+    if (!built) return null;
+    const menuId = Services.uuid.generateUUID().toString().replace(/[{}-]/g, "");
+    t.extensionMenu = { menuId, documentId, built };
+    return { menuId, groups: built.groups };
+  }
+
+  // extension_menu_click: an item of the extension menu reported last in
+  // this tab's current document. One click per menu.
+  function extensionClick(t, msg) {
+    const pending = t.extensionMenu;
+    if (t.crashed || !DngTabs.isActive(t) || typeof msg.documentId !== "string" ||
+        msg.documentId !== DngTabs.documentId(t) || !pending || pending.documentId !== msg.documentId)
+      throw Error("stale-document");
+    if (typeof msg.menuId !== "string" || msg.menuId !== pending.menuId || typeof msg.item !== "string" ||
+        !/^[0-9]{1,3}$/.test(msg.item)) throw Error("invalid-argument");
+    t.extensionMenu = null;
+    DaliNiraHostRegistry.menus?.click(t, pending.built, msg.item);
   }
 
   // context-menu-edit-v1: the command DaliNira's edit menu chose, for the menu
@@ -164,7 +213,7 @@ const DngContextMenu = (() => {
         events: { contextmenu: { mozSystemGroup: true }, mouseup: { mozSystemGroup: true } } },
     });
   }
-  return { feature, editFeature, install, receive, test, request, edit, get enabled() { return enabled; },
+  return { feature, editFeature, install, receive, test, request, edit, extensionClick, get enabled() { return enabled; },
     get editEnabled() { return editEnabled; },
     negotiate(features) {
       enabled = Array.isArray(features) && features.includes(feature);

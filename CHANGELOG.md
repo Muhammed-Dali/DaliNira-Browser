@@ -2,7 +2,18 @@
 
 All notable release-facing changes to DaliNira Browser are documented here.
 
-## [9.0.1] - 2026-12-05
+## [9.0.1] - 2026-12-06
+
+### Added
+
+- Extensions manager (`dalinira://extensions`): install signed extensions from addons.mozilla.org or from an `.xpi` file, enable, disable, remove, open options, check for updates and choose automatic updates. Extensions run in the Gecko host; a tested list (uBlock Origin, ClearURLs, Dark Reader, Decentraleyes, Privacy Badger, SponsorBlock, Simple Translate, Violentmonkey) is allowed by default, all Mozilla-signed extensions optionally. No extensions in Tor tabs.
+- Extensions toolbar: a puzzle panel with every extension, pinned extension buttons, extension context menus, sidebars, page actions and keyboard commands.
+- Firefox themes: signed themes from addons.mozilla.org or a file colour the tab strip, toolbar and address bar and paint their background images behind them, animated (APNG, GIF, WebP) ones included. Choosing a DaliNira theme switches a Firefox theme off.
+
+### Changed
+
+- First-run setup asks before making DaliNira the default browser (an unticked option).
+- New profiles start with uBlock Origin's default filter lists.
 
 ### Fixed
 

@@ -112,7 +112,10 @@ void showDefaultBrowserPrompt(QWidget *parent) {
   QPushButton *makeDefault = dialog->addButton(I18n::text(QStringLiteral("app.make_default")), QMessageBox::AcceptRole);
   QPushButton *later = dialog->addButton(I18n::text(QStringLiteral("passwords.not_now")), QMessageBox::RejectRole);
   QPushButton *never = dialog->addButton(I18n::text(QStringLiteral("app.dont_ask_again")), QMessageBox::DestructiveRole);
-  dialog->setDefaultButton(makeDefault);
+  // Enter must never change the system's default browser: the prompt can
+  // appear while the user is typing in the new window, so the keyboard
+  // default is "Not now" and only a deliberate click on Make default counts.
+  dialog->setDefaultButton(later);
   dialog->setEscapeButton(later);
   dialog->setAttribute(Qt::WA_DeleteOnClose);
   QObject::connect(dialog, &QMessageBox::finished, parent,
@@ -593,6 +596,8 @@ int main(int argc, char *argv[]) {
   }
 
   app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+  // A worn Firefox theme decides light or dark from the start.
+  dalinira::theme::syncFirefoxThemeAppearance();
   dalinira::layout::applyApplicationTheme(
       &app, dalinira::layout::currentAppearanceTheme());
   dalinira::theme::applyActiveThemeToApplicationPalette(&app);
@@ -631,6 +636,10 @@ int main(int argc, char *argv[]) {
     // mixed content, fullscreen, spellcheck, accept-language) stay in sync with
     // user.js without restarting Gecko.
     const QString prefsIni = dataDir + QStringLiteral("/browser-preferences.ini");
+    // Which extensions are pinned to the toolbar is the profile's
+    // ("extensions/pinned" in its browser-preferences.ini).
+    if (auto *session = geckoPtr->session())
+      session->extensionRegistry()->attachPinnedStore(prefsIni);
     const auto pushLiveGeckoPrefs = [geckoPtr, &profileService, prefsIni] {
       const QSettings appSettings;
       const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();

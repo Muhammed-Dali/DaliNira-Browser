@@ -84,7 +84,18 @@ void setPersistedAppearanceTheme(AppearanceTheme theme) {
   settings.sync();
 }
 
+namespace {
+std::optional<bool> &schemeOverride() {
+  static std::optional<bool> dark;
+  return dark;
+}
+}  // namespace
+
+void setAppearanceSchemeOverride(std::optional<bool> dark) { schemeOverride() = dark; }
+std::optional<bool> appearanceSchemeOverride() { return schemeOverride(); }
+
 bool isDarkAppearance(AppearanceTheme theme) {
+  if (schemeOverride()) return *schemeOverride();
   if (theme == AppearanceTheme::Dark) return true;
   if (theme == AppearanceTheme::Light) return false;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)

@@ -59,6 +59,24 @@ namespace {
 using namespace dalinira::engine;
 using View = GeckoSessionView;
 
+// The bundled extension these fixtures exercise, read through the generic
+// extension registry (the browser has no uBlock Origin-specific API).
+const QString kUboId = QStringLiteral("uBlock0@raymondhill.net");
+const ExtensionInfo *uboInfo(const GeckoSession &session) { return session.extensionRegistry()->find(kUboId); }
+bool uboInstalled(const GeckoSession &session) {
+  const auto *info = uboInfo(session);
+  return info && info->signedVerified;
+}
+bool uboActive(const GeckoSession &session) {
+  const auto *info = uboInfo(session);
+  return info && info->signedVerified && info->enabled;
+}
+bool uboUserDisabled(const GeckoSession &session) {
+  const auto *info = uboInfo(session);
+  return info && info->userDisabled;
+}
+QString uboVersion(const GeckoSession &session) { return uboActive(session) ? uboInfo(session)->version : QString(); }
+
 bool waitUntil(const std::function<bool()> &condition, int timeoutMs = 30000) {
   QElapsedTimer timer;
   timer.start();
@@ -541,7 +559,7 @@ void checkUboFiltering(GeckoSession &session, const QString &logPath, bool block
     }, 10000));
     passed = view->title() == expected;
     std::cout << "INFO cached filtering fixture title=" << view->title().toStdString()
-              << " badge=" << view->extensionAction().value("badge").toString().toStdString() << std::endl;
+              << " badge=" << view->extensionAction(kUboId).value("badge").toString().toStdString() << std::endl;
   } while (!passed && deadline.elapsed() < 15000);
   if (!passed) {
     QFile log(logPath);
@@ -550,7 +568,7 @@ void checkUboFiltering(GeckoSession &session, const QString &logPath, bool block
   CHECK(passed);
   if (blocked) {
     const QString count = blockContent ? QStringLiteral("2") : QStringLiteral("1");
-    CHECK(waitUntil([&] { return view->extensionAction().value("badge").toString() == count; },
+    CHECK(waitUntil([&] { return view->extensionAction(kUboId).value("badge").toString() == count; },
                     10000));
   }
   QObject::disconnect(requests);
@@ -630,7 +648,7 @@ int runUboPreinstall(const GeckoRuntimePaths &paths, const QString &base, const 
     checkUboFiltering(session, base + QLatin1Char('/') + logName, blocked, control, blockContent);
   };
   const auto openPopup = [&](GeckoSession &session, View *view, bool off) {
-    result(session.submit(QStringLiteral("extension_action_click"), {{"tabId", view->tabId()}}));
+    result(session.submit(QStringLiteral("extension_action_click"), {{"tabId", view->tabId()}, {"extensionId", kUboId}}));
     CHECK(waitUntil([&] {
       const QJsonObject popup = inspect(session, QStringLiteral("state"));
       const QUrl uri(popup.value("uri").toString());
@@ -644,7 +662,7 @@ int runUboPreinstall(const GeckoRuntimePaths &paths, const QString &base, const 
     }, 10000));
   };
   const auto dismissPopup = [&](GeckoSession &session, View *view) {
-    result(session.submit(QStringLiteral("extension_action_dismiss"), {{"tabId", view->tabId()}}));
+    result(session.submit(QStringLiteral("extension_action_dismiss"), {{"tabId", view->tabId()}, {"extensionId", kUboId}}));
     CHECK(waitUntil([&] {
       return inspect(session, QStringLiteral("state")).value("panel").toString() == QLatin1String("closed");
     }, 5000));
@@ -664,7 +682,7 @@ int runUboPreinstall(const GeckoRuntimePaths &paths, const QString &base, const 
   {
     GeckoSession session;
     startSession(session, QStringLiteral("ubo-preinstall-1.log"));
-    CHECK(waitUntil([&] { return session.isUBlockOriginActive(); }, 45000));
+    CHECK(waitUntil([&] { return uboActive(session); }, 45000));
     applyPrivacy(session);
     const QJsonObject addon = inspect(session, QStringLiteral("addon"));
     std::cout << "INFO fresh-profile addon " << QJsonDocument(addon).toJson(QJsonDocument::Compact).toStdString() << std::endl;
@@ -676,17 +694,37 @@ int runUboPreinstall(const GeckoRuntimePaths &paths, const QString &base, const 
     CHECK(addon.value("active").toBool());
     CHECK(addon.value("updateEnabled").toBool() && addon.value("autoUpdateDefault").toBool());
     CHECK(addon.value("shouldAutoUpdate").toBool());
-    CHECK(session.isUBlockOriginInstalled() && !session.isUBlockOriginUserDisabled());
+    CHECK(uboInstalled(session) && !uboUserDisabled(session));
     CHECK(addon.value("canUpgrade").toBool());
     CHECK(addon.value("privateBrowsingAllowed").toBool());
     CHECK(addon.value("preinstalledPref").toString() == addon.value("version").toString());
-    CHECK(session.ublockOriginVersion() == addon.value("version").toString());
+    CHECK(uboVersion(session) == addon.value("version").toString());
+    CHECK(!addon.value("removedPref").toBool() && !addon.value("installDistroAddons").toBool());
     CHECK(waitUntil([&] {
       auto *view = session.views().isEmpty() ? nullptr : session.views().first();
-      return view && view->extensionAction().value("visible").toBool() &&
-             !view->extensionAction().value("icon").toString().isEmpty();
+      return view && view->extensionAction(kUboId).value("visible").toBool() &&
+             !view->extensionAction(kUboId).value("icon").toString().isEmpty() &&
+             view->extensionAction(kUboId).value("extensionId").toString() == kUboId;
     }, 15000));
     std::cout << "PASS fresh profile: Mozilla-signed uBlock Origin preinstalled, active, toolbar icon delivered" << std::endl;
+    // The generic inventory describes the bundled extension like any other:
+    // its own icon, popup, options page and running base URL; removable.
+    CHECK(waitUntil([&] {
+      const auto *info = uboInfo(session);
+      return info && !info->icon.isEmpty() && info->baseUrl.startsWith(QLatin1String("moz-extension://"));
+    }, 15000));
+    {
+      const ExtensionInfo info = *uboInfo(session);
+      CHECK(info.enabled && info.signedVerified && info.policyAllowed && info.removable && info.canToggle);
+      CHECK(info.icon.startsWith("\x89PNG"));
+      CHECK(info.popupUrl.startsWith(info.baseUrl) && info.popupUrl.endsWith(QLatin1String("popup-fenix.html")));
+      CHECK(info.optionsUrl.startsWith(info.baseUrl));
+      CHECK(session.extensionRegistry()->findByUrl(QUrl(info.optionsUrl)) != nullptr);
+      CHECK(session.extensionRegistry()->isPinned(kUboId));  // new extension: pinned by default
+      const auto listed = result(session.listExtensions()).value("data").toObject().value("extensions").toArray();
+      CHECK(listed.size() == 1 && listed.first().toObject().value("id").toString() == kUboId);
+    }
+    std::cout << "PASS generic extension inventory: icon, popup, options, base URL, removable, pinned" << std::endl;
     checkCookieDefaults(session);
     checkFiltering(session, true, QStringLiteral("ubo-preinstall-1.log"));
     std::cout << "PASS cached ad request blocked, content loaded, toolbar count is 1" << std::endl;
@@ -750,7 +788,7 @@ int runUboPreinstall(const GeckoRuntimePaths &paths, const QString &base, const 
     marker.close();
     startSession(session, logName, xpi);
     CHECK(waitUntil([&] {
-      return session.isUBlockOriginActive() && session.ublockOriginVersion() == bundledVersion;
+      return uboActive(session) && uboVersion(session) == bundledVersion;
     }, 45000));
     CHECK(marker.remove());
   };
@@ -776,7 +814,7 @@ int runUboPreinstall(const GeckoRuntimePaths &paths, const QString &base, const 
       CHECK(!replacementVersion.isEmpty() && replacementVersion != bundledVersion);
       result(session.submit(QStringLiteral("extension_update_install"), {{"id", "uBlock0@raymondhill.net"}}));
       CHECK(waitUntil([&] {
-        return session.isUBlockOriginActive() && session.ublockOriginVersion() == replacementVersion &&
+        return uboActive(session) && uboVersion(session) == replacementVersion &&
                inspect(session, QStringLiteral("addon")).value("approvedVersion").toString() == replacementVersion;
       }, 45000));
       const auto addon = inspect(session, QStringLiteral("addon"));
@@ -791,7 +829,7 @@ int runUboPreinstall(const GeckoRuntimePaths &paths, const QString &base, const 
       GeckoSession session;
       startSession(session, QStringLiteral("ubo-signed-restart.log"));
       CHECK(waitUntil([&] {
-        return session.isUBlockOriginActive() && session.ublockOriginVersion() == replacementVersion;
+        return uboActive(session) && uboVersion(session) == replacementVersion;
       }, 45000));
       const auto addon = inspect(session, QStringLiteral("addon"));
       CHECK(addon.value("signedState").toInt() == 2 &&
@@ -805,7 +843,7 @@ int runUboPreinstall(const GeckoRuntimePaths &paths, const QString &base, const 
       GeckoSession session;
       startSession(session, QStringLiteral("ubo-signed-rollback.log"));
       CHECK(waitUntil([&] {
-        return session.isUBlockOriginActive() && session.ublockOriginVersion() == bundledVersion;
+        return uboActive(session) && uboVersion(session) == bundledVersion;
       }, 45000));
       const auto addon = inspect(session, QStringLiteral("addon"));
       CHECK(addon.value("version").toString() == bundledVersion);
@@ -820,20 +858,20 @@ int runUboPreinstall(const GeckoRuntimePaths &paths, const QString &base, const 
   }
 
   // 2. Existing profile: already installed uBO is preserved without re-installing;
-  //    disabling it updates extension-state to false.
+  //    disabling it updates the extension registry.
   {
     GeckoSession session;
     startSession(session, QStringLiteral("ubo-preinstall-2.log"));
-    CHECK(waitUntil([&] { return session.isUBlockOriginActive(); }, 30000));
+    CHECK(waitUntil([&] { return uboActive(session); }, 30000));
     QFile log(base + QStringLiteral("/ubo-preinstall-2.log"));
     CHECK(log.open(QIODevice::ReadOnly));
     CHECK(!log.readAll().contains("DNG-EXTENSIONS preinstalled:"));
-    result(session.manageUBlockOrigin(QStringLiteral("disable")));
+    result(session.manageExtension(kUboId, QStringLiteral("disable")));
     CHECK(waitUntil([&] {
-      return session.isUBlockOriginInstalled() && session.isUBlockOriginUserDisabled() &&
-             !session.isUBlockOriginActive();
+      return uboInstalled(session) && uboUserDisabled(session) &&
+             !uboActive(session);
     }, 10000));
-    std::cout << "PASS existing profile: preserved without reinstall; disabling updates extension-state" << std::endl;
+    std::cout << "PASS existing profile: preserved without reinstall; disabling updates the extension registry" << std::endl;
     stopSession(session);
   }
 
@@ -843,22 +881,27 @@ int runUboPreinstall(const GeckoRuntimePaths &paths, const QString &base, const 
     GeckoSession session;
     startSession(session, QStringLiteral("ubo-preinstall-3.log"));
     CHECK(waitUntil([&] {
-      return session.isUBlockOriginInstalled() && session.isUBlockOriginUserDisabled();
+      return uboInstalled(session) && uboUserDisabled(session);
     }, 15000));
     const QJsonObject addon = inspect(session, QStringLiteral("addon"));
     CHECK(addon.value("installed").toBool());
     CHECK(!addon.value("active").toBool());
-    CHECK(!session.isUBlockOriginActive());
+    CHECK(!uboActive(session));
     applyPrivacy(session);
-    result(session.manageUBlockOrigin(QStringLiteral("enable")));
+    result(session.manageExtension(kUboId, QStringLiteral("enable")));
     CHECK(waitUntil([&] {
-      return session.isUBlockOriginActive() && !session.isUBlockOriginUserDisabled();
+      return uboActive(session) && !uboUserDisabled(session);
     }, 10000));
-    result(session.manageUBlockOrigin(QStringLiteral("uninstall")));
+    // Removable like any extension, through the generic command.
+    CHECK(uboInfo(session) && uboInfo(session)->removable);
+    const auto removal = result(session.manageExtension(kUboId, QStringLiteral("uninstall")));
+    CHECK(removal.value("data").toObject().value("extensions").toArray().isEmpty());
     const QJsonObject uninstalled = inspect(session, QStringLiteral("addon"));
     CHECK(!uninstalled.value("installed").toBool());
-    CHECK(!session.isUBlockOriginInstalled() && !session.isUBlockOriginActive());
+    CHECK(waitUntil([&] { return !uboInstalled(session) && !uboActive(session); }, 10000));
     CHECK(!uninstalled.value("preinstalledPref").toString().isEmpty());
+    CHECK(uninstalled.value("removedPref").toBool());
+    CHECK(!session.extensionRegistry()->isPinned(kUboId));  // forgotten on removal
     std::cout << "PASS user-disabled state preserved across restart, then re-enabled and removed" << std::endl;
     stopSession(session);
   }
@@ -872,11 +915,13 @@ int runUboPreinstall(const GeckoRuntimePaths &paths, const QString &base, const 
       if (!log.open(QIODevice::ReadOnly)) return false;
       const QByteArray text = log.readAll();
       log.close();
-      return text.contains("DNG-EXTENSIONS preinstall skipped: previously installed and removed by user");
+      return text.contains("DNG-EXTENSIONS preinstall skipped: uBlock0@raymondhill.net was removed by the user");
     }, 20000));
     const QJsonObject addon = inspect(session, QStringLiteral("addon"));
     CHECK(!addon.value("installed").toBool());
-    CHECK(!session.isUBlockOriginActive());
+    CHECK(addon.value("removedPref").toBool());
+    CHECK(!uboActive(session) && !uboInfo(session));
+    CHECK(result(session.listExtensions()).value("data").toObject().value("extensions").toArray().isEmpty());
     checkFiltering(session, false, QStringLiteral("ubo-preinstall-4.log"));
     std::cout << "PASS after removal, both fixture requests loaded" << std::endl;
     std::cout << "PASS existing profile: user uninstall respected (not force-reinstalled)" << std::endl;
@@ -937,7 +982,7 @@ int runUboLiveUpdate(const GeckoRuntimePaths &paths, const QString &base, const 
   {
     GeckoSession session;
     startSession(session, QStringLiteral("ubo-update-1.log"), canonicalOlder);
-    CHECK(waitUntil([&] { return session.isUBlockOriginActive(); }, 45000));
+    CHECK(waitUntil([&] { return uboActive(session); }, 45000));
     const QJsonObject addon = inspect(session, QStringLiteral("addon"));
     olderVersion = addon.value("version").toString();
     std::cout << "INFO seeded older signed uBO " << QJsonDocument(addon).toJson(QJsonDocument::Compact).toStdString() << std::endl;
@@ -951,7 +996,7 @@ int runUboLiveUpdate(const GeckoRuntimePaths &paths, const QString &base, const 
   {
     GeckoSession session;
     startSession(session, QStringLiteral("ubo-update-2.log"), {});
-    CHECK(waitUntil([&] { return session.isUBlockOriginActive(); }, 45000));
+    CHECK(waitUntil([&] { return uboActive(session); }, 45000));
     const QJsonObject before = inspect(session, QStringLiteral("addon"));
     CHECK(before.value("version").toString() == olderVersion);
     CHECK(before.value("updateEnabled").toBool() && before.value("shouldAutoUpdate").toBool());
@@ -986,7 +1031,7 @@ int runUboLiveUpdate(const GeckoRuntimePaths &paths, const QString &base, const 
     CHECK(!updatedVersion.isEmpty() && updatedVersion != olderVersion);
     const QString runningVersion = update.value("afterVersion").toString();
     CHECK(waitUntil([&] {
-      return session.isUBlockOriginActive() && session.ublockOriginVersion() == runningVersion;
+      return uboActive(session) && uboVersion(session) == runningVersion;
     }, 15000));
     checkUboFiltering(session, base + QStringLiteral("/ubo-update-2.log"), true, true);
     stopSession(session);
@@ -995,7 +1040,7 @@ int runUboLiveUpdate(const GeckoRuntimePaths &paths, const QString &base, const 
     GeckoSession session;
     startSession(session, QStringLiteral("ubo-update-3.log"), {});
     CHECK(waitUntil([&] {
-      return session.isUBlockOriginActive() && session.ublockOriginVersion() == updatedVersion;
+      return uboActive(session) && uboVersion(session) == updatedVersion;
     }, 45000));
     CHECK(inspect(session, QStringLiteral("addon")).value("signedState").toInt() == 2);
     checkUboFiltering(session, base + QStringLiteral("/ubo-update-3.log"), true, true);
@@ -1033,7 +1078,7 @@ int runUboWaylandPopup(const GeckoRuntimePaths &paths, const QString &base,
   if (!session.start(cfg, &error)) std::cout << "start error: " << error.toStdString() << std::endl;
   CHECK(session.hostPid() > 0);
   CHECK(waitUntil([&] { return session.state() == GeckoSession::State::Ready; }, 60000));
-  CHECK(waitUntil([&] { return session.isUBlockOriginActive(); }, 45000));
+  CHECK(waitUntil([&] { return uboActive(session); }, 45000));
 
   QWidget owner;
   owner.resize(1100, 680);
@@ -1062,8 +1107,8 @@ int runUboWaylandPopup(const GeckoRuntimePaths &paths, const QString &base,
   result(view->load(pages.url(QStringLiteral("127.0.0.1"), QStringLiteral("/page"), QStringLiteral("WaylandUbo"))));
   loaded(view, QStringLiteral("WaylandUbo"));
   CHECK(waitUntil([&] {
-    return view->extensionAction().value("visible").toBool() &&
-           !view->extensionAction().value("icon").toString().isEmpty();
+    return view->extensionAction(kUboId).value("visible").toBool() &&
+           !view->extensionAction(kUboId).value("icon").toString().isEmpty();
   }, 15000));
 
   owner.activateWindow();
@@ -1072,7 +1117,7 @@ int runUboWaylandPopup(const GeckoRuntimePaths &paths, const QString &base,
   std::cout << "INFO before-click focused=" << focused
             << " page=" << QJsonDocument(page->inspect()).toJson(QJsonDocument::Compact).toStdString() << std::endl;
 
-  result(session.submit(QStringLiteral("extension_action_click"), {{QStringLiteral("tabId"), view->tabId()}}));
+  result(session.submit(QStringLiteral("extension_action_click"), {{QStringLiteral("tabId"), view->tabId()}, {QStringLiteral("extensionId"), kUboId}}));
 
   QJsonObject popup;
   const auto inspectState = [&] {
@@ -1144,7 +1189,7 @@ int runUboWaylandPopup(const GeckoRuntimePaths &paths, const QString &base,
   std::cout << "PASS Wayland click outside popup dismissed popup cleanly" << std::endl;
 
   // Re-open the popup to verify repeated open works cleanly after dismissal.
-  result(session.submit(QStringLiteral("extension_action_click"), {{QStringLiteral("tabId"), view->tabId()}}));
+  result(session.submit(QStringLiteral("extension_action_click"), {{QStringLiteral("tabId"), view->tabId()}, {QStringLiteral("extensionId"), kUboId}}));
   CHECK(waitUntil([&] {
     const QJsonObject st = inspectState();
     const QUrl uri(st.value("uri").toString());
@@ -1175,6 +1220,450 @@ int runUboWaylandPopup(const GeckoRuntimePaths &paths, const QString &base,
   return 0;
 }
 #endif
+
+namespace {
+
+// A minimal stored (uncompressed) ZIP: an unsigned extension package.
+quint32 crc32Of(const QByteArray &data) {
+  quint32 crc = 0xFFFFFFFFu;
+  for (const char byte : data) {
+    crc ^= static_cast<quint8>(byte);
+    for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+  }
+  return ~crc;
+}
+QByteArray storedZip(const QList<QPair<QByteArray, QByteArray>> &files) {
+  const auto u16 = [](QByteArray &out, quint16 v) { out.append(char(v & 0xFF)).append(char(v >> 8)); };
+  const auto u32 = [&u16](QByteArray &out, quint32 v) { u16(out, quint16(v & 0xFFFF)); u16(out, quint16(v >> 16)); };
+  QByteArray zip, central;
+  for (const auto &[name, data] : files) {
+    const quint32 offset = quint32(zip.size());
+    const quint32 crc = crc32Of(data);
+    u32(zip, 0x04034b50); u16(zip, 20); u16(zip, 0); u16(zip, 0); u16(zip, 0); u16(zip, 0x21);
+    u32(zip, crc); u32(zip, quint32(data.size())); u32(zip, quint32(data.size()));
+    u16(zip, quint16(name.size())); u16(zip, 0);
+    zip.append(name).append(data);
+    u32(central, 0x02014b50); u16(central, 20); u16(central, 20); u16(central, 0); u16(central, 0);
+    u16(central, 0); u16(central, 0x21); u32(central, crc); u32(central, quint32(data.size()));
+    u32(central, quint32(data.size())); u16(central, quint16(name.size())); u16(central, 0); u16(central, 0);
+    u16(central, 0); u16(central, 0); u32(central, 0); u32(central, offset);
+    central.append(name);
+  }
+  const quint32 centralOffset = quint32(zip.size());
+  zip.append(central);
+  u32(zip, 0x06054b50); u16(zip, 0); u16(zip, 0); u16(zip, quint16(files.size())); u16(zip, quint16(files.size()));
+  u32(zip, quint32(central.size())); u32(zip, centralOffset); u16(zip, 0);
+  return zip;
+}
+
+}  // namespace
+
+// Install from file (the extensions page) on the real host: Gecko's signed
+// install path and DaliNira's allow list. The profile starts with the
+// supplied signed XPI installed through the test path (DNG_TEST_EXTENSION_XPI);
+// the same file is then the user's choice.
+int runExtensionFileInstall(const GeckoRuntimePaths &paths, const QString &base, const QStringList &runtimeBefore,
+                            const QString &greDirectory, const QString &signedXpi) {
+  const QString profileDir = base + QStringLiteral("/file-install-profile");
+  CHECK(QDir().mkpath(profileDir));
+  CHECK(::chmod(QFile::encodeName(profileDir).constData(), 0700) == 0);
+  GeckoSession session;
+  GeckoSession::Config cfg;
+  cfg.runtime = paths;
+  cfg.runtimeRoot = base + QStringLiteral("/runtime");
+  cfg.ipcRoot = base + QStringLiteral("/ipc");
+  cfg.display = GeckoHostProcess::Display::Headless;
+  cfg.profileDirectory = profileDir;
+  cfg.networkFilter = true;
+  cfg.testInput = true;
+  cfg.testExtensionXpi = signedXpi;
+  cfg.logFile = base + QStringLiteral("/file-install.log");
+  QString error;
+  if (!session.start(cfg, &error)) std::cout << error.toStdString() << std::endl;
+  CHECK(waitUntil([&] { return session.state() == GeckoSession::State::Ready; }, 60000));
+  CHECK(session.protocol() == 3);
+  CHECK(waitUntil([&] { return uboActive(session); }, 45000));
+  const QString version = uboVersion(session);
+  const QString stagingDir = profileDir + QStringLiteral("/dng-install");
+  const auto nothingStaged = [&] { return QDir(stagingDir).entryList(QDir::Files).isEmpty(); };
+  const auto inspect = [&](const QString &operation) {
+    return result(session.submit(QStringLiteral("test_ubo_ui"), {{QStringLiteral("operation"), operation}}, 15000))
+        .value(QStringLiteral("data")).toObject();
+  };
+  const auto prepare = [&](const QString &path) {
+    QString stagingError;
+    GeckoRequest *request = session.prepareExtensionInstall(path, &stagingError);
+    if (!request) std::cout << "staging failed: " << stagingError.toStdString() << std::endl;
+    CHECK(request);
+    return result(request).value(QStringLiteral("data")).toObject();
+  };
+
+  // The host takes no path: only a staged file name.
+  for (const QString &name : {QStringLiteral("../x.xpi"), QStringLiteral("/tmp/x.xpi"), QStringLiteral("ABC.xpi")}) {
+    const auto refused = result(session.submit(QStringLiteral("extension_install_prepare"), {{"file", name}}),
+                                QStringLiteral("rejected"));
+    CHECK(refused.value(QStringLiteral("code")).toString() == QLatin1String("invalid-argument"));
+  }
+  CHECK(result(session.commitExtensionInstall(QString(32, QLatin1Char('0')), true, false), QStringLiteral("rejected"))
+            .value(QStringLiteral("code")).toString() == QLatin1String("extension-unavailable"));
+  std::cout << "PASS install commands take a staged file name and a live install id only" << std::endl;
+
+  // Unsigned (an otherwise valid package with the same id): Gecko refuses it.
+  const QString unsignedXpi = base + QStringLiteral("/unsigned.xpi");
+  {
+    QFile file(unsignedXpi);
+    CHECK(file.open(QIODevice::WriteOnly));
+    file.write(storedZip({{"manifest.json",
+                           R"({"manifest_version":2,"name":"Unsigned","version":"1.0",)"
+                           R"("browser_specific_settings":{"gecko":{"id":"uBlock0@raymondhill.net"}}})"}}));
+  }
+  const QJsonObject unsignedResult = prepare(unsignedXpi);
+  std::cout << "INFO unsigned " << QJsonDocument(unsignedResult).toJson(QJsonDocument::Compact).toStdString() << std::endl;
+  CHECK(unsignedResult.value(QStringLiteral("status")).toString() == QLatin1String("unsigned"));
+  CHECK(!unsignedResult.contains(QStringLiteral("installId")) && nothingStaged());
+  CHECK(uboVersion(session) == version);
+  std::cout << "PASS unsigned XPI refused by Gecko's signed install path (signatures stay required)" << std::endl;
+
+  // Not a package at all.
+  const QString corruptXpi = base + QStringLiteral("/corrupt.xpi");
+  {
+    QFile file(corruptXpi);
+    CHECK(file.open(QIODevice::WriteOnly));
+    file.write(QByteArray(4096, 'x'));
+  }
+  CHECK(prepare(corruptXpi).value(QStringLiteral("status")).toString() == QLatin1String("corrupt") && nothingStaged());
+  std::cout << "PASS damaged XPI refused" << std::endl;
+
+  // Signed, not on the allow list (the policy denies it in this test).
+  {
+    QFile marker(profileDir + QStringLiteral("/dng-test-deny-file-install"));
+    CHECK(marker.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    marker.close();
+    const QJsonObject denied = prepare(signedXpi);
+    CHECK(denied.value(QStringLiteral("status")).toString() == QLatin1String("not-allowed"));
+    CHECK(denied.value(QStringLiteral("id")).toString() == kUboId && !denied.contains(QStringLiteral("installId")));
+    CHECK(nothingStaged());
+    CHECK(marker.remove());
+  }
+  std::cout << "PASS signed XPI outside the allow list refused with its id and name" << std::endl;
+
+  // Signed and allowed, cancelled at the confirmation: nothing changes.
+  {
+    const QJsonObject ready = prepare(signedXpi);
+    CHECK(ready.value(QStringLiteral("status")).toString() == QLatin1String("ready"));
+    CHECK(ready.value(QStringLiteral("installedVersion")).toString() == version);
+    const auto cancelled = result(session.commitExtensionInstall(ready.value("installId").toString(), false, false))
+                               .value(QStringLiteral("data")).toObject();
+    CHECK(!cancelled.value(QStringLiteral("installed")).toBool() && nothingStaged());
+    CHECK(uboActive(session) && uboVersion(session) == version);
+  }
+  std::cout << "PASS cancelled install leaves the installed extension as it was" << std::endl;
+
+  // Removed, then installed again from the file through the extensions page
+  // path: signed, allowed, the permissions listed, private windows as chosen.
+  result(session.manageExtension(kUboId, QStringLiteral("uninstall")));
+  CHECK(waitUntil([&] { return !uboInfo(session); }, 15000));
+  CHECK(inspect(QStringLiteral("addon")).value(QStringLiteral("removedPref")).toBool());
+  const QJsonObject ready = prepare(signedXpi);
+  std::cout << "INFO ready " << QJsonDocument(ready).toJson(QJsonDocument::Compact).toStdString() << std::endl;
+  CHECK(ready.value(QStringLiteral("status")).toString() == QLatin1String("ready"));
+  CHECK(QRegularExpression(QStringLiteral("^[0-9a-f]{32}$")).match(ready.value("installId").toString()).hasMatch());
+  CHECK(ready.value(QStringLiteral("id")).toString() == kUboId && ready.value(QStringLiteral("version")).toString() == version);
+  CHECK(!ready.value(QStringLiteral("permissions")).toArray().isEmpty());
+  CHECK(!ready.value(QStringLiteral("origins")).toArray().isEmpty());
+  CHECK(ready.value(QStringLiteral("installedVersion")).toString().isEmpty());
+  CHECK(QDir(stagingDir).entryList(QDir::Files).size() == 1);
+  const QJsonObject installed = result(session.commitExtensionInstall(ready.value("installId").toString(), true, false))
+                                    .value(QStringLiteral("data")).toObject();
+  CHECK(installed.value(QStringLiteral("installed")).toBool() && installed.value(QStringLiteral("id")).toString() == kUboId);
+  CHECK(nothingStaged());
+  CHECK(waitUntil([&] { return uboActive(session); }, 30000));
+  const ExtensionInfo info = *uboInfo(session);
+  CHECK(info.signedVerified && info.policyAllowed && info.version == version);
+  CHECK(!info.privateBrowsingAllowed && info.canChangePrivateBrowsing);
+  CHECK(!info.permissions.isEmpty() && !info.origins.isEmpty());
+  const QJsonObject addon = inspect(QStringLiteral("addon"));
+  CHECK(addon.value(QStringLiteral("signedState")).toInt() == 2 && !addon.value(QStringLiteral("removedPref")).toBool());
+  CHECK(!addon.value(QStringLiteral("privateBrowsingAllowed")).toBool());
+  std::cout << "PASS signed, allowed XPI installed from file; removal record cleared; private windows off as chosen" << std::endl;
+
+  // Details operations: private windows and automatic updates.
+  result(session.manageExtension(kUboId, QStringLiteral("allow_private")), QStringLiteral("completed"));
+  CHECK(waitUntil([&] { return uboInfo(session) && uboInfo(session)->privateBrowsingAllowed; }, 15000));
+  result(session.manageExtension(kUboId, QStringLiteral("auto_update_off")));
+  CHECK(waitUntil([&] { return uboInfo(session) && uboInfo(session)->autoUpdate == QLatin1String("off"); }, 15000));
+  result(session.manageExtension(kUboId, QStringLiteral("auto_update_default")));
+  CHECK(waitUntil([&] { return uboInfo(session) && uboInfo(session)->autoUpdate == QLatin1String("default"); }, 15000));
+  std::cout << "PASS private-window permission and automatic-update setting changed through extension_manage" << std::endl;
+
+  QList<qint64> tree{session.hostPid()};
+  for (const auto &process : session.hostProcesses()) tree.append(process.pid);
+  result(session.shutdown(true, session.documentSnapshot()));
+  const QJsonObject cleanup = session.stopHost(10000);
+  CHECK(cleanup.value(QStringLiteral("leftoversKilled")).toArray().isEmpty());
+  for (const qint64 pid : tree) CHECK(waitUntil([&] { return !alive(pid); }, 15000));
+  CHECK(metadata(greDirectory) == runtimeBefore);
+  std::cout << "=== EXTENSION FILE INSTALL TEST PASSED ===" << std::endl;
+  return 0;
+}
+
+// Stage 3 live check (network: addons.mozilla.org and the pages below; run
+// by hand, not a CTest). No test hooks: only the commands DaliNira itself
+// sends. <dir> holds AMO's signed packages (<slug>.xpi) with AMO's addon JSON
+// beside each (<slug>.json, for the AMO page and download URLs).
+// 1. AMO's own path: an AMO addon page in a tab, then its package URL in
+//    that tab -> Gecko's web install -> the "extension-install" confirm ->
+//    answered "install" -> installed.
+// 2. The other packages through the extensions page's file path.
+// 3. Each running extension on real pages: toolbar/address-bar actions,
+//    context-menu items (a real contextmenu event), sidebar; its console
+//    errors from the host log (by its moz-extension:// UUID).
+// Writes a JSON report to <out>; exits 0 unless the harness itself failed.
+int runExtensionLive(const GeckoRuntimePaths &paths, const QString &base, const QString &xpiDir, const QString &out) {
+  const QString profileDir = base + QStringLiteral("/live-profile");
+  CHECK(QDir().mkpath(profileDir));
+  CHECK(::chmod(QFile::encodeName(profileDir).constData(), 0700) == 0);
+  GeckoSession session;
+  GeckoSession::Config cfg;
+  cfg.runtime = paths;
+  cfg.runtimeRoot = base + QStringLiteral("/runtime");
+  cfg.ipcRoot = base + QStringLiteral("/ipc");
+  cfg.display = GeckoHostProcess::Display::Headless;
+  cfg.profileDirectory = profileDir;
+  cfg.testInput = true;  // test_context_menu: a real contextmenu event
+  cfg.logFile = base + QStringLiteral("/live.log");
+  QString error;
+  if (!session.start(cfg, &error)) std::cout << error.toStdString() << std::endl;
+  CHECK(waitUntil([&] { return session.state() == GeckoSession::State::Ready; }, 60000));
+  ExtensionRegistry *registry = session.extensionRegistry();
+  QJsonObject report;
+  const auto wait = [](int ms) {
+    QElapsedTimer t;
+    t.start();
+    waitUntil([&] { return t.elapsed() >= ms; }, ms + 1000);
+  };
+  const auto finishedOk = [](GeckoRequest *r, int ms) {
+    return r && waitUntil([&] { return r->isFinished(); }, ms) && r->status() == QLatin1String("completed");
+  };
+  report.insert(QStringLiteral("policySigned"), finishedOk(session.setExtensionPolicy(QStringLiteral("signed")), 30000));
+
+  QList<ExtensionInstallRequest> requests;
+  QStringList finished;
+  QObject::connect(registry, &ExtensionRegistry::installRequested, &session,
+                   [&](const ExtensionInstallRequest &r) { requests.append(r); });
+  QObject::connect(registry, &ExtensionRegistry::installFinished, &session,
+                   [&](const QString &, const QString &id, const QString &, const QString &version, bool ok,
+                       const QString &code) { finished.append(id + "|" + version + "|" + (ok ? "ok" : code)); });
+
+  QDir dir(xpiDir);
+  const QStringList packages = dir.entryList({QStringLiteral("*.xpi")}, QDir::Files, QDir::Name);
+  const auto metaOf = [&](const QString &xpi) {
+    QFile file(dir.filePath(QFileInfo(xpi).completeBaseName() + QStringLiteral(".json")));
+    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+  };
+
+  // 1. AMO's own install path, with the first package (Dark Reader if there).
+  QString amoSlug = packages.contains(QStringLiteral("darkreader.xpi")) ? QStringLiteral("darkreader.xpi") : packages.value(0);
+  QJsonObject amo;
+  {
+    const QJsonObject meta = metaOf(amoSlug);
+    const QString page = meta.value(QStringLiteral("url")).toString();
+    const QString file = meta.value(QStringLiteral("current_version")).toObject().value(QStringLiteral("file")).toObject()
+                             .value(QStringLiteral("url")).toString();
+    amo.insert(QStringLiteral("package"), amoSlug);
+    amo.insert(QStringLiteral("page"), page);
+    GeckoRequest *created = session.createView(QUrl(page), true);
+    View *tab = finishedOk(created, 30000) ? session.view(created->result().value("tabId").toString()) : nullptr;
+    const bool pageLoaded = tab && waitUntil([&] { return tab->url().host() == QLatin1String("addons.mozilla.org") &&
+                                                      !tab->isLoading(); }, 60000);
+    amo.insert(QStringLiteral("pageLoaded"), pageLoaded);
+    if (pageLoaded) {
+      wait(3000);
+      tab->load(QUrl(file));
+      const bool asked = waitUntil([&] { return !requests.isEmpty() || !finished.isEmpty(); }, 60000);
+      amo.insert(QStringLiteral("confirmShown"), asked && !requests.isEmpty());
+      if (!requests.isEmpty()) {
+        const ExtensionInstallRequest r = requests.first();
+        amo.insert(QStringLiteral("request"), QJsonObject{{"kind", r.kind}, {"id", r.id}, {"version", r.version},
+                                                          {"support", r.support}, {"tested", r.tested},
+                                                          {"unsupported", QJsonArray::fromStringList(r.unsupported)},
+                                                          {"permissions", QJsonArray::fromStringList(r.permissions)}});
+        amo.insert(QStringLiteral("answered"), finishedOk(session.answerExtensionInstall(r.requestId, true, false), 30000));
+        waitUntil([&] { return !finished.isEmpty(); }, 60000);
+      }
+      amo.insert(QStringLiteral("finished"), QJsonArray::fromStringList(finished));
+    }
+  }
+  report.insert(QStringLiteral("amoFlow"), amo);
+
+  // 2. The rest through the file path (prepare -> commit).
+  QJsonObject installs;
+  for (const QString &xpi : packages) {
+    const QJsonObject meta = metaOf(xpi);
+    const QString guid = meta.value(QStringLiteral("guid")).toString();
+    if (const auto *info = registry->find(guid); info && info->enabled) {
+      installs.insert(xpi, QJsonObject{{"path", "amo"}, {"installed", true}});
+      continue;
+    }
+    QJsonObject entry{{"path", "file"}};
+    QString stagingError;
+    GeckoRequest *prepared = session.prepareExtensionInstall(dir.filePath(xpi), &stagingError);
+    const bool preparedOk = finishedOk(prepared, 60000);
+    const QJsonObject ready = preparedOk ? prepared->result().value(QStringLiteral("data")).toObject() : QJsonObject();
+    entry.insert(QStringLiteral("prepare"), preparedOk ? ready.value(QStringLiteral("status")).toString()
+                                                       : (prepared ? prepared->status() : stagingError));
+    if (ready.value(QStringLiteral("status")).toString() == QLatin1String("ready")) {
+      GeckoRequest *commit = session.commitExtensionInstall(ready.value("installId").toString(), true, false);
+      const bool committed = finishedOk(commit, 120000);
+      entry.insert(QStringLiteral("installed"),
+                   committed && commit->result().value("data").toObject().value("installed").toBool());
+    }
+    installs.insert(xpi, entry);
+  }
+  report.insert(QStringLiteral("installs"), installs);
+  // Startup time for background pages.
+  wait(15000);
+
+  // 3. Real pages.
+  GeckoRequest *pageReq = session.createView(QUrl(QStringLiteral("https://en.wikipedia.org/wiki/Web_browser")), true);
+  View *page = finishedOk(pageReq, 30000) ? session.view(pageReq->result().value("tabId").toString()) : nullptr;
+  const bool pageLoaded = page && waitUntil([&] { return !page->isLoading() && page->url().isValid() &&
+                                                     page->url().host().endsWith(QLatin1String("wikipedia.org")); }, 60000);
+  report.insert(QStringLiteral("testPageLoaded"), pageLoaded);
+  wait(8000);
+  QJsonObject menu;
+  int menuReports = 0;
+  QJsonArray clicks;
+  if (pageLoaded) {
+    QObject::connect(page, &View::extensionMenuReported, &session, [&](const QString &, const QJsonObject &m) {
+      ++menuReports;
+      menu = m;
+    });
+    // The embedder's own right-click forwarding (test_context_menu is a test
+    // hook, absent from this build).
+    for (int attempt = 0; attempt < 3 && menuReports == 0; ++attempt) {
+      GeckoRequest *click = session.submit(QStringLiteral("request_context_menu"),
+                                           {{"tabId", page->tabId()}, {"documentId", page->documentId()},
+                                            {"x", 200}, {"y", 200}, {"shift", false}}, 15000);
+      waitUntil([&] { return click->isFinished(); }, 15000);
+      clicks.append(QJsonObject{{"status", click->status()}, {"result", click->result()}});
+      waitUntil([&] { return !menu.isEmpty(); }, 5000);
+    }
+  }
+  // One extension item chosen (the first): menus.onClicked in the extension.
+  if (pageLoaded && !menu.isEmpty()) {
+    const QJsonObject first = menu.value("groups").toArray().first().toObject().value("items").toArray().first().toObject();
+    GeckoRequest *choose = session.clickExtensionMenu(page->tabId(), page->documentId(), menu.value("menuId").toString(),
+                                                      first.value("token").toString());
+    report.insert(QStringLiteral("menuItemClick"), finishedOk(choose, 15000) ? QStringLiteral("completed")
+                                                                            : choose->result().value("code").toString());
+  }
+  report.insert(QStringLiteral("contextMenu"), menu);
+  report.insert(QStringLiteral("contextMenuReports"), menuReports);
+  report.insert(QStringLiteral("contextMenuClicks"), clicks);
+
+  QJsonObject extensions;
+  QHash<QString, QString> uuidToId;
+  for (const QString &xpi : packages) {
+    const QString guid = metaOf(xpi).value(QStringLiteral("guid")).toString();
+    const ExtensionInfo *info = registry->find(guid);
+    QJsonObject e{{"id", guid}, {"listed", info != nullptr}};
+    if (info) {
+      e.insert(QStringLiteral("version"), info->version);
+      e.insert(QStringLiteral("enabled"), info->enabled);
+      e.insert(QStringLiteral("signedVerified"), info->signedVerified);
+      e.insert(QStringLiteral("policyAllowed"), info->policyAllowed);
+      e.insert(QStringLiteral("support"), info->support);
+      e.insert(QStringLiteral("unsupported"), QJsonArray::fromStringList(info->unsupported));
+      e.insert(QStringLiteral("popupUrl"), info->popupUrl);
+      e.insert(QStringLiteral("optionsUrl"), info->optionsUrl);
+      e.insert(QStringLiteral("hasSidebar"), info->hasSidebar);
+      e.insert(QStringLiteral("autoUpdate"), info->autoUpdate);
+      e.insert(QStringLiteral("iconBytes"), info->icon.size());
+      const QString host = QUrl(info->baseUrl).host();
+      if (!host.isEmpty()) uuidToId.insert(host, guid);
+      e.insert(QStringLiteral("uuid"), host);
+      if (page) {
+        e.insert(QStringLiteral("browserAction"), page->browserActions().value(guid));
+        e.insert(QStringLiteral("pageAction"), page->pageActions().value(guid));
+        // Its toolbar button clicked (popup opened, or its click event).
+        if (!page->browserActions().value(guid).isEmpty()) {
+          GeckoRequest *click = session.clickExtensionAction(page->tabId(), guid);
+          e.insert(QStringLiteral("actionClick"), finishedOk(click, 15000) ? QStringLiteral("completed")
+                                                                           : click->result().value("code").toString());
+          wait(1500);
+          GeckoRequest *dismiss = session.submit(QStringLiteral("extension_action_dismiss"), {{"tabId", page->tabId()}});
+          waitUntil([&] { return dismiss->isFinished(); }, 10000);
+        }
+      }
+      if (info->hasSidebar && page) {
+        bool opened = false;
+        const auto c = QObject::connect(registry, &ExtensionRegistry::sidebarChanged, &session,
+                                        [&](const QString &, const QString &id, bool open, const QString &) {
+                                          if (id == guid && open) opened = true;
+                                        });
+        GeckoRequest *openSidebar = session.setExtensionSidebar(page->tabId(), guid, true);
+        e.insert(QStringLiteral("sidebarCommand"), finishedOk(openSidebar, 30000));
+        e.insert(QStringLiteral("sidebarResult"), openSidebar->result());
+        e.insert(QStringLiteral("sidebarOpened"), waitUntil([&] { return opened; }, 15000));
+        finishedOk(session.setExtensionSidebar(page->tabId(), guid, false), 30000);
+        QObject::disconnect(c);
+      }
+    }
+    extensions.insert(xpi, e);
+  }
+  // The bundled uBlock Origin: its manifest icon is an SVG; the host sends
+  // one of its PNG toolbar icons instead.
+  if (const ExtensionInfo *ubo = registry->find(kUboId))
+    report.insert(QStringLiteral("uboIconBytes"), ubo->icon.size());
+
+  QList<qint64> tree{session.hostPid()};
+  for (const auto &process : session.hostProcesses()) tree.append(process.pid);
+  GeckoRequest *down = session.shutdown(true, session.documentSnapshot());
+  waitUntil([&] { return down->isFinished(); }, 30000);
+  const QJsonObject cleanup = session.stopHost(10000);
+  report.insert(QStringLiteral("leftoversKilled"), cleanup.value(QStringLiteral("leftoversKilled")));
+  for (const qint64 pid : tree) waitUntil([&] { return !alive(pid); }, 15000);
+
+  // Console lines per extension (its moz-extension:// UUID), plus
+  // extension-framework errors naming its id.
+  QFile log(cfg.logFile);
+  QJsonObject errors;
+  QJsonArray unattributed;
+  if (log.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    const QStringList lines = QString::fromUtf8(log.readAll()).split(QLatin1Char('\n'));
+    report.insert(QStringLiteral("logLines"), lines.size());
+    static const QRegularExpression interesting(
+        QStringLiteral("Error|error|undefined|not a function|not supported|Unchecked|Exception|denied|Warning"));
+    for (const QString &line : lines) {
+      if (!interesting.match(line).hasMatch()) continue;
+      QString owner;
+      for (auto it = uuidToId.cbegin(); it != uuidToId.cend(); ++it)
+        if (line.contains(it.key())) owner = it.value();
+      if (owner.isEmpty())
+        for (const QString &id : uuidToId) if (line.contains(id)) owner = id;
+      const QString trimmed = line.left(400);
+      if (owner.isEmpty()) {
+        if (unattributed.size() < 400) unattributed.append(trimmed);
+        continue;
+      }
+      QJsonArray list = errors.value(owner).toArray();
+      if (list.size() < 60 && !list.contains(trimmed)) list.append(trimmed);
+      errors.insert(owner, list);
+    }
+  }
+  report.insert(QStringLiteral("extensions"), extensions);
+  report.insert(QStringLiteral("errors"), errors);
+  report.insert(QStringLiteral("unattributedLog"), unattributed);
+  QFile outFile(out);
+  CHECK(outFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+  outFile.write(QJsonDocument(report).toJson(QJsonDocument::Indented));
+  outFile.close();
+  QFile::remove(out + QStringLiteral(".host.log"));  // QFile::copy does not overwrite
+  QFile::copy(cfg.logFile, out + QStringLiteral(".host.log"));
+  std::cout << "=== EXTENSION LIVE CHECK WROTE " << out.toStdString() << " ===" << std::endl;
+  return 0;
+}
 
 int main(int argc, char *argv[]) {
   qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -1208,6 +1697,15 @@ int main(int argc, char *argv[]) {
     const QString unsignedXpi = suppliedUnsigned.isEmpty() ? QString() : QFileInfo(suppliedUnsigned).canonicalFilePath();
     CHECK(suppliedUnsigned.isEmpty() || !unsignedXpi.isEmpty());
     return runUboPreinstall(paths, base, runtimeBefore, runtime.greDirectory, replacementXpi, unsignedXpi);
+  }
+  const int liveExtIdx = app.arguments().indexOf(QStringLiteral("--extension-live"));
+  if (liveExtIdx >= 0 && liveExtIdx + 2 < app.arguments().size())
+    return runExtensionLive(paths, base, app.arguments().at(liveExtIdx + 1), app.arguments().at(liveExtIdx + 2));
+  const int fileInstallIdx = app.arguments().indexOf(QStringLiteral("--extension-install-file"));
+  if (fileInstallIdx >= 0) {
+    const QString signedXpi = QFileInfo(app.arguments().value(fileInstallIdx + 1)).canonicalFilePath();
+    CHECK(!signedXpi.isEmpty());
+    return runExtensionFileInstall(paths, base, runtimeBefore, runtime.greDirectory, signedXpi);
   }
 #ifdef DALINIRA_NATIVE_WAYLAND_PREVIEW
   if (app.arguments().contains(QStringLiteral("--ubo-wayland-popup")))

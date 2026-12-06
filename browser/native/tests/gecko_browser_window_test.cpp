@@ -5426,9 +5426,9 @@ int runUboHandoff(QApplication &app, GeckoBackend *gecko, GeckoSession *session,
       15000));
 
   // 1. Bundled Mozilla-signed uBlock Origin starts active automatically.
-  CHECK(waitUntil([&] { return gecko->isUBlockOriginActive(); }, 45000));
+  CHECK(waitUntil([&] { return gecko->session()->extensionRegistry()->isEnabled(QStringLiteral("uBlock0@raymondhill.net")); }, 45000));
   auto *button =
-      window->findChild<QToolButton *>(QStringLiteral("ublockOriginButton"));
+      window->findChild<QToolButton *>(QStringLiteral("extensionActionButton"));
   CHECK(button &&
         waitUntil([&] { return button->isVisible() && button->isEnabled(); },
                   15000));
@@ -5544,7 +5544,7 @@ int runUboHandoff(QApplication &app, GeckoBackend *gecko, GeckoSession *session,
   CHECK(disableReq &&
         waitUntil([&] { return disableReq->isFinished(); }, 15000) &&
         disableReq->status() == QLatin1String("completed"));
-  CHECK(waitUntil([&] { return !gecko->isUBlockOriginActive(); }, 10000));
+  CHECK(waitUntil([&] { return !gecko->session()->extensionRegistry()->isEnabled(QStringLiteral("uBlock0@raymondhill.net")); }, 10000));
   CHECK(askNetwork(QStringLiteral("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa5"),
                    QStringLiteral("https://ad-handoff.test/script.js"),
                    QStringLiteral("https://handoff.test/"),
@@ -9224,8 +9224,12 @@ int main(int argc, char *argv[]) {
     CHECK(fillView->documentId() == replacementDocument);
     checkNoFill(fillView);
 
-    // 3. User consents & verifies master password on matching active HTTPS
-    // document -> fill succeeds.
+    // 3. The TOCTOU step unlocked the vault, which opens the
+    // re-authentication window; lock it (as auto-lock would) so the user
+    // consents & verifies the master password again on the matching active
+    // HTTPS document -> fill succeeds.
+    vault->lock();
+    CHECK(vault->isLocked());
     const bool unlockedSawDialog = invokeFill([&](VaultUnlockDialog &dialog) {
       CHECK(dialog.canonicalOrigin() == QLatin1String("https://fake.test"));
       CHECK(fillView->documentId() == replacementDocument);
@@ -9235,6 +9239,12 @@ int main(int argc, char *argv[]) {
     CHECK(unlockedSawDialog);
     CHECK(waitUntil([&] { return fillView->title() == filledTitle; }));
     CHECK(loginRequestsSent == 1);
+
+    // 4. Within the re-authentication window (the vault's auto-lock time)
+    // the unlocked vault fills again without asking.
+    const bool windowSawDialog = invokeFill([](VaultUnlockDialog &dialog) { dialog.reject(); });
+    CHECK(!windowSawDialog);
+    CHECK(waitUntil([&] { return loginRequestsSent == 2; }));
     QObject::disconnect(loginWatch);
 
     const QString fillTabId = fillView->hostTabId();

@@ -125,6 +125,10 @@ QString BrowserIcons::resourcePath(BrowserIcon id) {
     case BrowserIcon::BookmarksBackup: return QStringLiteral(":/browser-icons/bookmarks-backup.svg");
     case BrowserIcon::BookmarksOrganize: return QStringLiteral(":/browser-icons/bookmarks-organize.svg");
     case BrowserIcon::Pause: return QStringLiteral(":/browser-icons/pause.svg");
+    case BrowserIcon::Extensions: return QStringLiteral(":/browser-icons/extensions.svg");
+    case BrowserIcon::Pin: return QStringLiteral(":/browser-icons/pin.svg");
+    case BrowserIcon::PinFilled: return QStringLiteral(":/browser-icons/pin-filled.svg");
+    case BrowserIcon::MoreVertical: return QStringLiteral(":/browser-icons/more-vertical.svg");
     case BrowserIcon::Website: return QStringLiteral(":/browser-icons/website.svg");
     case BrowserIcon::Startup: return QStringLiteral(":/browser-icons/startup.svg");
     case BrowserIcon::Home: return QStringLiteral(":/browser-icons/home.svg");

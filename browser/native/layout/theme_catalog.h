@@ -1,10 +1,13 @@
 #pragma once
 
 #include <QColor>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
 #include <QVector>
+
+#include <optional>
 
 class QApplication;
 
@@ -97,6 +100,37 @@ QColor ensureTextContrast(const QColor &preferredText, const QColor &background,
 // Resolves a ThemeDefinition for the current effective light/dark appearance.
 ResolvedThemePalette resolveTheme(const ThemeDefinition &def, bool isLight);
 ResolvedThemePalette resolveActiveTheme(bool isLight);
+
+// A Firefox theme the user wears (installed in the Gecko profile): its name
+// and Firefox theme.colors ("#rrggbb" by Firefox key). While one is stored
+// it is DaliNira's chrome theme (resolveActiveTheme) and decides light or
+// dark; the DaliNira theme chosen before stays stored for afterwards.
+struct FirefoxTheme {
+  QString id;
+  QString name;
+  QString colorScheme;             // "", light or dark
+  QHash<QString, QString> colors;  // frame, toolbar, toolbar_field, tab_line, ...
+
+  // Light or dark: the theme's color_scheme, else its toolbar's (or frame's)
+  // lightness; std::nullopt when it names neither.
+  std::optional<bool> isLight() const;
+  // The color as the theme gives it ("#rrggbb", or "#rrggbbaa" with alpha);
+  // invalid when it names none.
+  QColor color(const char *key) const;
+  bool operator==(const FirefoxTheme &) const = default;
+};
+
+// "appearance/firefoxTheme": the worn Firefox theme, validated on read.
+std::optional<FirefoxTheme> activeFirefoxTheme();
+// Stores (or, with an empty id, clears) the worn Firefox theme. Returns
+// whether anything changed. Call syncFirefoxThemeAppearance() after it.
+bool setActiveFirefoxTheme(const FirefoxTheme &theme);
+bool clearActiveFirefoxTheme();
+// Sets layout::setAppearanceSchemeOverride from the stored Firefox theme.
+void syncFirefoxThemeAppearance();
+// DaliNira's palette from a Firefox theme's own colors (as Firefox paints
+// its tab strip, toolbar and address bar), readable whatever they are.
+ResolvedThemePalette resolveFirefoxTheme(const FirefoxTheme &theme);
 
 // Synchronizes QApplication::palette() Highlight/Link roles with the active
 // resolved theme accent so Qt widgets, toggles, icons, and popups stay unified.

@@ -96,7 +96,11 @@ enum class BrowserIcon {
   BookmarksBackup,
   BookmarksOrganize,
   Website,
-  Pause
+  Pause,
+  Extensions,  // puzzle piece: the extensions menu
+  Pin,
+  PinFilled,
+  MoreVertical
 };
 
 namespace BrowserIcons {

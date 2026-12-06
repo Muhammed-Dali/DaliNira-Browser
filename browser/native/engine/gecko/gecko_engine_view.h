@@ -12,6 +12,7 @@
 
 #include "engine/engine_view.h"
 #include "engine/engine_download_context.h"
+#include "engine/gecko/extension_registry.h"
 
 namespace dalinira::engine {
 
@@ -111,12 +112,26 @@ class GeckoEngineView : public EngineView {
   // A web page (a restored session tab, any site) is never one.
   bool showsNewTab() const;
   void updateNewTabState(const QJsonObject &state);
-  QJsonObject extensionAction() const { return extensionAction_; }
-  void clickExtensionAction();
+  // Each extension's toolbar action state on this page, by add-on id (the
+  // host's extension-action reports). Empty until the page reported one.
+  // An extension without a toolbar action shows its address-bar action
+  // (pageAction, "kind": "page") there instead (mergeExtensionActions).
+  QHash<QString, QJsonObject> extensionActions() const { return mergeExtensionActions(extensionActions_, pageActions_); }
+  QJsonObject extensionAction(const QString &extensionId) const { return extensionActions().value(extensionId); }
+  // Clicks that extension's toolbar action (opens its popup) on this page.
+  void clickExtensionAction(const QString &extensionId);
+  // The items extensions added to the context menu opening now
+  // ({menuId, groups}; GeckoIpcServer::isValidExtensionMenu), while its
+  // document is current; empty otherwise.
+  QJsonObject extensionMenu() const;
+  // The user chose the item `token` of that menu (once per menu).
+  void clickExtensionMenu(const QString &token);
   void deliverNewTabSuggestions(qint64 requestId, const QString &query, const QJsonArray &rows);
   void commitNewTabAction(const QJsonObject &event, const QJsonObject &effect, std::function<void()> committed);
   bool isHostSelectionConfirmed() const { return engineActive_ && activationConfirmed_ && activationRequest_.isNull(); }
   QString hostTabId() const;
+  // The host display window of this tab (empty without multi-window-v1).
+  QString hostWindowId() const;
   // A private page: its tab lives in its browser window's private display window.
   void setPrivateBrowsing(bool isPrivate) { privateBrowsing_ = isPrivate; }
   bool isPrivateBrowsing() const override { return privateBrowsing_; }
@@ -145,7 +160,8 @@ class GeckoEngineView : public EngineView {
   void networkRequested(const QJsonObject &request);
   void newTabRequested();
   void internalAction(const QJsonObject &event);
-  void extensionActionChanged();
+  // One extension's action on this page changed; empty: all of them.
+  void extensionActionChanged(const QString &extensionId);
   // Gecko opened a tab for this window. Only page popups carry a blocker opener.
   void contentTabOpened(const QString &hostTabId, bool activate, bool pagePopup);
   // Geolocation or notifications for this tab's current top-level document
@@ -226,7 +242,8 @@ class GeckoEngineView : public EngineView {
   void onWindowChanged();
   QByteArray pendingNewTab_;
   QJsonObject newTabState_;
-  QJsonObject extensionAction_;
+  QHash<QString, QJsonObject> extensionActions_;
+  QHash<QString, QJsonObject> pageActions_;
   bool newTabLoading_ = false;
   // The host refused the New Tab load for a document that was replaced in
   // the meantime (a fresh tab's placeholder about:blank): it is sent again,
@@ -239,6 +256,9 @@ class GeckoEngineView : public EngineView {
   // and document; cleared when a command is sent.
   QString editMenuId_;
   QString editMenuDocument_;
+  // The extension items of the menu last reported here, and its document.
+  QJsonObject extensionMenu_;
+  QString extensionMenuDocument_;
   // web-app-v1: the current document's app state.
   dalinira::engine::WebAppManifest webApp_;
   bool activationConfirmed_ = false;

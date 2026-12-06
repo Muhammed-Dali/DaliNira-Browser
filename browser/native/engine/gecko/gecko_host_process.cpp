@@ -10,6 +10,8 @@
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocale>
 #include <QRegularExpression>
 #include <QLoggingCategory>
 #include <QSet>
@@ -714,6 +716,96 @@ dalinira::privacy::StandardFontsInputs GeckoHostProcess::standardFontsInputsFor(
   return dalinira::privacy::standardFontsInputsFrom(prefs);
 }
 
+QStringList GeckoHostProcess::uboDefaultFilterLists(const QStringList &languages) {
+  QStringList lists{
+      // uBlock Origin's own defaults ("user-filters" is the My filters pane).
+      QStringLiteral("user-filters"), QStringLiteral("ublock-filters"), QStringLiteral("ublock-badware"),
+      QStringLiteral("ublock-privacy"), QStringLiteral("ublock-unbreak"), QStringLiteral("ublock-quick-fixes"),
+      QStringLiteral("easylist"), QStringLiteral("easyprivacy"), QStringLiteral("urlhaus-1"),
+      QStringLiteral("plowe-0"),
+      // DaliNira's additions (off in uBO's assets.json).
+      QStringLiteral("adguard-spyware-url"), QStringLiteral("fanboy-cookiemonster"),
+      QStringLiteral("ublock-cookies-easylist"), QStringLiteral("fanboy-social"),
+      QStringLiteral("easylist-annoyances"), QStringLiteral("easylist-chat"),
+      QStringLiteral("easylist-newsletters"), QStringLiteral("easylist-notifications"),
+      QStringLiteral("ublock-annoyances")};
+  // "group":"regions" lists of the bundled uBO 1.76.4 assets.json and their
+  // "lang" field (RUS-1 has none; POL-0's "_" matches no language).
+  struct Regional {
+    const char *key;
+    const char *langs;
+  };
+  static constexpr Regional kRegional[] = {
+      {"ALB-0", "sq"}, {"ara-0", "ar kab"}, {"BGR-0", "bg mk"}, {"CHN-0", "ug zh"}, {"CZE-0", "cs sk"},
+      {"DEU-0", "de dsb hsb lb rm"}, {"EST-0", "et"}, {"FIN-0", "fi"}, {"FRA-0", "ar br ff fr kab lb oc son"},
+      {"GRC-0", "el"}, {"HRV-0", "bs hr sr"}, {"HUN-0", "hu"}, {"IDN-0", "id ms"},
+      {"IND-0", "as bn gu hi kn ml mr ne pa sat si ta te"}, {"IRN-0", "fa ps tg"}, {"ISL-0", "is"},
+      {"ISR-0", "he"}, {"ITA-0", "fur it lij sc"}, {"JPN-1", "ja"}, {"KOR-1", "ko"}, {"LTU-0", "lt"},
+      {"LVA-0", "lv"}, {"MKD-0", "mk"}, {"NLD-0", "af fy nl"}, {"NOR-0", "nb nn no da is"},
+      {"POL-0", "szl pl"}, {"POL-3", "szl pl"}, {"ROU-1", "ro"}, {"RUS-0", "be kk tt ru uz"},
+      {"spa-0", "an ast ca cak es eu gl gn trs quz"}, {"spa-1", "an ast ca cak es eu gl gn trs pt quz"},
+      {"SVN-0", "sl"}, {"SWE-1", "sv"}, {"THA-0", "th"}, {"TUR-0", "tr"}, {"UKR-0", "uk"}, {"VIE-1", "vi"}};
+  // Like uBO: the primary subtag of the first language only.
+  QString primary;
+  for (const QString &language : languages) {
+    static const QRegularExpression subtag(QStringLiteral("^[A-Za-z]{2,3}(?=$|[-_])"));
+    const QRegularExpressionMatch match = subtag.match(language.trimmed());
+    if (match.hasMatch()) {
+      primary = match.captured(0).toLower();
+      break;
+    }
+  }
+  if (!primary.isEmpty()) {
+    for (const Regional &regional : kRegional) {
+      const QStringList langs = QString::fromLatin1(regional.langs).split(QLatin1Char(' '));
+      const QString key = QString::fromLatin1(regional.key);
+      if (langs.contains(primary) && !lists.contains(key)) lists.append(key);
+    }
+  }
+  return lists;
+}
+
+QStringList GeckoHostProcess::uboDefaultsLanguages() {
+  const QSettings appSettings;
+  QStringList languages;
+  for (const QString &entry : appSettings.value(QStringLiteral("language/preferredLanguages")).toStringList()) {
+    const QString trimmed = entry.trimmed();
+    if (!trimmed.isEmpty()) languages.append(trimmed);
+  }
+  return languages.isEmpty() ? QLocale::system().uiLanguages() : languages;
+}
+
+GeckoHostProcess::UboDefaultsAction GeckoHostProcess::prepareUboDefaults(const QString &profileDirectory,
+                                                                         const QString &homeDirectory,
+                                                                         const QStringList &languages) {
+  const QString marker = profileDirectory + QLatin1Char('/') + QLatin1String(kUboDefaultsMarker);
+  struct stat st {};
+  if (::lstat(QFile::encodeName(marker).constData(), &st) == 0) return UboDefaultsAction::AlreadyDecided;
+  const QByteArray markerContent = "uBlock Origin default filter lists decided by DaliNira; delete to re-decide.\n";
+  // An existing profile with uBO installed: its lists are the user's.
+  const QString installedXpi = profileDirectory + QStringLiteral("/extensions/uBlock0@raymondhill.net.xpi");
+  if (::lstat(QFile::encodeName(installedXpi).constData(), &st) == 0) {
+    return writePrivateFile(marker, markerContent) ? UboDefaultsAction::ExistingProfile : UboDefaultsAction::Failed;
+  }
+  const QString mozilla = homeDirectory + QStringLiteral("/.mozilla");
+  const QString managed = mozilla + QStringLiteral("/managed-storage");
+  for (const QString &dir : {mozilla, managed}) {
+    if (!makePrivateDirectory(dir) && errno != EEXIST) return UboDefaultsAction::Failed;
+  }
+  const QJsonObject manifest{
+      {QStringLiteral("name"), QStringLiteral("uBlock0@raymondhill.net")},
+      {QStringLiteral("description"), QStringLiteral("DaliNira defaults")},
+      {QStringLiteral("type"), QStringLiteral("storage")},
+      {QStringLiteral("data"),
+       QJsonObject{{QStringLiteral("toOverwrite"),
+                    QJsonObject{{QStringLiteral("filterLists"),
+                                 QJsonArray::fromStringList(uboDefaultFilterLists(languages))}}}}}};
+  if (!writePrivateFile(managed + QStringLiteral("/uBlock0@raymondhill.net.json"),
+                        QJsonDocument(manifest).toJson(QJsonDocument::Indented)))
+    return UboDefaultsAction::Failed;
+  return writePrivateFile(marker, markerContent) ? UboDefaultsAction::Seeded : UboDefaultsAction::Failed;
+}
+
 bool GeckoHostProcess::start(const Config &requested, QString *error) {
   Config config = requested;
   if (isRunning()) {
@@ -744,6 +836,15 @@ bool GeckoHostProcess::start(const Config &requested, QString *error) {
       *error = QStringLiteral("cannot create %1").arg(dir);
       return false;
     }
+  }
+  // uBO's filter lists on a new kept profile, decided once (never a policy:
+  // uBO would re-apply that at every start and lock the user's choice).
+  if (persistent) {
+    const UboDefaultsAction ubo = prepareUboDefaults(profileDirectory_, home, uboDefaultsLanguages());
+    if (ubo == UboDefaultsAction::Failed)
+      qCWarning(lcGeckoHost) << "could not write the uBlock Origin default filter lists; uBO keeps its own";
+    else if (ubo == UboDefaultsAction::Seeded)
+      qCInfo(lcGeckoHost) << "uBlock Origin default filter lists seeded for a new profile";
   }
 
   // Gecko's policy engine reads the host's update-disable policy from here

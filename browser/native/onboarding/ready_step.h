@@ -3,6 +3,7 @@
 #include "onboarding_step.h"
 #include "core/default_browser_integration.h"
 
+class QCheckBox;
 class QLabel;
 class QPushButton;
 class QWidget;
@@ -35,6 +36,12 @@ class ReadyStep final : public OnboardingStep {
 
   void chooseMakeDefault();
   void chooseNotNow();
+  // The step's only call to action: finishes setup, and asks the system to
+  // make DaliNira the default browser only when the user ticked the
+  // (unticked by default) checkbox.
+  void chooseStart();
+  bool isMakeDefaultChecked() const;
+  void setMakeDefaultChecked(bool checked);
 
  signals:
   void defaultBrowserFinished(dalinira::core::DefaultBrowserResult result);
@@ -71,8 +78,8 @@ class ReadyStep final : public OnboardingStep {
   QLabel *privacyIconLabel_ = nullptr;
 
   QLabel *statusLabel_ = nullptr;
-  QPushButton *makeDefaultButton_ = nullptr;
-  QPushButton *notNowButton_ = nullptr;
+  QCheckBox *makeDefaultCheck_ = nullptr;
+  QPushButton *startButton_ = nullptr;
   QString engineSummary_;
   QString layoutThemeSummary_;
   QString searchSummary_;

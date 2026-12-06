@@ -16,6 +16,7 @@
 #include <QUrl>
 
 #include "engine/engine_capabilities.h"
+#include "engine/gecko/extension_registry.h"
 #include "engine/gecko/gecko_host_process.h"
 #include "engine/gecko/gecko_runtime.h"
 
@@ -88,7 +89,13 @@ class GeckoSessionView : public QObject {
   qint64 contentProcessId() const;
   bool isEngineActive() const { return lifecycle_ == State::Active; }
   QJsonObject snapshot() const { return state_; }
-  QJsonObject extensionAction() const { return extensionAction_; }
+  // The latest toolbar action state each extension reported for this tab
+  // (extension-action events), by add-on id. A hidden action is kept as
+  // reported ({"visible": false}).
+  QHash<QString, QJsonObject> extensionActions() const { return mergeExtensionActions(extensionActions_, pageActions_); }
+  QJsonObject extensionAction(const QString &extensionId) const { return extensionActions().value(extensionId); }
+  QHash<QString, QJsonObject> browserActions() const { return extensionActions_; }
+  QHash<QString, QJsonObject> pageActions() const { return pageActions_; }
 
   GeckoRequest *load(const QUrl &url);
   GeckoRequest *loadNewTab(const QString &bundleId, const QJsonObject &state);
@@ -167,6 +174,10 @@ class GeckoSessionView : public QObject {
   // dalinira::engine::EditMenuFlag values, `position` the pointer in the view.
   void editableContextMenuRequested(const QString &documentId, const QString &menuId, int editFlags,
                                     const QPoint &position);
+  // Sent right before either menu request above: the items extensions added
+  // to that menu (the event's extensionMenu, validated by the IPC server:
+  // {menuId, groups}), empty when none.
+  void extensionMenuReported(const QString &documentId, const QJsonObject &extensionMenu);
   // web-app-v1: whether `documentId` is an installable web app (validated
   // by the IPC server).
   void webAppReported(const QString &documentId, const dalinira::engine::WebAppManifest &app);
@@ -209,7 +220,8 @@ class GeckoSessionView : public QObject {
   quint64 generation_ = 0;
   State lifecycle_ = State::Inactive;
   QJsonObject state_;
-  QJsonObject extensionAction_;
+  QHash<QString, QJsonObject> extensionActions_;
+  QHash<QString, QJsonObject> pageActions_;
 };
 
 // One Gecko host process and its authenticated IPC session (protocol 3), on
@@ -295,27 +307,88 @@ class GeckoSession : public QObject {
   bool supportsPrivacySiteOverrides() const;
   bool supportsCookieNotices() const;
   bool supportsPrivacyData() const;
-  bool isUBlockOriginActive() const { return ublockOriginActive_; }
-  bool isUBlockOriginInstalled() const { return ublockOriginInstalled_; }
-  bool isUBlockOriginUserDisabled() const { return ublockOriginUserDisabled_; }
-  QString ublockOriginVersion() const { return ublockOriginVersion_; }
-  GeckoRequest *manageUBlockOrigin(const QString &operation) {
-    return submit(QStringLiteral("extension_manage_ubo"), {{QStringLiteral("operation"), operation}});
-  }
-  // The user accepted an update notice: install the offered uBlock Origin
-  // version (the host verifies its signature; progress arrives as
-  // ublockOriginUpdate signals). Null when the host does not support it.
-  GeckoRequest *installUBlockOriginUpdate() {
-    return submit(QStringLiteral("extension_update_install"), {{QStringLiteral("id"), QStringLiteral("uBlock0@raymondhill.net")}});
-  }
-  // General AddonManager extension inventory & management (Protocol 3).
-  QJsonArray extensions() const { return extensions_; }
+  // The session's extensions (the host's extensions-list and extension-update
+  // events): one generic model, whatever extension it is.
+  ExtensionRegistry *extensionRegistry() const { return extensionRegistry_; }
+  // Extension inventory & management (Protocol 3). operation: enable,
+  // disable, uninstall, open_options, check_update, allow_private,
+  // deny_private, auto_update_default, auto_update_on or auto_update_off.
+  // A completed uninstall also forgets the extension's pin
+  // (ExtensionRegistry::forget).
   GeckoRequest *listExtensions() {
     return submit(QStringLiteral("extensions_list"), {});
   }
-  GeckoRequest *manageExtension(const QString &id, const QString &operation) {
-    return submit(QStringLiteral("extension_manage"),
-                  {{QStringLiteral("id"), id}, {QStringLiteral("operation"), operation}}, 30000);
+  GeckoRequest *manageExtension(const QString &id, const QString &operation);
+  // The user accepted an update notice: install the offered version of that
+  // extension (the host verifies its signature; progress arrives as
+  // ExtensionRegistry::updateNotice). Null when the host does not support it.
+  GeckoRequest *installExtensionUpdate(const QString &id) {
+    return submit(QStringLiteral("extension_update_install"), {{QStringLiteral("id"), id}});
+  }
+  // Install from an .xpi the user chose. The file is copied into the host's
+  // profile (<profile>/dng-install/<32 hex>.xpi, the only place the host
+  // reads it from: it never receives a path), then the host reads it through
+  // Gecko's signed install path and applies DaliNira's allow list. The
+  // result's data: "status" (ready, unsigned, not-allowed, corrupt,
+  // incompatible, unsupported or failed); when ready also "installId", the
+  // add-on's id, name, version, description, permissions, origins,
+  // installedVersion and privateBrowsingAllowed. Null, with *error set
+  // (file-unreadable, file-too-large, session-not-ready), when the file
+  // could not be staged.
+  static constexpr qint64 kMaxExtensionFileBytes = 64 * 1024 * 1024;
+  GeckoRequest *prepareExtensionInstall(const QString &xpiPath, QString *error = nullptr);
+  // The worn Firefox theme's images: the host writes them, bounded, to
+  // themeImageDirectory()/<32 hex> (the only place DaliNira reads them
+  // from). The result's data: id, version and images [{file, role (frame or
+  // additional), alignment, tiling, kind}].
+  GeckoRequest *exportThemeImages(const QString &id) {
+    return submit(QStringLiteral("extension_theme_images"), {{QStringLiteral("id"), id}}, 60000);
+  }
+  // <profile>/dng-theme; empty without a host.
+  QString themeImageDirectory() const;
+  // The user's answer to a prepared install.
+  GeckoRequest *commitExtensionInstall(const QString &installId, bool accept, bool allowPrivate) {
+    return submit(QStringLiteral("extension_install_commit"),
+                  {{QStringLiteral("installId"), installId}, {QStringLiteral("accept"), accept},
+                   {QStringLiteral("allowPrivate"), allowPrivate}}, 120000);
+  }
+  // Clicks (opens the popup of) one extension's toolbar action on a tab.
+  // page: its address-bar action (pageAction) instead of its toolbar action.
+  GeckoRequest *clickExtensionAction(const QString &tabId, const QString &extensionId, bool page = false) {
+    QJsonObject fields{{QStringLiteral("tabId"), tabId}, {QStringLiteral("extensionId"), extensionId}};
+    if (page) fields.insert(QStringLiteral("kind"), QStringLiteral("page"));
+    return submit(QStringLiteral("extension_action_click"), fields);
+  }
+  // Stage 3 (addons.mozilla.org): the user's answer to an extension-install
+  // "confirm" notice (ExtensionRegistry::installRequested).
+  GeckoRequest *answerExtensionInstall(const QString &requestId, bool accept, bool allowPrivate) {
+    return submit(QStringLiteral("extension_install_answer"),
+                  {{QStringLiteral("installRequestId"), requestId}, {QStringLiteral("accept"), accept},
+                   {QStringLiteral("allowPrivate"), allowPrivate}}, 30000);
+  }
+  // Which extensions may run: "tested" (DaliNira's tested list) or
+  // "signed" (every Mozilla-signed extension). A Tor session runs none
+  // whatever this says. The host applies it at once (extensions it no longer
+  // allows stop; ones allowed again run again).
+  // autoUpdate: whether extensions left on "default" update by themselves
+  // (about:addons' "Update Add-ons Automatically").
+  GeckoRequest *setExtensionPolicy(const QString &mode, bool autoUpdate = true) {
+    return submit(QStringLiteral("extension_policy"),
+                  {{QStringLiteral("mode"), mode}, {QStringLiteral("autoUpdate"), autoUpdate}}, 30000);
+  }
+  // The user chose an extension item (its token) of the context menu
+  // reported last for that tab's document (extensionMenu.menuId).
+  GeckoRequest *clickExtensionMenu(const QString &tabId, const QString &documentId, const QString &menuId,
+                                   const QString &token) {
+    return submit(QStringLiteral("extension_menu_click"),
+                  {{QStringLiteral("tabId"), tabId}, {QStringLiteral("documentId"), documentId},
+                   {QStringLiteral("menuId"), menuId}, {QStringLiteral("item"), token}});
+  }
+  // Opens or closes an extension's sidebar in the window of that tab.
+  GeckoRequest *setExtensionSidebar(const QString &tabId, const QString &extensionId, bool open) {
+    return submit(QStringLiteral("extension_sidebar"),
+                  {{QStringLiteral("tabId"), tabId}, {QStringLiteral("extensionId"), extensionId},
+                   {QStringLiteral("open"), open}});
   }
   QString publishNewTab(const QByteArray &markup, QString *error);
 
@@ -410,11 +483,6 @@ class GeckoSession : public QObject {
   void disconnected(const QString &reason);
   void sessionStateLost(const QJsonArray &views, const QString &reason);
   void hostExited(int exitCode, QProcess::ExitStatus status);
-  void ublockOriginActiveChanged(bool active);
-  // state: available, installing, installed or failed (host update notices).
-  void ublockOriginUpdate(const QString &state, const QString &currentVersion, const QString &availableVersion,
-                          const QString &error);
-  void extensionsChanged(const QJsonArray &extensions);
   // Genuine Gecko ETP content-blocking event reported by the host (normal windows only).
   void trackerBlocked(const QString &tabId, const QString &site, const QString &category, int count);
 
@@ -459,11 +527,7 @@ class GeckoSession : public QObject {
   State state_ = State::Stopped;
   bool stopping_ = false;
   bool reportedUnparsedRequest_ = false;
-  bool ublockOriginActive_ = false;
-  bool ublockOriginInstalled_ = false;
-  bool ublockOriginUserDisabled_ = false;
-  QString ublockOriginVersion_;
-  QJsonArray extensions_;
+  ExtensionRegistry *extensionRegistry_ = nullptr;
 };
 
 }  // namespace dalinira::engine

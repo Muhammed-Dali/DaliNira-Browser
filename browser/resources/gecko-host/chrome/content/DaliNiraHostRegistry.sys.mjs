@@ -42,7 +42,25 @@ function startController() {
 }
 
 export const DaliNiraHostRegistry = {
-  browserAction: null,
+  // Every running extension's toolbar action (ext-browserAction.js), by
+  // add-on id. Nothing here is specific to one extension.
+  browserActions: new Map(),
+  // The same for page actions (ext-pageAction.js) and sidebars
+  // (ext-sidebarAction.js), by add-on id.
+  pageActions: new Map(),
+  sidebarActions: new Map(),
+  // The menus API (ext-menus.js): every extension's context menu items and
+  // the click of one, once that module is loaded.
+  menus: null,
+  // Re-publishes every action's state (icon, badge, title) for `target`
+  // (a tab or a display window; every active tab when omitted).
+  updateBrowserActions(target) {
+    for (const actions of [this.browserActions, this.pageActions]) {
+      for (const action of actions.values()) {
+        try { action.updateOnChange(target); } catch (e) { Cu.reportError(e); }
+      }
+    }
+  },
   // display.js: a display window finished loading. The first one starts the
   // controller; later ones are handed to it.
   addDisplay(win) {

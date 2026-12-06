@@ -19,8 +19,11 @@
 #include <QUuid>
 #include <optional>
 
+class QLayout;
+class ExtensionsPage;
 class QSettings;
 class QShortcut;
+class QToolButton;
 
 namespace dalinira::window_chrome {
 class CaptionButton;
@@ -48,8 +51,11 @@ class FindBarWidget;
 
 namespace dalinira::engine {
 class GeckoBackend;
+class GeckoSession;
 class EngineView;
 class GeckoEngineView;
+struct ExtensionInstallRequest;
+class ExtensionRegistry;
 }
 
 namespace dalinira::webapp {
@@ -62,6 +68,7 @@ class BookmarkBarController;
 class BrowserLayoutController;
 class BrowserSidePanel;
 class BrowserSidePanelController;
+class ExtensionsToolbar;
 class NavigationControlsController;
 struct SidePanelQuickAccessItem;
 enum class BrowserLayoutMode;
@@ -200,6 +207,10 @@ struct BrowserTabInfo {
   QIcon webAppIcon;
 };
 
+namespace dalinira::theme {
+class ThemeBackdrop;
+}
+
 class BrowserWindow : public QMainWindow {
   Q_OBJECT
 public:
@@ -260,6 +271,18 @@ public:
   // palette and restyles every browser window's chrome (Settings, onboarding,
   // live OS color-scheme changes).
   static void applyAppearanceToAllWindows(const QString &themeString);
+  // The Firefox theme Gecko wears (the profile session's registry) becomes
+  // DaliNira's chrome theme, or none; every window is restyled when that
+  // changed. Nothing happens while the host's themes are unknown.
+  static void syncFirefoxThemeFromRegistry(const dalinira::engine::ExtensionRegistry *registry);
+  // The worn theme's images (theme_frame, additional_backgrounds), fetched
+  // once per theme version from the main Gecko session and shared by every
+  // window; cleared when no theme with images is worn.
+  static void syncFirefoxThemeArt(const dalinira::engine::ExtensionRegistry *registry);
+  // A DaliNira theme was chosen: a worn Firefox theme is switched off in
+  // Gecko (its next report agrees) and forgotten at once, so DaliNira's
+  // theme shows. Call before applyAppearanceToAllWindows.
+  static void takeOffFirefoxTheme();
   int indexOfEngineView(const dalinira::engine::EngineView *view) const;
   uint64_t findTabIdByIndex(int index) const;
 
@@ -395,6 +418,7 @@ public:
   void addInspectAction(QMenu &menu);
   void showContentContextMenu(std::unique_ptr<QMenu> menu, const QPoint &globalPos);
   void closeActiveContentContextMenu();
+  void addExtensionMenuItems(QMenu &menu, dalinira::engine::GeckoEngineView *gecko);
   // Reloads the shown page once, on the next turn, after a blocker or privacy
   // policy change (coalesces the shield's and the automatic reload request).
   void scheduleProtectionReload();
@@ -457,6 +481,9 @@ public:
   void finishOnboarding();
   void showSettings(
       SettingsPage::Category category = SettingsPage::Category::Startup);
+  // The extensions manager tab (dalinira://extensions); `id`: that
+  // extension's details.
+  void showExtensions(const QString &id = {});
   void showPasswords();
   void showLangPassword(LangPasswordPage::Section section);
   void toggleLangPasswordPopup();
@@ -579,6 +606,18 @@ public:
   QUrl tabActionUrl(int index) const;
   void updateExtensionAction();
   void connectExtensionUpdateNotices();
+  bool answersExtensionNotice(const QString &tabId) const;
+  void showExtensionInstallRequest(QPointer<dalinira::engine::GeckoSession> session,
+                                   const dalinira::engine::ExtensionInstallRequest &request);
+  void createExtensionsToolbar(QLayout *navLayout, const std::function<void(QToolButton *)> &configureButton);
+  // Runs an extension_manage operation (enable, disable, uninstall,
+  // open_options) and reports a failure with the extension's name.
+  void manageExtension(const QString &id, const QString &operation);
+  // DaliNira's own toolbar buttons follow Settings > Features.
+  void applyToolbarFeatureVisibility();
+  // Where a popup of a toolbar feature hangs: its button, or the main menu
+  // button when the user hid that feature's button.
+  QWidget *toolbarFeatureAnchor(QWidget *button) const;
 
 protected:
   bool eventFilter(QObject *watched, QEvent *event) override;
@@ -699,6 +738,7 @@ private:
   void showWebAppPanelPage(const QString &id, const QUrl &mediaUrl = {}, bool analyze = false,
                            int settingsCategory = -1);
   SettingsPage *createSettingsPage(SettingsPage::Category category);
+  ExtensionsPage *createExtensionsPage();
   QPointer<SettingsPage> webAppSettingsPage_;
   // Back inside the open panel (from its first page: closes it).
   bool webAppPanelBack();
@@ -721,6 +761,10 @@ private:
 
   // Frameless Top Bar
   QWidget *topBar_ = nullptr;
+  // Paints a worn Firefox theme's frame color, images and toolbar color
+  // behind the header (tab strip, toolbar, bookmarks bar).
+  dalinira::theme::ThemeBackdrop *themeBackdrop_ = nullptr;
+  QRect headerRect(bool toolbarsOnly) const;
   QToolButton *tabSearchBtn_ = nullptr;
   dalinira::desktop_tabs::TabStripWidget *tabStrip_ = nullptr;
   QPointer<TabHoverCard> hoverCard_;
@@ -796,13 +840,11 @@ private:
   QFrame *zoomPopup_ = nullptr;
   QLabel *zoomPercent_ = nullptr;
   QToolButton *findButton_ = nullptr;
-  QToolButton *extensionActionButton_ = nullptr;
-  // Last visible uBlock Origin action of a Gecko page: keeps the button on
-  // DaliNira's own pages (Lang Password, ...) and gives extension pages
-  // (moz-extension://, e.g. the uBO dashboard) the extension's tab icon.
-  QJsonObject lastExtensionAction_;
-  QIcon extensionTabIcon_;
-  QString lastAvailableUboVersion_;
+  // Pinned extensions' toolbar buttons and the extensions (puzzle) menu.
+  dalinira::layout::ExtensionsToolbar *extensionsToolbar_ = nullptr;
+  // Each extension's first action icon, by add-on id: the tab icon of its
+  // pages (moz-extension://) when its own icon is not known.
+  QHash<QString, QIcon> extensionTabIcons_;
   PulseToolbarButton *pulseButton_ = nullptr;
   DownloadToolbarButton *mediaDownload_ = nullptr;
   DownloadUiModel *downloadUiModel_ = nullptr;

@@ -156,10 +156,10 @@ jobs:
             -DDALINIRA_SECURITY_REGRESSION_GATE=ON
           cmake --build "$DALINIRA_BUILD_DIR" --parallel 2
 
-      # Ordinary tests and the security regression gate block the job. The
-      # security baselines run as their own reported step: their recorded
-      # vulnerabilities stay visible (step status, log, report, job summary)
-      # without failing the job; production release approval is separate.
+      # Ordinary tests block the job. The security baselines and the regression
+      # gate need unprivileged network namespaces, which this container cannot
+      # create (they would only report "Skipped"): they run in the
+      # security-host job on the runner itself.
       # Engine-free tests only: tests that start the real Gecko runtime or
       # require host user namespaces (blocked by Docker seccomp in this
       # container: sealed namespace tests and Tor netns offline launch) are
@@ -174,43 +174,6 @@ jobs:
           ctest --test-dir "$DALINIRA_BUILD_DIR" --output-on-failure --timeout 180
           -LE "gui|live|security-baseline|security-regression"
           -E "real-|contained|-headless|socks|developer-picker|x11|^browser-gecko-host$|tabmove|local-media-delivery|settings-opening|focus-handoff|startup-cancellation-sealed|newtab-security|^browser-tor-official-offline$"
-
-      - name: Security regression gate
-        if: ${{ inputs.run_tests }}
-        env:
-          QT_QPA_PLATFORM: offscreen
-          QT_QPA_PLATFORM_PLUGIN_PATH: /usr/lib/x86_64-linux-gnu/qt6/plugins
-        run: |
-          status=0
-          ctest --test-dir "$DALINIRA_BUILD_DIR" --output-on-failure -L security-regression --timeout 900 > security-regression.txt 2>&1 || status=$?
-          cat security-regression.txt
-          exit "$status"
-
-      - name: Security baseline findings (reported, not gating)
-        if: ${{ inputs.run_tests && !cancelled() }}
-        continue-on-error: true
-        env:
-          QT_QPA_PLATFORM: offscreen
-          QT_QPA_PLATFORM_PLUGIN_PATH: /usr/lib/x86_64-linux-gnu/qt6/plugins
-        run: |
-          status=0
-          ctest --test-dir "$DALINIRA_BUILD_DIR" --output-on-failure -L security-baseline --timeout 900 > security-baseline.txt 2>&1 || status=$?
-          cat security-baseline.txt
-          python3 -I scripts/security_findings_report.py --manifest browser/native/tests/security_known_findings.json \
-            --baseline-log security-baseline.txt --gate-log security-regression.txt --output security-findings.md
-          cat security-findings.md >> "$GITHUB_STEP_SUMMARY"
-          exit "$status"
-
-      - name: Upload security findings report
-        if: ${{ inputs.run_tests && !cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: security-findings
-          path: |
-            security-findings.md
-            security-baseline.txt
-            security-regression.txt
-          if-no-files-found: warn
 
       - name: Assemble portable archive
         run: |
@@ -229,6 +192,98 @@ jobs:
           name: portable
           path: dist/*
           if-no-files-found: error
+
+  security-host:
+    name: Security baselines and regression gate (host)
+    if: ${{ inputs.run_tests }}
+    needs: [metadata, gecko-runtime]
+    runs-on: ubuntu-24.04
+    env:
+      # Outside the runner's home: the baselines run under Landlock, which
+      # leaves only the checkout and the Gecko runtime reachable there.
+      DALINIRA_BUILD_DIR: /tmp/dalinira-security-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential bubblewrap ca-certificates cmake ffmpeg git iproute2 ninja-build nodejs python3 zstd \
+            libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
+            qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
+            qt6-declarative-dev libglib2.0-dev dbus
+
+      - name: Allow unprivileged network namespaces (disposable runner)
+        run: |
+          # Ubuntu 24.04 confines unprivileged user namespaces with AppArmor;
+          # the baselines run each case in its own user + network namespace
+          # with no route off the machine (security_netns_run.sh).
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare --user --map-root-user --net true
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILD_REF }}
+
+      - name: Download the Gecko runtime
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: gecko-runtime
+
+      - name: Configure and build the security tests
+        run: |
+          python3 tools/extract_gecko_runtime.py gecko-runtime.tar.zst gre
+          python3 tools/check_gecko_release.py gre
+          cmake -S . -B "$DALINIRA_BUILD_DIR" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DDALINIRA_GECKO_TEST_HOOKS=OFF \
+            -DDALINIRA_GECKO_RUNTIME_PACKAGE="${GITHUB_WORKSPACE}/gre" \
+            -DDALINIRA_TEST_ISOLATION_ROOT="${GITHUB_WORKSPACE}/.ci-test-isolation/test-isolation" \
+            -DDALINIRA_SECURITY_REGRESSION_GATE=ON
+          cmake --build "$DALINIRA_BUILD_DIR" --parallel 2 --target dalinira-browser-security-baseline-test
+
+      - name: Security regression gate
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          status=0
+          ctest --test-dir "$DALINIRA_BUILD_DIR" --output-on-failure --no-tests=error \
+            -L security-regression --timeout 900 > security-regression.txt 2>&1 || status=$?
+          cat security-regression.txt
+          if grep -q 'Skipped' security-regression.txt; then
+            echo "::error::A security regression case was skipped on the host runner; the gate did not run."
+            exit 1
+          fi
+          exit "$status"
+
+      - name: Security baselines
+        if: ${{ !cancelled() }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          status=0
+          ctest --test-dir "$DALINIRA_BUILD_DIR" --output-on-failure --no-tests=error \
+            -L security-baseline -E 'headless' --timeout 900 > security-baseline.txt 2>&1 || status=$?
+          cat security-baseline.txt
+          python3 -I scripts/security_findings_report.py --manifest browser/native/tests/security_known_findings.json \
+            --baseline-log security-baseline.txt --gate-log security-regression.txt --output security-findings.md
+          cat security-findings.md >> "$GITHUB_STEP_SUMMARY"
+          if grep -q 'Skipped' security-baseline.txt; then
+            echo "::error::A security baseline was skipped on the host runner."
+            exit 1
+          fi
+          exit "$status"
+
+      - name: Upload security findings report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: security-findings
+          path: |
+            security-findings.md
+            security-baseline.txt
+            security-regression.txt
+          if-no-files-found: warn
 
   native:
     name: Native package (${{ matrix.distro }})

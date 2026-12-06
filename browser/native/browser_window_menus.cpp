@@ -189,27 +189,35 @@ void BrowserWindow::showMainMenu() {
   auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
       dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
   const QPointer<dalinira::engine::GeckoSession> session(gecko ? gecko->session() : nullptr);
-  if (!isIncognito() && session && session->isUBlockOriginInstalled()) {
-    const QString title = QStringLiteral("uBlock Origin");
-    auto *ubo = tools->addMenu(title);
-    const auto manage = [this, session, title](const QString &operation) {
-      if (!session || !session->isUBlockOriginInstalled()) return;
-      auto *request = session->manageUBlockOrigin(operation);
+  // One submenu per installed, signed, allowed extension: on/off and remove.
+  const QList<dalinira::engine::ExtensionInfo> extensions =
+      !isIncognito() && session ? session->extensionRegistry()->extensions() : QList<dalinira::engine::ExtensionInfo>{};
+  for (const dalinira::engine::ExtensionInfo &extension : extensions) {
+    if (!extension.policyAllowed || !extension.signedVerified) continue;
+    const QString id = extension.id;
+    const QString title = extension.name;
+    auto *submenu = tools->addMenu(title);
+    const auto manage = [this, session, id, title](const QString &operation) {
+      if (!session || !session->extensionRegistry()->contains(id)) return;
+      auto *request = session->manageExtension(id, operation);
+      if (!request) return;
       connect(request, &dalinira::engine::GeckoRequest::finished, this, [this, title](const QString &status) {
         if (status != QLatin1String("completed"))
-          QMessageBox::warning(this, title, I18n::text(QStringLiteral("extensions.manage_failed")));
+          QMessageBox::warning(this, title, I18n::text(QStringLiteral("extensions.manage_failed")).arg(title));
       });
     };
-    const bool disabled = session->isUBlockOriginUserDisabled();
-    auto *toggle = ubo->addAction(I18n::text(QStringLiteral("extensions.enabled")));
+    const bool disabled = extension.userDisabled;
+    auto *toggle = submenu->addAction(I18n::text(QStringLiteral("extensions.enabled")));
     toggle->setCheckable(true);
     toggle->setChecked(!disabled);
+    toggle->setEnabled(extension.canToggle);
     connect(toggle, &QAction::triggered, this, [manage, disabled] {
       manage(disabled ? QStringLiteral("enable") : QStringLiteral("disable"));
     });
-    auto *remove = ubo->addAction(I18n::text(QStringLiteral("common.remove")));
+    auto *remove = submenu->addAction(I18n::text(QStringLiteral("common.remove")));
+    remove->setEnabled(extension.removable);
     connect(remove, &QAction::triggered, this, [this, manage, title] {
-      if (QMessageBox::question(this, title, I18n::text(QStringLiteral("extensions.remove_ubo_confirm")),
+      if (QMessageBox::question(this, title, I18n::text(QStringLiteral("settings.extensions.remove_confirm")).arg(title),
                                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes)
         manage(QStringLiteral("uninstall"));
     });

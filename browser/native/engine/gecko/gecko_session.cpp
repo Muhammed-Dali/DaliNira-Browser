@@ -12,6 +12,7 @@
 #include <QImageReader>
 #include <QBuffer>
 #include <QPixmap>
+#include <QRegularExpression>
 #include <QLoggingCategory>
 #include <QMetaMethod>
 #include <QStandardPaths>
@@ -80,7 +81,10 @@ qint64 GeckoSessionView::contentProcessId() const {
 void GeckoSessionView::transition(State state) {
   if (lifecycle_ == state) return;
   lifecycle_ = state;
-  if (state == State::Lost || state == State::Crashed || state == State::Closed) extensionAction_ = {};
+  if (state == State::Lost || state == State::Crashed || state == State::Closed) {
+    extensionActions_.clear();
+    pageActions_.clear();
+  }
   emit lifecycleStateChanged(state);
 }
 
@@ -223,7 +227,60 @@ GeckoRequest *GeckoSessionView::moveToWindow(const QString &windowId, bool activ
   return command(QStringLiteral("move_tab"), {{"windowId", windowId}, {"documentId", documentId()}, {"activate", activate}});
 }
 
-GeckoSession::GeckoSession(QObject *parent) : QObject(parent) {}
+GeckoSession::GeckoSession(QObject *parent) : QObject(parent), extensionRegistry_(new ExtensionRegistry(this)) {}
+
+GeckoRequest *GeckoSession::manageExtension(const QString &id, const QString &operation) {
+  GeckoRequest *request = submit(QStringLiteral("extension_manage"),
+                                 {{QStringLiteral("id"), id}, {QStringLiteral("operation"), operation}}, 30000);
+  if (request && operation == QLatin1String("uninstall")) {
+    const QPointer<ExtensionRegistry> registry(extensionRegistry_);
+    connect(request, &GeckoRequest::finished, this, [registry, id](const QString &status) {
+      if (registry && status == QLatin1String("completed")) registry->forget(id);
+    });
+  }
+  return request;
+}
+
+QString GeckoSession::themeImageDirectory() const {
+  if (!host_ || host_->profileDirectory().isEmpty()) return {};
+  return host_->profileDirectory() + QStringLiteral("/dng-theme");
+}
+
+GeckoRequest *GeckoSession::prepareExtensionInstall(const QString &xpiPath, QString *error) {
+  const auto fail = [error](const char *code) -> GeckoRequest * {
+    if (error) *error = QString::fromLatin1(code);
+    return nullptr;
+  };
+  if (!host_ || host_->profileDirectory().isEmpty() || state_ != State::Ready) return fail("session-not-ready");
+  QFile source(xpiPath);
+  const QFileInfo sourceInfo(xpiPath);
+  if (!sourceInfo.isFile() || !source.open(QIODevice::ReadOnly)) return fail("file-unreadable");
+  if (source.size() <= 0) return fail("file-unreadable");
+  if (source.size() > kMaxExtensionFileBytes) return fail("file-too-large");
+  const QString directory = host_->profileDirectory() + QStringLiteral("/dng-install");
+  if (!QDir().mkpath(directory) || ::chmod(QFile::encodeName(directory).constData(), 0700) != 0)
+    return fail("file-unreadable");
+  // One install at a time: an earlier, unfinished one is gone (the host
+  // cancels it on the next prepare).
+  static const QRegularExpression staged(QStringLiteral("^[0-9a-f]{32}\\.xpi$"));
+  for (const QString &name : QDir(directory).entryList(QDir::Files))
+    if (staged.match(name).hasMatch()) QFile::remove(directory + QLatin1Char('/') + name);
+  const QString name = QUuid::createUuid().toString(QUuid::Id128) + QStringLiteral(".xpi");
+  QFile target(directory + QLatin1Char('/') + name);
+  if (!target.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return fail("file-unreadable");
+  target.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+  qint64 copied = 0;
+  while (!source.atEnd()) {
+    const QByteArray chunk = source.read(1024 * 1024);
+    copied += chunk.size();
+    if (chunk.isEmpty() || copied > kMaxExtensionFileBytes || target.write(chunk) != chunk.size()) {
+      target.remove();
+      return fail(copied > kMaxExtensionFileBytes ? "file-too-large" : "file-unreadable");
+    }
+  }
+  target.close();
+  return submit(QStringLiteral("extension_install_prepare"), {{QStringLiteral("file"), name}}, 60000);
+}
 
 GeckoSession::~GeckoSession() {
   if (state_ == State::Ready && !stopping_) {
@@ -396,15 +453,7 @@ bool GeckoSession::start(const Config &config, QString *error) {
   activeId_.clear();
   activeByWindow_.clear();
   openWindows_.clear();
-  ublockOriginInstalled_ = false;
-  ublockOriginUserDisabled_ = false;
-  if (ublockOriginActive_) {
-    ublockOriginActive_ = false;
-    ublockOriginVersion_.clear();
-    emit ublockOriginActiveChanged(false);
-  } else {
-    ublockOriginVersion_.clear();
-  }
+  extensionRegistry_->clear();
   // Unique across launches and sessions, even when a pid is reused.
   runDir_ = QStringLiteral("%1/s%2-%3-%4")
                 .arg(QDir::cleanPath(config.runtimeRoot))
@@ -942,6 +991,9 @@ void GeckoSession::receive(quint64 generation, const QJsonObject &message) {
     if (edit.value(QStringLiteral("delete")).toBool()) flags |= dalinira::engine::EditCanDelete;
     if (edit.value(QStringLiteral("selectAll")).toBool()) flags |= dalinira::engine::EditCanSelectAll;
     if (auto *item = view(id))
+      emit item->extensionMenuReported(message.value(QStringLiteral("documentId")).toString(),
+                                       message.value(QStringLiteral("extensionMenu")).toObject());
+    if (auto *item = view(id))
       emit item->editableContextMenuRequested(message.value(QStringLiteral("documentId")).toString(),
                                               message.value(QStringLiteral("menuId")).toString(), flags,
                                               QPoint(message.value(QStringLiteral("x")).toInt(),
@@ -952,6 +1004,9 @@ void GeckoSession::receive(quint64 generation, const QJsonObject &message) {
     const QString reported = message.value(QStringLiteral("kind")).toString();
     const bool link = reported == QLatin1String("link") && isGeckoPageWebUrl(spec);
     const QString kind = reported == QLatin1String("link") && !link ? QStringLiteral("page") : reported;
+    if (auto *item = view(id))
+      emit item->extensionMenuReported(message.value(QStringLiteral("documentId")).toString(),
+                                       message.value(QStringLiteral("extensionMenu")).toObject());
     if (auto *item = view(id))
       emit item->contextMenuRequested(message.value(QStringLiteral("documentId")).toString(), kind,
                                       link ? QUrl(spec, QUrl::TolerantMode) : QUrl(),
@@ -1054,30 +1109,32 @@ void GeckoSession::receive(quint64 generation, const QJsonObject &message) {
     qCDebug(lcGeckoSession) << "content-painted" << windowId << documentId << width << height;
     emit contentPainted(windowId, documentId, QSize(width, height));
   } else if (type == QLatin1String("extension-action")) {
-    if (auto *item = view(id)) item->extensionAction_ = message;
-  } else if (type == QLatin1String("extension-state")) {
-    if (message.value(QStringLiteral("id")).toString() == QLatin1String("uBlock0@raymondhill.net")) {
-      const bool active = message.value(QStringLiteral("active")).toBool();
-      const QString version = message.value(QStringLiteral("version")).toString();
-      const bool changed = (ublockOriginActive_ != active);
-      ublockOriginInstalled_ = message.value(QStringLiteral("installed")).toBool();
-      ublockOriginUserDisabled_ = message.value(QStringLiteral("userDisabled")).toBool();
-      ublockOriginActive_ = active;
-      ublockOriginVersion_ = active ? version : QString();
-      if (changed) emit ublockOriginActiveChanged(active);
-    }
+    if (auto *item = view(id))
+      storeExtensionAction(item->extensionActions_, item->pageActions_, message);
   } else if (type == QLatin1String("extension-update")) {
-    qCInfo(lcGeckoSession) << "extension-update" << message.value(QStringLiteral("state")).toString() << message.value(QStringLiteral("availableVersion")).toString();
-    emit ublockOriginUpdate(message.value(QStringLiteral("state")).toString(),
-                            message.value(QStringLiteral("currentVersion")).toString(),
-                            message.value(QStringLiteral("availableVersion")).toString(),
-                            message.value(QStringLiteral("error")).toString());
+    qCInfo(lcGeckoSession) << "extension-update" << message.value(QStringLiteral("id")).toString()
+                           << message.value(QStringLiteral("state")).toString()
+                           << message.value(QStringLiteral("availableVersion")).toString();
+    extensionRegistry_->applyUpdateNotice(message.value(QStringLiteral("id")).toString(),
+                                          message.value(QStringLiteral("state")).toString(),
+                                          message.value(QStringLiteral("currentVersion")).toString(),
+                                          message.value(QStringLiteral("availableVersion")).toString(),
+                                          message.value(QStringLiteral("error")).toString());
+  } else if (type == QLatin1String("extension-install")) {
+    qCInfo(lcGeckoSession) << "extension-install" << message.value(QStringLiteral("phase")).toString()
+                           << message.value(QStringLiteral("id")).toString()
+                           << message.value(QStringLiteral("code")).toString();
+    extensionRegistry_->applyInstallNotice(message);
+  } else if (type == QLatin1String("extension-sidebar")) {
+    if (auto *item = view(id))
+      extensionRegistry_->applySidebarNotice(item->windowId(), message.value(QStringLiteral("extensionId")).toString(),
+                                             message.value(QStringLiteral("open")).toBool(),
+                                             message.value(QStringLiteral("title")).toString());
   } else if (type == QLatin1String("extensions-list")) {
-    const QJsonArray list = message.value(QStringLiteral("extensions")).toArray();
-    if (extensions_ != list) {
-      extensions_ = list;
-      emit extensionsChanged(extensions_);
-    }
+    extensionRegistry_->updateFromHost(message.value(QStringLiteral("extensions")).toArray());
+    // Firefox themes (current hosts; older ones send none).
+    if (message.contains(QStringLiteral("themes")))
+      extensionRegistry_->updateThemesFromHost(message.value(QStringLiteral("themes")).toArray());
   } else if (type == QLatin1String("tracker-blocked")) {
     emit trackerBlocked(id,
                         message.value(QStringLiteral("site")).toString(),
@@ -1149,15 +1206,7 @@ void GeckoSession::receive(quint64 generation, const QJsonObject &message) {
 void GeckoSession::loseSession(quint64 generation, const QString &reason, bool keepDisplayUntilHostStops) {
   if (generation != generation_ || state_ == State::Disconnected || state_ == State::Stopped) return;
   state_ = State::Disconnected;
-  ublockOriginInstalled_ = false;
-  ublockOriginUserDisabled_ = false;
-  if (ublockOriginActive_) {
-    ublockOriginActive_ = false;
-    ublockOriginVersion_.clear();
-    emit ublockOriginActiveChanged(false);
-  } else {
-    ublockOriginVersion_.clear();
-  }
+  extensionRegistry_->clear();
   if (nativeDisplay_ && !keepDisplayUntilHostStops && reason != QLatin1String("adapter-destroyed") &&
       !(stopping_ && host_ && host_->isRunning()))
     nativeDisplay_->stop();

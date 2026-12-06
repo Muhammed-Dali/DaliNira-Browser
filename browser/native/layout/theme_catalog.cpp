@@ -515,7 +515,191 @@ ResolvedThemePalette resolveTheme(const ThemeDefinition &def, bool isLight) {
   return p;
 }
 
+namespace {
+constexpr const char *kFirefoxThemeKey = "appearance/firefoxTheme";
+
+// "#rrggbb" or "#rrggbbaa" (CSS order: alpha last; QColor reads 8 digits
+// as #aarrggbb, so it is parsed here).
+bool isFirefoxHexColor(const QString &value) {
+  static const QRegularExpression pattern(QStringLiteral("^#[0-9a-f]{6}([0-9a-f]{2})?$"));
+  return pattern.match(value).hasMatch();
+}
+
+QColor parseFirefoxHexColor(const QString &value) {
+  if (!isFirefoxHexColor(value)) return {};
+  QColor color(value.left(7));
+  if (value.size() == 9) color.setAlpha(value.mid(7, 2).toInt(nullptr, 16));
+  return color;
+}
+
+// `top` laid over the opaque `under` (an opaque color stays as it is).
+QColor over(const QColor &top, const QColor &under) {
+  if (!top.isValid() || top.alpha() == 255 || !under.isValid()) return top.isValid() ? QColor(top.rgb()) : top;
+  QColor solid = top;
+  solid.setAlpha(255);
+  return blend(under, solid, top.alphaF());
+}
+
+std::optional<FirefoxTheme> firefoxThemeFromJson(const QJsonObject &object) {
+  static const QRegularExpression colorKey(QStringLiteral("^[a-z_]{1,40}$"));
+  FirefoxTheme theme;
+  theme.id = object.value(QStringLiteral("id")).toString().left(128);
+  theme.name = object.value(QStringLiteral("name")).toString().left(128);
+  theme.colorScheme = object.value(QStringLiteral("colorScheme")).toString();
+  if (theme.colorScheme != QLatin1String("light") && theme.colorScheme != QLatin1String("dark")) theme.colorScheme.clear();
+  const QJsonObject colors = object.value(QStringLiteral("colors")).toObject();
+  for (auto it = colors.begin(); it != colors.end() && theme.colors.size() < 32; ++it) {
+    const QString value = it.value().toString().toLower();
+    if (colorKey.match(it.key()).hasMatch() && isFirefoxHexColor(value)) theme.colors.insert(it.key(), value);
+  }
+  if (theme.id.isEmpty()) return std::nullopt;
+  if (theme.name.isEmpty()) theme.name = theme.id;
+  return theme;
+}
+
+QJsonObject firefoxThemeToJson(const FirefoxTheme &theme) {
+  QJsonObject colors;
+  for (auto it = theme.colors.cbegin(); it != theme.colors.cend(); ++it) colors.insert(it.key(), it.value());
+  return {{QStringLiteral("id"), theme.id},
+          {QStringLiteral("name"), theme.name},
+          {QStringLiteral("colorScheme"), theme.colorScheme},
+          {QStringLiteral("colors"), colors}};
+}
+
+// The first of these colors the theme names, else an invalid color.
+QColor firstColor(const FirefoxTheme &theme, std::initializer_list<const char *> keys) {
+  for (const char *key : keys) {
+    const QColor color = theme.color(key);
+    if (color.isValid()) return color;
+  }
+  return {};
+}
+
+// An accent that stands out on `surface` (3:1), lightened on dark surfaces
+// and darkened on light ones until it does.
+QColor visibleAccent(QColor accent, const QColor &surface, bool light) {
+  for (int i = 0; i < 6 && contrastRatio(accent, surface) < 3.0; ++i) accent = light ? accent.darker(125) : accent.lighter(125);
+  return contrastRatio(accent, surface) >= 3.0 ? accent : ensureTextContrast(accent, surface, 3.0);
+}
+}  // namespace
+
+QColor FirefoxTheme::color(const char *key) const {
+  return parseFirefoxHexColor(colors.value(QString::fromLatin1(key)));
+}
+
+std::optional<bool> FirefoxTheme::isLight() const {
+  if (colorScheme == QLatin1String("light")) return true;
+  if (colorScheme == QLatin1String("dark")) return false;
+  const QColor surface = firstColor(*this, {"toolbar", "frame"});
+  if (!surface.isValid()) return std::nullopt;
+  return surface.lightness() >= 128;
+}
+
+std::optional<FirefoxTheme> activeFirefoxTheme() {
+  QSettings settings;
+  const QByteArray stored = settings.value(QString::fromLatin1(kFirefoxThemeKey)).toByteArray();
+  if (stored.isEmpty() || stored.size() > 16 * 1024) return std::nullopt;
+  const QJsonDocument document = QJsonDocument::fromJson(stored);
+  return document.isObject() ? firefoxThemeFromJson(document.object()) : std::nullopt;
+}
+
+bool setActiveFirefoxTheme(const FirefoxTheme &theme) {
+  if (theme.id.isEmpty()) return clearActiveFirefoxTheme();
+  const auto valid = firefoxThemeFromJson(firefoxThemeToJson(theme));
+  if (!valid) return false;
+  if (activeFirefoxTheme() == valid) return false;
+  QSettings settings;
+  settings.setValue(QString::fromLatin1(kFirefoxThemeKey),
+                    QJsonDocument(firefoxThemeToJson(*valid)).toJson(QJsonDocument::Compact));
+  settings.sync();
+  return true;
+}
+
+bool clearActiveFirefoxTheme() {
+  QSettings settings;
+  if (!settings.contains(QString::fromLatin1(kFirefoxThemeKey))) return false;
+  settings.remove(QString::fromLatin1(kFirefoxThemeKey));
+  settings.sync();
+  return true;
+}
+
+void syncFirefoxThemeAppearance() {
+  const auto theme = activeFirefoxTheme();
+  const auto light = theme ? theme->isLight() : std::nullopt;
+  dalinira::layout::setAppearanceSchemeOverride(light ? std::optional<bool>(!*light) : std::nullopt);
+}
+
+ResolvedThemePalette resolveFirefoxTheme(const FirefoxTheme &worn) {
+  const bool light = worn.isLight().value_or(dalinira::layout::applicationUsesLightTheme());
+  // Firefox's defaults for what the theme leaves out: DaliNira's own.
+  ResolvedThemePalette p = resolveTheme(themeById(QStringLiteral("default")), light);
+  // The palette is opaque: translucent colors laid over what they cover
+  // (the frame over the window, the toolbar over the frame, the rest over
+  // the toolbar). The window's backdrop paints the translucent toolbar over
+  // the theme's images itself.
+  FirefoxTheme theme = worn;
+  {
+    const QColor frame = over(worn.color("frame"), p.windowBg);
+    const QColor toolbar = over(worn.color("toolbar"), frame.isValid() ? frame : p.windowBg);
+    const QColor under = toolbar.isValid() ? toolbar : (frame.isValid() ? frame : p.toolbarBg);
+    for (auto it = theme.colors.begin(); it != theme.colors.end(); ++it) {
+      const QColor raw = parseFirefoxHexColor(it.value());
+      QColor solid = it.key() == QLatin1String("frame") ? frame
+                     : it.key() == QLatin1String("toolbar") ? toolbar
+                     : over(raw, under);
+      it.value() = solid.isValid() ? solid.name(QColor::HexRgb).toLower() : QString();
+    }
+  }
+  p.id = QStringLiteral("firefox:") + theme.id;
+  p.name = theme.name;
+  p.category = QStringLiteral("firefox");
+  p.isLight = light;
+  p.isDefault = false;
+  p.custom = false;
+
+  const QColor frame = theme.color("frame");
+  const QColor toolbar = theme.color("toolbar");
+  if (frame.isValid()) p.windowBg = frame;
+  // Firefox: the toolbar keeps its default over a theme's frame when unset.
+  if (toolbar.isValid()) p.toolbarBg = toolbar;
+  else if (frame.isValid()) p.toolbarBg = blend(frame, light ? Qt::white : Qt::black, 0.18);
+  p.activeTabBg = theme.color("tab_selected").isValid() ? theme.color("tab_selected") : p.toolbarBg;
+  p.gradientStart = p.windowBg;
+  p.gradientEnd = theme.color("frame_inactive").isValid() ? theme.color("frame_inactive") : p.windowBg;
+
+  const QColor field = theme.color("toolbar_field");
+  if (field.isValid()) p.omniboxBg = field;
+  else if (toolbar.isValid() || frame.isValid()) p.omniboxBg = blend(p.toolbarBg, light ? Qt::white : Qt::black, 0.35);
+  const QColor fieldFocus = theme.color("toolbar_field_focus");
+  p.omniboxFocusBg = fieldFocus.isValid() ? fieldFocus : p.omniboxBg;
+
+  const QColor preferredText = firstColor(theme, {"toolbar_text", "tab_text", "tab_background_text"});
+  p.text = ensureTextContrast(preferredText.isValid() ? preferredText : p.text, p.toolbarBg, 4.5);
+  p.mutedText = ensureTextContrast(blend(p.text, p.toolbarBg, 0.32), p.toolbarBg, 4.5);
+
+  const QColor fieldBorder = theme.color("toolbar_field_border");
+  p.omniboxBorder = fieldBorder.isValid() ? fieldBorder : blend(p.toolbarBg, p.text, 0.22);
+  const QColor separator = firstColor(theme, {"toolbar_bottom_separator", "toolbar_top_separator"});
+  p.border = separator.isValid() ? separator : p.omniboxBorder;
+
+  const QColor accent = firstColor(theme, {"tab_line", "toolbar_field_border_focus", "icons"});
+  p.accent = visibleAccent(accent.isValid() ? accent : p.accent, p.toolbarBg, light);
+  const QColor focusBorder = theme.color("toolbar_field_border_focus");
+  p.accentSecondary = focusBorder.isValid() ? visibleAccent(focusBorder, p.toolbarBg, light) : p.accent;
+  const QColor popup = theme.color("popup");
+  if (popup.isValid()) p.cardBg = popup;
+  p.accentFg = ensureTextContrast(light ? Qt::white : QColor(0x0b, 0x16, 0x20), p.accent, 4.5);
+  p.accentHover = light ? p.accent.darker(112) : p.accent.lighter(112);
+  p.accentFocus = light ? p.accent : p.accent.lighter(118);
+  p.accentSoftBg = blend(p.toolbarBg, p.accent, light ? 0.16 : 0.26);
+  p.accentSoftBorder = blend(p.border, p.accent, 0.50);
+  p.accentSoftText = ensureTextContrast(light ? p.accent.darker(135) : p.accent.lighter(135), p.accentSoftBg, 4.5);
+  return p;
+}
+
 ResolvedThemePalette resolveActiveTheme(bool isLight) {
+  // A worn Firefox theme paints DaliNira's chrome with its own colors.
+  if (const auto firefox = activeFirefoxTheme()) return resolveFirefoxTheme(*firefox);
   return resolveTheme(themeById(activeThemeId()), isLight);
 }
 
@@ -645,7 +829,16 @@ void applyActiveThemeToApplicationPalette(QApplication *app) {
 }
 
 QJsonObject buildNewTabThemesPayload(bool isLight) {
-  const ResolvedThemePalette resolved = resolveActiveTheme(isLight);
+  ResolvedThemePalette resolved = resolveActiveTheme(isLight);
+  if (resolved.category == QLatin1String("firefox")) {
+    // A worn Firefox theme: its colors under the stored DaliNira theme's
+    // identity (the New Tab page knows DaliNira's theme ids and categories
+    // only, and refuses its whole state otherwise).
+    const ThemeDefinition stored = themeById(activeThemeId());
+    resolved.id = stored.id;
+    resolved.category = stored.category;
+    resolved.custom = !stored.builtin;
+  }
   QJsonArray customArr;
   for (const auto &t : loadCustomThemes()) {
     customArr.append(t.toJson());

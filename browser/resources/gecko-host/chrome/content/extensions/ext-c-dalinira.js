@@ -7,6 +7,11 @@
 "use strict";
 
 extensions.registerModules({
+  menusInternal: {
+    url: "chrome://dng/content/extensions/child/ext-c-menus.js",
+    scopes: ["addon_child"],
+    paths: [["contextMenus"], ["menus"]],
+  },
   tabs: {
     url: "chrome://dng/content/extensions/child/ext-c-tabs.js",
     scopes: ["addon_child"],

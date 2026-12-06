@@ -80,7 +80,6 @@ TorIpcDecision evaluateGeckoIpcMessageForSession(bool isTorSession, const QJsonO
       QStringLiteral("fullscreen"),
       QStringLiteral("download-blocked"),
       QStringLiteral("permission-cancelled"),
-      QStringLiteral("extension-state"),
       QStringLiteral("extensions-list"),
       QStringLiteral("shortcut"),
   };

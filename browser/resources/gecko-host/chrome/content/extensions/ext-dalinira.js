@@ -634,6 +634,320 @@ global.dngCloseTab = function dngCloseTab(record) {
   }
 };
 
+const { ExtensionParent: DngPopupExtensionParent } = ChromeUtils.importESModule(
+  "resource://gre/modules/ExtensionParent.sys.mjs"
+);
+
+const { EventEmitter: DngActionEventEmitter } = ChromeUtils.importESModule(
+  "resource://gre/modules/EventEmitter.sys.mjs"
+);
+
+// The per-tab and per-window values of an action (toolbar, page or sidebar):
+// a tab's values inherit its window's, a window's the action's defaults.
+class DngActionContext extends DngActionEventEmitter {
+  constructor(defaults) {
+    super();
+    this.defaults = defaults;
+    this.data = new WeakMap();
+    windowTracker.addListener("progress", this);
+  }
+
+  get(target) {
+    let data = this.data.get(target);
+    if (!data) {
+      const window = target.display?.window;
+      data = Object.create(window ? this.get(window) : this.defaults());
+      this.data.set(target, data);
+    }
+    return data;
+  }
+
+  clear(target) {
+    this.data.delete(target);
+  }
+
+  onLocationChange(browser, progress, _request, _uri, flags) {
+    if (!progress.isTopLevel || flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT) {
+      return;
+    }
+    const tab = tabTracker.getTabForBrowser(browser);
+    if (tab) {
+      this.emit("location-change", tab, true);
+    }
+  }
+
+  shutdown() {
+    windowTracker.removeListener("progress", this);
+  }
+}
+
+// The popup of an extension's toolbar or page action: a panel in the tab's
+// display window holding the extension page `url`. `owner` is the action
+// (its extension, and its open popups by display: { tab, panel }).
+// Firefox's extension popup limits (ExtensionPopups.sys.mjs) and look: a
+// rounded, bordered card sized to its content, with a soft shadow.
+const POPUP_MAX_WIDTH = 800;
+const POPUP_MAX_HEIGHT = 600;
+const POPUP_INITIAL_WIDTH = 250;
+const POPUP_INITIAL_HEIGHT = 120;
+const POPUP_MARGIN = 6;
+const POPUP_STYLE_ID = "dng-action-popup-style";
+const POPUP_STYLE = `
+panel.dng-action-popup {
+  --panel-padding: 0px;
+  --panel-border-radius: 8px;
+  --panel-border-color: color-mix(in srgb, currentColor 22%, transparent);
+  --panel-background-color: Field;
+  --panel-box-shadow-margin: 6px;
+  --panel-box-shadow: 0 2px 14px rgba(0, 0, 0, 0.35);
+}
+panel.dng-action-popup::part(content) {
+  overflow: clip;
+}
+panel.dng-action-popup > browser {
+  border-radius: 7px;
+  background: transparent;
+}
+`;
+
+function ensurePopupStyle(document) {
+  if (document.getElementById(POPUP_STYLE_ID)) return;
+  const style = document.createElementNS("http://www.w3.org/1999/xhtml", "style");
+  style.id = POPUP_STYLE_ID;
+  style.textContent = POPUP_STYLE;
+  document.documentElement.appendChild(style);
+}
+
+const { NetUtil: DngPopupNetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs");
+
+// A PNG from the extension's package, as base64 (at most 16 KiB).
+function dngFetchActionPng(extension, url, tab) {
+  return new Promise(resolve => {
+    try {
+      DngPopupNetUtil.asyncFetch({
+        uri: url,
+        loadingPrincipal: extension.principal,
+        securityFlags: Ci.nsILoadInfo.SEC_REQUIRE_SAME_ORIGIN_INHERITS_SEC_CONTEXT,
+        contentPolicyType: Ci.nsIContentPolicy.TYPE_IMAGE,
+      }, (stream, status) => {
+        try {
+          const length = Components.isSuccessCode(status) ? stream.available() : 0;
+          resolve(length && length <= 16384 ? tab.display.window.btoa(
+            DngPopupNetUtil.readInputStreamToString(stream, length)
+          ) : "");
+        } catch (error) {
+          Cu.reportError(error);
+          resolve("");
+        } finally {
+          try { stream.close(); } catch (error) {}
+        }
+      });
+    } catch (error) {
+      Cu.reportError(error);
+      resolve("");
+    }
+  });
+}
+
+// Any image the extension's action shows, drawn into a 32x32 PNG (base64)
+// in the tab's chrome display window. Empty when it cannot be drawn.
+function dngRasterizeActionIcon(url, tab) {
+  const window = tab.display?.window;
+  if (!window) return Promise.resolve("");
+  return new Promise(resolve => {
+    let done = false;
+    const finish = value => {
+      if (done) return;
+      done = true;
+      resolve(value);
+    };
+    try {
+      const image = new window.Image();
+      image.onload = () => {
+        try {
+          const canvas = window.document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+          canvas.width = 32;
+          canvas.height = 32;
+          canvas.getContext("2d").drawImage(image, 0, 0, 32, 32);
+          const data = canvas.toDataURL("image/png");
+          const base64 = data.startsWith("data:image/png;base64,") ? data.slice(22) : "";
+          finish(base64.length <= 21848 ? base64 : "");
+        } catch (error) {
+          finish("");
+        }
+      };
+      image.onerror = () => finish("");
+      image.src = url;
+      window.setTimeout(() => finish(""), 5000);
+    } catch (error) {
+      finish("");
+    }
+  });
+}
+
+// An action's current icon, nearest 32 px, as base64 PNG (empty if none):
+// a small PNG is passed on as it is; any other image the extension uses
+// (SVG, a larger PNG, a data: URL from setIcon({imageData})) is drawn once
+// into a 32 px PNG.
+global.dngActionIcon = async function dngActionIcon(extension, values, tab) {
+  const { icon } = DngPopupExtensionParent.IconDetails.getPreferredIcon(values.icon ?? {}, extension, 32);
+  let data = "";
+  if (typeof icon === "string" && icon.startsWith(extension.baseURI.spec) && icon.endsWith(".png")) {
+    data = await dngFetchActionPng(extension, icon, tab);
+  }
+  if (!data && typeof icon === "string" &&
+      (icon.startsWith(extension.baseURI.spec) || icon.startsWith("data:image/"))) {
+    data = await dngRasterizeActionIcon(icon, tab);
+  }
+  return data;
+};
+
+global.dngShowActionPopup = function dngShowActionPopup(owner, tab, url) {
+  const { display } = tab;
+  const document = display.document;
+  const popupUrl = new display.window.URL(url);
+  // The clicked tab's id, for every extension: a popup that reads it (uBlock
+  // Origin's does) targets that tab instead of guessing the last focused
+  // window's; a popup that does not read it ignores the parameter. A
+  // parameter of the popup's own is never replaced.
+  if (!popupUrl.searchParams.has("tabId")) popupUrl.searchParams.set("tabId", tabTracker.getId(tab));
+  ensurePopupStyle(document);
+  const panel = document.createXULElement("panel");
+  panel.setAttribute("type", "arrow");
+  panel.classList.add("dng-action-popup");
+  const browser = document.createXULElement("browser");
+  browser.setAttribute("type", "content");
+  browser.setAttribute("nodefaultsrc", "true");
+  browser.setAttribute("disableglobalhistory", "true");
+  browser.setAttribute("messagemanagergroup", "webext-browsers");
+  browser.setAttribute("webextension-view-type", "popup");
+  const group = dngBrowsingContextGroupId(owner.extension);
+  if (group) browser.setAttribute("initialBrowsingContextGroupId", group);
+  if (owner.extension.remote) {
+    browser.setAttribute("remote", "true");
+    browser.setAttribute("remoteType", owner.extension.remoteType);
+    browser.setAttribute("maychangeremoteness", "true");
+  }
+  // As Firefox: the popup takes its content's preferred size (reported by
+  // ext-browser-content.js), within 800x600 and the page area, and stays
+  // aligned to the top right of the page area below the toolbar.
+  const maxWidth = Math.max(1, Math.min(POPUP_MAX_WIDTH, display.stack.clientWidth - 2 * POPUP_MARGIN));
+  const maxHeight = Math.max(1, Math.min(POPUP_MAX_HEIGHT, display.stack.clientHeight - 2 * POPUP_MARGIN));
+  let width = Math.min(POPUP_INITIAL_WIDTH, maxWidth);
+  let height = Math.min(POPUP_INITIAL_HEIGHT, maxHeight);
+  const offsetX = () => Math.max(0, display.stack.clientWidth - width - POPUP_MARGIN);
+  const applySize = () => {
+    browser.style.width = width + "px";
+    browser.style.height = height + "px";
+  };
+  applySize();
+  const close = () => panel.hidePopup();
+  const cleanup = () => {
+    if (owner.popups.get(display)?.panel === panel) owner.popups.delete(display);
+    display.window.removeEventListener("unload", cleanup);
+    panel.remove();
+  };
+  panel.addEventListener("popuphidden", cleanup, { once: true });
+  panel.addEventListener("popupshown", () => {
+    // The content size may have arrived while the panel was still opening:
+    // place it again so its right edge stays inside the page area.
+    panel.moveToAnchor(display.stack, "overlap", offsetX(), POPUP_MARGIN);
+    browser.focus();
+  }, { once: true });
+  display.window.addEventListener("unload", cleanup, { once: true });
+  browser.addEventListener("DOMWindowClose", event => {
+    if (event.target !== browser) return;
+    event.preventDefault();
+    close();
+  });
+  browser.addEventListener("oop-browser-crashed", close);
+  panel.appendChild(browser);
+  owner.popups.set(display, { tab, panel });
+  let loaded = false;
+  const loadPopup = () => {
+    if (loaded || owner.popups.get(display)?.panel !== panel || !browser.messageManager) return;
+    loaded = true;
+    browser.removeEventListener("XULFrameLoaderCreated", loadPopup);
+    try {
+      DngPopupExtensionParent.apiManager.emit("extension-browser-inserted", browser);
+      const mm = browser.messageManager;
+      mm.addMessageListener("Extension:BrowserResized", ({ data }) => {
+        if (owner.popups.get(display)?.panel !== panel) return;
+        const w = Number(data?.width), h = Number(data?.height);
+        if (!Number.isFinite(w) || !Number.isFinite(h) || w < 1 || h < 1) return;
+        width = Math.min(Math.ceil(w), maxWidth);
+        height = Math.min(Math.ceil(h), maxHeight);
+        applySize();
+        if (panel.state === "open" || panel.state === "showing")
+          panel.moveToAnchor(display.stack, "overlap", offsetX(), POPUP_MARGIN);
+      });
+      mm.addMessageListener("Extension:BrowserBackgroundChanged", ({ data }) => {
+        const background = typeof data?.background === "string" ? data.background : "";
+        // A computed CSS color from the popup document only.
+        if (/^(rgba?|color)\([0-9a-z.,% \-]*\)$|^#[0-9a-f]{3,8}$/i.test(background))
+          panel.style.setProperty("--panel-background-color", background);
+      });
+      mm.loadFrameScript("chrome://extensions/content/ext-browser-content.js", false, true);
+      mm.sendAsyncMessage("Extension:InitBrowser", {
+        allowScriptsToClose: true, fixedWidth: false, maxWidth, maxHeight, stylesheets: [],
+      });
+      browser.loadURI(Services.io.newURI(popupUrl.href), { triggeringPrincipal: owner.extension.principal });
+    } catch (error) {
+      Cu.reportError(error);
+      close();
+      cleanup();
+    }
+  };
+  browser.addEventListener("XULFrameLoaderCreated", loadPopup);
+  try {
+    document.documentElement.appendChild(panel);
+    if (owner.popups.get(display)?.panel === panel) {
+      panel.openPopup(display.stack, "overlap", offsetX(), POPUP_MARGIN);
+      if (browser.messageManager) loadPopup();
+    }
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+};
+
+// The browsing context group of an extension's running instance, for its
+// panel browsers (popups, sidebar), or 0. Gecko's registered policy, not
+// extension.policy: for an extension installed while the host runs (AMO or a
+// file) that object is not the active one, and reading the group from an
+// inactive policy throws (the live check found the sidebar failing so).
+global.dngBrowsingContextGroupId = function dngBrowsingContextGroupId(extension) {
+  for (const policy of [WebExtensionPolicy.getByID(extension.id), extension.policy]) {
+    try {
+      if (policy?.active) return policy.browsingContextGroupId;
+    } catch (e) {}
+  }
+  return 0;
+};
+
+// The selected tab record of a display window, or null.
+global.dngActiveTabOf = function dngActiveTabOf(window) {
+  const tabs = dngTabsOrNull();
+  if (!tabs || !window) return null;
+  for (const record of tabs.tabs.values()) {
+    if (record.display?.window === window && tabs.isActive(record) && !record.closing) {
+      return record;
+    }
+  }
+  return null;
+};
+
+// The actions an extension's commands may run (ExtensionShortcuts:
+// _execute_browser_action / _execute_action, _execute_page_action,
+// _execute_sidebar_action): { triggerAction(window) } or undefined.
+function dngActionFor(registry, extension) {
+  const action = registry.get(extension.id);
+  return action ? { triggerAction: window => action.triggerOn(window) } : undefined;
+}
+global.browserActionFor = extension => dngActionFor(DaliNiraHostRegistry.browserActions, extension);
+global.pageActionFor = extension => dngActionFor(DaliNiraHostRegistry.pageActions, extension);
+global.sidebarActionFor = extension => dngActionFor(DaliNiraHostRegistry.sidebarActions, extension);
+
 /* eslint-disable mozilla/balanced-listeners */
 extensions.on("startup", (type, extension) => {
   defineLazyGetter(extension, "tabManager", () => new TabManager(extension));

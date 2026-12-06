@@ -43,7 +43,12 @@ pref("xpinstall.signatures.required", true);
 pref("extensions.langpacks.signatures.required", true);
 pref("extensions.experiments.enabled", false);
 pref("extensions.autoDisableScopes", 15);
-// WebExtensions (curated uBlock Origin only, DaliNiraExtensionPolicy.sys.mjs).
+// WebExtensions (curated, signed extensions only, DaliNiraExtensionPolicy.sys.mjs).
+// Bundled extensions are preinstalled by extensions.js, which honours the
+// user's removal (dalinira.extensions.removed.<id>). Gecko's own distribution
+// installer reinstalls XREAppDist/extensions/*.xpi on every application
+// version change regardless of a removal, so it stays off.
+pref("extensions.installDistroAddons", false);
 // This Gecko is built without MOZ_REQUIRE_SIGNING (ESR), so the pref above
 // decides signing; installs and updates also require the certificates built
 // into Gecko (the ESR default is false).
@@ -52,7 +57,7 @@ pref("extensions.update.requireBuiltInCerts", true);
 // No unsolicited AMO metadata cache or Mozilla system add-on downloads.
 pref("extensions.getAddons.cache.enabled", false);
 pref("extensions.systemAddon.update.enabled", false);
-// Automatic updates for the curated, AMO-signed extension (uBlock Origin)
+// Automatic updates for the curated, AMO-signed extensions
 // through Gecko's AddonManager + UpdateTimerManager. Uses Mozilla's HTTPS
 // VersionCheck endpoint with Firefox Desktop's appID so AMO serves signed
 // Gecko updates; TLS requires Gecko's built-in root certificates above, and

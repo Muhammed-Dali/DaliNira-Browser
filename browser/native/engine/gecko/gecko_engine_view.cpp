@@ -534,6 +534,8 @@ GeckoEngineView::~GeckoEngineView() {
 
 QString GeckoEngineView::hostTabId() const { return view_ ? view_->tabId() : QString(); }
 
+QString GeckoEngineView::hostWindowId() const { return view_ ? view_->windowId() : QString(); }
+
 QString GeckoEngineView::documentId() const { return view_ ? view_->documentId() : QString(); }
 
 void GeckoEngineView::fillLoginForm(const QString &expectedDocumentId, const QString &expectedOrigin,
@@ -686,8 +688,9 @@ void GeckoEngineView::bind(GeckoSessionView *view) {
   connect(backend_->session(), &GeckoSession::eventReceived, this, [this](const QJsonObject &event) {
     if(!view_ || event.value("tabId").toString()!=view_->tabId())return;
     if (event.value(QStringLiteral("type")) == QLatin1String("extension-action")) {
-      extensionAction_ = event;
-      emit extensionActionChanged();
+      const QString extensionId = event.value(QStringLiteral("extensionId")).toString();
+      storeExtensionAction(extensionActions_, pageActions_, event);
+      emit extensionActionChanged(extensionId);
     }
     // The host's own New Tab failure (its Ready/Presented handshake did not
     // complete in time): otherwise silent, the page stays blank.
@@ -789,6 +792,13 @@ void GeckoEngineView::bind(GeckoSessionView *view) {
   });
   // The same rules for a text field's edit menu; its command is bound to the
   // reported menu and document (runContextMenuEdit).
+  // The extension items of the menu about to open (one menu at a time: a
+  // new right-click replaces them).
+  connect(view, &GeckoSessionView::extensionMenuReported, this,
+          [this](const QString &documentId, const QJsonObject &menu) {
+    extensionMenu_ = menu;
+    extensionMenuDocument_ = menu.isEmpty() ? QString() : documentId;
+  });
   connect(view, &GeckoSessionView::editableContextMenuRequested, this,
           [this](const QString &documentId, const QString &menuId, int editFlags, const QPoint &position) {
     const auto current = [this, documentId, epoch = presentationEpoch_] {
@@ -846,8 +856,9 @@ void GeckoEngineView::bind(GeckoSessionView *view) {
   connect(view, &GeckoSessionView::lifecycleStateChanged, this, [this](GeckoSessionView::State state) {
     if (state == GeckoSessionView::State::Lost || state == GeckoSessionView::State::Crashed ||
         state == GeckoSessionView::State::Closed) {
-      extensionAction_ = {};
-      emit extensionActionChanged();
+      extensionActions_.clear();
+      pageActions_.clear();
+      emit extensionActionChanged(QString());
       invalidatePermissions();
     }
     if (state == GeckoSessionView::State::Lost) setStatus(QStringLiteral("Gecko stopped. Restart DaliNira to use Gecko again."));
@@ -856,9 +867,10 @@ void GeckoEngineView::bind(GeckoSessionView *view) {
   });
   if (isWebUrl(view->url()) || isExtensionPageUrl(view->url())) emit urlChanged(view->url());
   if (!view->title().isEmpty()) emit titleChanged(view->title());
-  if (!view->extensionAction().isEmpty()) {
-    extensionAction_ = view->extensionAction();
-    emit extensionActionChanged();
+  if (!view->browserActions().isEmpty() || !view->pageActions().isEmpty()) {
+    extensionActions_ = view->browserActions();
+    pageActions_ = view->pageActions();
+    emit extensionActionChanged(QString());
   }
   if (inactiveMediaSuspended_) applyInactiveMediaState();
   if (inactiveMediaSuspended_ || audioMuted_) applyAudioMute();
@@ -867,14 +879,16 @@ void GeckoEngineView::bind(GeckoSessionView *view) {
   publishNewTab();
 }
 
-void GeckoEngineView::clickExtensionAction() {
-  if (!view_ || !engineActive_ || !extensionAction_.value(QStringLiteral("enabled")).toBool()) return;
+void GeckoEngineView::clickExtensionAction(const QString &extensionId) {
+  const QJsonObject action = extensionAction(extensionId);
+  if (!view_ || !engineActive_ || extensionId.isEmpty() || !action.value(QStringLiteral("enabled")).toBool()) return;
   if (hasFocus()) {
     if (backend_) backend_->surfaceFor(this)->focusPage(this);
   } else {
     setFocus(Qt::PopupFocusReason);
   }
-  backend_->session()->submit(QStringLiteral("extension_action_click"), {{QStringLiteral("tabId"), view_->tabId()}});
+  backend_->session()->clickExtensionAction(view_->tabId(), extensionId,
+                                            action.value(QStringLiteral("kind")) == QLatin1String("page"));
 }
 
 void GeckoEngineView::run(Command command) {
@@ -1017,6 +1031,19 @@ void GeckoEngineView::runContextMenuEdit(const QString &command) {
   backend_->session()->submit(QStringLiteral("context_menu_edit"),
       {{"tabId", view_->tabId()}, {"documentId", documentId}, {"menuId", menuId}, {"command", command}});
 }
+QJsonObject GeckoEngineView::extensionMenu() const {
+  if (!view_ || extensionMenuDocument_.isEmpty() || extensionMenuDocument_ != view_->documentId()) return {};
+  return extensionMenu_;
+}
+
+void GeckoEngineView::clickExtensionMenu(const QString &token) {
+  const QJsonObject menu = std::exchange(extensionMenu_, QJsonObject());
+  const QString documentId = std::exchange(extensionMenuDocument_, QString());
+  const QString menuId = menu.value(QStringLiteral("menuId")).toString();
+  if (!view_ || !backend_ || menuId.isEmpty() || token.isEmpty() || documentId != view_->documentId()) return;
+  backend_->session()->clickExtensionMenu(view_->tabId(), documentId, menuId, token);
+}
+
 qint64 GeckoEngineView::contentProcessId() const { return view_ ? view_->contentProcessId() : 0; }
 void GeckoEngineView::exitFullScreen() {
   if (!view_ || !backend_ || !backend_->session()->supportsFullscreen()) return;

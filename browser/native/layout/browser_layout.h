@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <QString>
 #include <QSettings>
 
@@ -35,6 +37,12 @@ AppearanceTheme appearanceThemeFromString(
 AppearanceTheme currentAppearanceTheme();
 void setPersistedAppearanceTheme(AppearanceTheme theme);
 bool isDarkAppearance(AppearanceTheme theme);
+// While a Firefox theme is worn its own light or dark form decides the
+// application's (dark: true or false), whatever the Light/Dark/System
+// setting says; std::nullopt: the setting decides. Not persisted
+// (theme::syncFirefoxThemeAppearance sets it from the stored theme).
+void setAppearanceSchemeOverride(std::optional<bool> dark);
+std::optional<bool> appearanceSchemeOverride();
 void applyApplicationTheme(QApplication *application, AppearanceTheme theme);
 // The application palette is light (the light theme, or a light system
 // theme). Widget palettes are not used: a style sheet pins those.

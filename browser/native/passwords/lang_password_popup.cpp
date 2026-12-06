@@ -327,7 +327,7 @@ void LangPasswordPopup::rebuildUi() {
   auto *header = new QHBoxLayout;
   header->setContentsMargins(0, 0, 0, 0);
   header->setSpacing(8);
-  auto *brandLabel = new QLabel(QStringLiteral("Lang Password"), content_);
+  auto *brandLabel = new QLabel(I18n::text(QStringLiteral("settings.category.passwords")), content_);
   brandLabel->setStyleSheet(QStringLiteral("font-size: 14px; font-weight: 700; color: #f1f6ff;"));
   header->addWidget(brandLabel);
 

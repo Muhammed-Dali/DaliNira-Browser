@@ -3,8 +3,38 @@
     "url": "chrome://dng/content/extensions/parent/ext-browserAction.js",
     "schema": "chrome://extensions/content/schemas/browser_action.json",
     "scopes": ["addon_parent"],
-    "manifest": ["browser_action"],
-    "paths": [["browserAction"]]
+    "manifest": ["browser_action", "action"],
+    "paths": [["browserAction"], ["action"]]
+  },
+  "commands": {
+    "url": "chrome://dng/content/extensions/parent/ext-commands.js",
+    "schema": "chrome://dng/content/extensions/schemas/commands.json",
+    "scopes": ["addon_parent"],
+    "events": ["uninstall"],
+    "manifest": ["commands"],
+    "paths": [["commands"]]
+  },
+  "menusInternal": {
+    "url": "chrome://dng/content/extensions/parent/ext-menus.js",
+    "schema": "chrome://dng/content/extensions/schemas/menus.json",
+    "scopes": ["addon_parent"],
+    "events": ["startup", "uninstall"],
+    "permissions": ["menus", "contextMenus"],
+    "paths": [["contextMenus"], ["menus"], ["menusInternal"]]
+  },
+  "pageAction": {
+    "url": "chrome://dng/content/extensions/parent/ext-pageAction.js",
+    "schema": "chrome://extensions/content/schemas/page_action.json",
+    "scopes": ["addon_parent"],
+    "manifest": ["page_action"],
+    "paths": [["pageAction"]]
+  },
+  "sidebarAction": {
+    "url": "chrome://dng/content/extensions/parent/ext-sidebarAction.js",
+    "schema": "chrome://dng/content/extensions/schemas/sidebar_action.json",
+    "scopes": ["addon_parent"],
+    "manifest": ["sidebar_action"],
+    "paths": [["sidebarAction"]]
   },
   "tabs": {
     "url": "chrome://dng/content/extensions/parent/ext-tabs.js",

@@ -1053,6 +1053,7 @@ void GeckoNewTabController::action(const QJsonObject &event) {
     effect = {{"kind", "preference"}};
     apply = [themeId] {
       if (dalinira::theme::setActiveThemeId(themeId)) {
+        BrowserWindow::takeOffFirefoxTheme();
         BrowserWindow::applyAppearanceToAllWindows(
             dalinira::layout::appearanceThemeToString(
                 dalinira::layout::currentAppearanceTheme()));
@@ -1078,6 +1079,7 @@ void GeckoNewTabController::action(const QJsonObject &event) {
       const QString savedId = dalinira::theme::saveCustomTheme(def);
       if (!savedId.isEmpty()) {
         dalinira::theme::setActiveThemeId(savedId);
+        BrowserWindow::takeOffFirefoxTheme();
         BrowserWindow::applyAppearanceToAllWindows(
             dalinira::layout::appearanceThemeToString(
                 dalinira::layout::currentAppearanceTheme()));

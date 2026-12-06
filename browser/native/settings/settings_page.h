@@ -48,25 +48,8 @@ class SettingsPage final : public QWidget {
     Reset,
     Listening,
     About,
-    WebApps
-  };
-
-  struct ExtensionEntry {
-    QString id;
-    QString name;
-    QString summary;
-    QString version;
-    QStringList permissions;
-    bool installed = false;
-    bool active = false;
-    bool userDisabled = false;
-    bool signedVerified = false;
-    int signedState = -1;
-    bool curatedPolicy = false;
-    bool hasOptions = false;
-    bool canToggle = false;
-    bool canRemove = false;
-    QString availableUpdateVersion;
+    WebApps,
+    Features
   };
 
   struct Hooks {
@@ -83,13 +66,6 @@ class SettingsPage final : public QWidget {
     std::function<void(bool)> setSidePanelAutoHide;
     std::function<void()> reopenOnboarding;
     std::function<dalinira::TabPerformanceManager *()> performanceManager;
-    std::function<QList<ExtensionEntry>()> extensions;
-    std::function<void()> refreshExtensions;
-    std::function<void(const QString &id, bool enabled)> setExtensionEnabled;
-    std::function<void(const QString &id)> removeExtension;
-    std::function<void(const QString &id)> openExtensionOptions;
-    std::function<void(const QString &id)> checkExtensionUpdate;
-    std::function<void(const QString &id)> installExtensionUpdate;
     std::function<bool(const QString &id)> openWebApp;
     // Decides the Privacy & Security page's "Restore defaults" confirmation
     // (tests inject the answer instead of a modal dialog). Unset: DaliNira's
@@ -130,6 +106,8 @@ class SettingsPage final : public QWidget {
   QWidget *createHistorySection();
   QWidget *createLanguagesSection();
   QWidget *createExtensionsSection();
+  // DaliNira's own tools (not WebExtensions) and their toolbar buttons.
+  QWidget *createFeaturesSection();
   QWidget *createWebAppsSection();
   // Web app windows' quick-access button: shown or not, items and their order.
   QWidget *createWebAppQuickLauncherCard(QWidget *parent);
@@ -163,7 +141,6 @@ class SettingsPage final : public QWidget {
   std::function<void()> refreshPasswords_;
   std::function<void()> refreshHistory_;
   std::function<void()> refreshBookmarks_;
-  std::function<void()> refreshExtensions_;
   std::function<void()> refreshWebApps_;
   std::function<void()> refreshStartup_;
   std::function<void()> refreshDefaultBrowser_;

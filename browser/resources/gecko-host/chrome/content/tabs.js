@@ -404,8 +404,13 @@ const DngTabs = (() => {
         load_url: ["tabId", "url", "documentId", "discard"], back: ["tabId", "documentId", "discard"], forward: ["tabId", "documentId", "discard"],
         reload: ["tabId", "documentId", "discard"], stop: ["tabId"], list_tabs: [], shutdown: msg.protocol === 3 ? ["discard", "documents"] : [],
         ...(msg.protocol === 3 ? { recover_tab: ["tabId"], cancel_request: ["targetRequestId"], set_shortcuts: ["shortcuts"],
-          extension_action_click: ["tabId"], extension_action_dismiss: ["tabId"], extension_update_install: ["id"],
+          extension_action_click: ["tabId", "extensionId", "kind"], extension_action_dismiss: ["tabId", "extensionId"], extension_update_install: ["id"],
           extension_manage_ubo: ["operation"], extensions_list: [], extension_manage: ["id", "operation"],
+          extension_install_prepare: ["file"], extension_install_commit: ["installId", "accept", "allowPrivate"],
+          extension_install_answer: ["installRequestId", "accept", "allowPrivate"], extension_policy: ["mode", "autoUpdate"],
+          extension_theme_images: ["id"],
+          extension_menu_click: ["tabId", "documentId", "menuId", "item"],
+          extension_sidebar: ["tabId", "extensionId", "open"],
           ...(DngDisplays.enabled ? { create_window: ["windowId", "tag", ...(DngDisplays.privateWindows ? ["private"] : [])],
             close_window: ["windowId", "documents", "discard"] } : {}),
           ...(DngDisplays.embedded ? { present_window: ["windowId", ...(DngDisplays.embeddedSize ? ["width", "height"] : [])] } : {}),
@@ -477,7 +482,8 @@ const DngTabs = (() => {
       if (msg.type === "worker_network_response") { DngNetwork.answer(null, msg); DngIpc.send("ack", response); return; }
       if (msg.type === "set_privacy_policy") { response.data = DngPrivacy.set(msg); DngIpc.send("ack", response); return; }
       if (msg.type === "extension_manage_ubo") {
-        await DngExtensions.changeState(msg.operation);
+        // Protocol compatibility: the generic extension_manage on that id.
+        await DngExtensions.manageLegacyCommand(msg.operation);
         DngIpc.send("ack", response);
         return;
       }
@@ -491,11 +497,36 @@ const DngTabs = (() => {
         DngIpc.send("ack", response);
         return;
       }
+      if (msg.type === "extension_install_prepare") {
+        response.data = await DngExtensions.prepareFileInstall(msg.file);
+        DngIpc.send("ack", response);
+        return;
+      }
+      if (msg.type === "extension_install_commit") {
+        response.data = await DngExtensions.commitFileInstall(msg.installId, msg.accept, msg.allowPrivate);
+        DngIpc.send("ack", response);
+        return;
+      }
+      if (msg.type === "extension_install_answer") {
+        response.data = await DngExtensions.answerInstall(msg.installRequestId, msg.accept, msg.allowPrivate);
+        DngIpc.send("ack", response);
+        return;
+      }
+      if (msg.type === "extension_theme_images") {
+        response.data = await DngExtensions.exportThemeImages(msg.id);
+        DngIpc.send("ack", response);
+        return;
+      }
+      if (msg.type === "extension_policy") {
+        response.data = await DngExtensions.setPolicyMode(msg.mode, msg.autoUpdate);
+        DngIpc.send("ack", response);
+        return;
+      }
       if (msg.type === "extension_update_install") {
-        if (msg.id !== "uBlock0@raymondhill.net") throw new Error("invalid-argument");
+        if (typeof msg.id !== "string" || !msg.id || msg.id.length > 128) throw new Error("invalid-argument");
         // Acknowledged at once; progress and the result arrive as
         // extension-update events (an install can take tens of seconds).
-        DngExtensions.installUpdate().catch(e => dump("DNG-EXTENSIONS update " + e + "\n"));
+        DngExtensions.installUpdate(msg.id).catch(e => dump("DNG-EXTENSIONS update " + e + "\n"));
         DngIpc.send("ack", response);
         return;
       }
@@ -524,7 +555,8 @@ const DngTabs = (() => {
           DngIpc.send("ack", { ...response, data: await DngExtensions.testInspect(msg.operation) });
           return;
         }
-        const action = DaliNiraHostRegistry.browserAction;
+        // The fixtures drive the bundled uBlock Origin's toolbar action.
+        const action = DaliNiraHostRegistry.browserActions.get("uBlock0@raymondhill.net");
         if (!action) throw new Error("extension-action-unavailable");
         const tab = tabs.get(activeId);
         if (!tab) throw new Error("unknown-tab");
@@ -657,12 +689,47 @@ const DngTabs = (() => {
           if (!t.crashed) throw new Error("not-crashed");
           recoverBrowser(t); break;
         case "activate_tab": activate(t.id); break;
-        case "extension_action_click":
-          if (!DaliNiraHostRegistry.browserAction || !isActive(t)) throw new Error("extension-action-unavailable");
-          DaliNiraHostRegistry.browserAction.click(t);
+        case "extension_action_click": {
+          // The action of the named extension. Without a name (an older
+          // embedder) only an unambiguous single action is clicked.
+          // kind "page": the extension's address-bar action (pageAction).
+          if ("kind" in msg && msg.kind !== "browser" && msg.kind !== "page") throw new Error("invalid-argument");
+          const actions = msg.kind === "page" ? DaliNiraHostRegistry.pageActions : DaliNiraHostRegistry.browserActions;
+          if ("extensionId" in msg && (typeof msg.extensionId !== "string" || !msg.extensionId || msg.extensionId.length > 128))
+            throw new Error("invalid-argument");
+          const action = "extensionId" in msg ? actions.get(msg.extensionId)
+            : actions.size === 1 ? actions.values().next().value : null;
+          if (!action || !isActive(t)) throw new Error("extension-action-unavailable");
+          action.click(t);
           break;
+        }
+        case "extension_menu_click":
+          // An extension item of the menu reported last for this tab's
+          // current document (contextmenu.js, DaliNiraHostRegistry.menus).
+          DngContextMenu.extensionClick(t, msg);
+          break;
+        case "extension_sidebar": {
+          if (typeof msg.extensionId !== "string" || !msg.extensionId || msg.extensionId.length > 128 ||
+              typeof msg.open !== "boolean") throw new Error("invalid-argument");
+          const sidebar = DaliNiraHostRegistry.sidebarActions.get(msg.extensionId);
+          const window = t.display?.window;
+          let done = false;
+          try {
+            done = !!sidebar && !!window && (msg.open ? sidebar.open(window) : (sidebar.close(window), true));
+          } catch (e) {
+            dump("DNG-SIDEBAR failed: " + String(e).slice(0, 200) + " " + String(e?.stack || "").slice(0, 400) + "\n");
+          }
+          if (!done) throw new Error("extension-unavailable");
+          break;
+        }
         case "extension_action_dismiss":
-          DaliNiraHostRegistry.browserAction?.dismiss?.(t);
+          // One extension's popup, or every popup of the tab's window.
+          if ("extensionId" in msg && typeof msg.extensionId !== "string") throw new Error("invalid-argument");
+          for (const actions of [DaliNiraHostRegistry.browserActions, DaliNiraHostRegistry.pageActions]) {
+            for (const [id, action] of actions) {
+              if (!("extensionId" in msg) || id === msg.extensionId) action.dismiss?.(t);
+            }
+          }
           break;
         case "load_url": {
           const uri = navigationURI; t.lastUrl = uri.spec;
@@ -726,7 +793,8 @@ const DngTabs = (() => {
         "unknown-window", "duplicate-window", "window-limit", "last-window", "window-open-failed", "window-close-failed",
         "same-window", "tab-busy", "permission-pending", "move-unsupported", "move-failed",
         "move-failed-tab-closed", "print-failed", "login-form-not-found",
-        "extension-unavailable", "extension-not-allowed", "extension-options-unavailable", "no-update"].includes(e.message)
+        "extension-unavailable", "extension-not-allowed", "extension-options-unavailable", "no-update",
+        "extension-install-failed", "extension-menu-unavailable"].includes(e.message)
         ? e.message : "command-failed" });
     } finally {
       if (msg && typeof msg === "object") {

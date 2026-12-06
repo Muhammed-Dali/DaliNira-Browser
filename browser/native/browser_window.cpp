@@ -60,6 +60,7 @@
 #include "onboarding/search_privacy_step.h"
 #include "engine/engine_resolver.h"
 #include "layout/browser_layout.h"
+#include "layout/theme_art.h"
 #include "layout/theme_catalog.h"
 #include "desktop_tabs/tab_appearance.h"
 #include "layout/bookmark_bar_controller.h"
@@ -67,6 +68,9 @@
 #include "layout/browser_side_panel_controller.h"
 #include "layout/navigation_controls_controller.h"
 #include "layout/browser_side_panel.h"
+#include "layout/extensions_toolbar.h"
+#include "settings/extensions_page.h"
+#include "layout/toolbar_features.h"
 
 using dalinira::i18n::LanguageManager;
 using dalinira::i18n::I18n;
@@ -160,6 +164,7 @@ using dalinira::i18n::I18n;
 #include <QPushButton>
 #include <QTextBrowser>
 #include <QVBoxLayout>
+#include <QVersionNumber>
 
 namespace {
 static std::atomic<uint64_t> s_tabIdSequence{1};
@@ -319,6 +324,8 @@ void BrowserWindow::showContentContextMenu(std::unique_ptr<QMenu> menu, const QP
   // popup instead, and let Qt's normal popup input handling dismiss it.
   closeActiveContentContextMenu();
   if (auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget())) popup->close();
+  if (auto *gecko = qobject_cast<dalinira::engine::GeckoEngineView *>(source); gecko && !isActiveTabTor())
+    addExtensionMenuItems(*menu, gecko);
   QMenu *popup = menu.release();
   activeContentContextMenu_ = popup;
   popup->setObjectName(QStringLiteral("geckoContentContextMenu"));
@@ -329,6 +336,72 @@ void BrowserWindow::showContentContextMenu(std::unique_ptr<QMenu> menu, const QP
   connect(source, &dalinira::engine::EngineView::contextMenuDismissRequested, popup, &QMenu::close);
   connect(source, &QObject::destroyed, popup, &QMenu::close);
   popup->popup(globalPos);
+}
+
+// The items extensions added (menus API), as Firefox shows them: after the
+// browser's own items, one extension's single item directly (with its icon),
+// several under a submenu named after the extension.
+void BrowserWindow::addExtensionMenuItems(QMenu &menu, dalinira::engine::GeckoEngineView *gecko) {
+  const QJsonObject extensionMenu = gecko->extensionMenu();
+  const QJsonArray groups = extensionMenu.value(QStringLiteral("groups")).toArray();
+  if (groups.isEmpty()) return;
+  auto *backend = qobject_cast<dalinira::engine::GeckoBackend *>(
+      dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+  const auto *registry = backend && backend->session() ? backend->session()->extensionRegistry() : nullptr;
+  const QPointer<dalinira::engine::GeckoEngineView> target(gecko);
+  std::function<void(QMenu *, const QJsonArray &)> addItems = [&](QMenu *into, const QJsonArray &items) {
+    for (const QJsonValue &value : items) {
+      const QJsonObject item = value.toObject();
+      const QString type = item.value(QStringLiteral("type")).toString();
+      if (type == QLatin1String("separator")) {
+        into->addSeparator();
+        continue;
+      }
+      // Ampersands are the extension's text, not mnemonics.
+      QString title = item.value(QStringLiteral("title")).toString();
+      title.replace(QLatin1Char('&'), QStringLiteral("&&"));
+      const QJsonArray children = item.value(QStringLiteral("children")).toArray();
+      if (!children.isEmpty()) {
+        QMenu *submenu = into->addMenu(title);
+        submenu->setEnabled(item.value(QStringLiteral("enabled")).toBool());
+        addItems(submenu, children);
+        continue;
+      }
+      QAction *action = into->addAction(title);
+      action->setEnabled(item.value(QStringLiteral("enabled")).toBool());
+      if (type == QLatin1String("checkbox") || type == QLatin1String("radio")) {
+        action->setCheckable(true);
+        action->setChecked(item.value(QStringLiteral("checked")).toBool());
+      }
+      const QString token = item.value(QStringLiteral("token")).toString();
+      connect(action, &QAction::triggered, this, [target, token] {
+        if (target) target->clickExtensionMenu(token);
+      });
+    }
+  };
+  menu.addSeparator();
+  for (const QJsonValue &value : groups) {
+    const QJsonObject group = value.toObject();
+    const QString extensionId = group.value(QStringLiteral("extensionId")).toString();
+    const auto *info = registry ? registry->find(extensionId) : nullptr;
+    QIcon icon;
+    if (info && !info->icon.isEmpty()) {
+      QPixmap pixmap;
+      if (pixmap.loadFromData(info->icon, "PNG")) icon = QIcon(pixmap);
+    }
+    const QJsonArray items = group.value(QStringLiteral("items")).toArray();
+    const QJsonObject first = items.first().toObject();
+    if (items.size() == 1 && first.value(QStringLiteral("type")).toString() != QLatin1String("separator")) {
+      const int before = menu.actions().size();
+      addItems(&menu, items);
+      if (menu.actions().size() > before) menu.actions().constLast()->setIcon(icon);
+      continue;
+    }
+    QString name = group.value(QStringLiteral("name")).toString();
+    name.replace(QLatin1Char('&'), QStringLiteral("&&"));
+    QMenu *submenu = menu.addMenu(icon, name);
+    addItems(submenu, items);
+  }
 }
 
 void BrowserWindow::scheduleProtectionReload() {
@@ -702,6 +775,8 @@ void BrowserWindow::setupUi() {
   auto *central = new QWidget(this);
   central->setObjectName(QStringLiteral("centralRoot"));
   central->setMouseTracking(true);
+  themeBackdrop_ = new dalinira::theme::ThemeBackdrop(
+      central, [this] { return headerRect(false); }, [this] { return headerRect(true); });
   auto *rootLayout = new QVBoxLayout(central);
   rootLayout->setContentsMargins(0, 0, 0, 0);
   rootLayout->setSpacing(0);
@@ -896,15 +971,7 @@ void BrowserWindow::setupUi() {
 
   auto *siteProtection = services_.profileService ? services_.profileService->siteProtection() : nullptr;
 
-  extensionActionButton_ = new QToolButton(navBar_);
-  extensionActionButton_->setObjectName(QStringLiteral("ublockOriginButton"));
-  configureNavigationButton(extensionActionButton_);
-  extensionActionButton_->hide();
-  navLayout->addWidget(extensionActionButton_);
-  connect(extensionActionButton_, &QToolButton::clicked, this, [this] {
-    if (auto *gecko = qobject_cast<dalinira::engine::GeckoEngineView *>(currentEngineView()))
-      gecko->clickExtensionAction();
-  });
+  createExtensionsToolbar(navLayout, configureNavigationButton);
 
   // Pulse (Song recognition) Button
   pulseButton_ = new PulseToolbarButton(services_.songRecognition, services_.songFinderSettings, navBar_);
@@ -965,6 +1032,11 @@ void BrowserWindow::setupUi() {
     });
   }
 
+  // The extensions (puzzle) button sits at the right end, before the menu,
+  // as in Chrome; its panel also lists the features above.
+  navLayout->addWidget(extensionsToolbar_->menuButton());
+  extensionsToolbar_->refresh();
+
   // Main Menu (Hamburger) Button
   mainMenuBtn_ = new QToolButton(navBar_);
   mainMenuBtn_->setObjectName(QStringLiteral("mainMenuButton"));
@@ -972,6 +1044,12 @@ void BrowserWindow::setupUi() {
   mainMenuBtn_->setToolTip(I18n::text(QStringLiteral("toolbar.main_menu")));
   configureNavigationButton(mainMenuBtn_);
   navLayout->addWidget(mainMenuBtn_);
+  // DaliNira's own feature buttons: shown or hidden in Settings > Features,
+  // for every window at once.
+  applyToolbarFeatureVisibility();
+  connect(dalinira::layout::ToolbarFeatureNotifier::instance(),
+          &dalinira::layout::ToolbarFeatureNotifier::visibilityChanged, this,
+          [this] { applyToolbarFeatureVisibility(); });
   connectExtensionUpdateNotices();
 
   rootLayout->addWidget(navBar_);
@@ -1262,13 +1340,13 @@ void BrowserWindow::setupUi() {
                 : pageTitle;
             downloadPopup_->setSuggestedMedia(resolvedUrl, popupDetail);
           }
-          downloadPopup_->showAnchored(mediaDownload_, false);
+          downloadPopup_->showAnchored(toolbarFeatureAnchor(mediaDownload_), false);
         });
         return;
       } else {
         downloadPopup_->setSuggestedMedia(QUrl{}, QString{});
       }
-      downloadPopup_->showAnchored(mediaDownload_, false);
+      downloadPopup_->showAnchored(toolbarFeatureAnchor(mediaDownload_), false);
     }
   });
 
@@ -1380,7 +1458,7 @@ void BrowserWindow::setupStyle() {
       "  background-color: rgba(79, 195, 247, 0.22);"
       "  border-radius: %HOVER_RADIUS%px;"
       "}"
-      "#navBar > QToolButton, #tabSearchBtn {"
+      "#navBar > QToolButton, #extensionsToolbar > QToolButton, #tabSearchBtn {"
       "  color: #fbfbfe;"
       "  background: transparent;"
       "  border: none;"
@@ -1392,16 +1470,16 @@ void BrowserWindow::setupStyle() {
       "  font-size: 18px;"
       "  font-weight: bold;"
       "}"
-      "#navBar > QToolButton:hover, #tabSearchBtn:hover {"
+      "#navBar > QToolButton:hover, #extensionsToolbar > QToolButton:hover, #tabSearchBtn:hover {"
       "  background-color: rgba(255, 255, 255, 0.12);"
       "}"
-      "#navBar > QToolButton:pressed, #tabSearchBtn:pressed {"
+      "#navBar > QToolButton:pressed, #extensionsToolbar > QToolButton:pressed, #tabSearchBtn:pressed {"
       "  background-color: rgba(255, 255, 255, 0.18);"
       "}"
-      "#navBar > QToolButton:checked, #tabSearchBtn:checked {"
+      "#navBar > QToolButton:checked, #extensionsToolbar > QToolButton:checked, #tabSearchBtn:checked {"
       "  background-color: rgba(138, 180, 248, 0.20);"
       "}"
-      "#navBar > QToolButton:disabled, #tabSearchBtn:disabled { color: #5b5b66; }"
+      "#navBar > QToolButton:disabled, #extensionsToolbar > QToolButton:disabled, #tabSearchBtn:disabled { color: #5b5b66; }"
       "#omnibox {"
       "  background-color: #1c1b22;"
       "  color: #fbfbfe;"
@@ -1473,11 +1551,11 @@ void BrowserWindow::setupStyle() {
         "#bookmark-bar { border-bottom:1px solid #d3dbe5; }"
         "#bookmark-bar[floatingCard=\"true\"] { border:1px solid #c7d1dc; border-radius:10px; }"
         "#bookmark-bar QToolButton,"
-        "#navBar > QToolButton, #tabSearchBtn { color:#263442; }"
-        "#navBar > QToolButton:hover,"
+        "#navBar > QToolButton, #extensionsToolbar > QToolButton, #tabSearchBtn { color:#263442; }"
+        "#navBar > QToolButton:hover, #extensionsToolbar > QToolButton:hover,"
         "#tabSearchBtn:hover, #bookmark-bar QToolButton:hover { background-color:rgba(25,70,110,.10); color:#101820; }"
-        "#navBar > QToolButton:pressed, #tabSearchBtn:pressed { background-color:rgba(25,70,110,.16); }"
-        "#navBar > QToolButton:checked, #tabSearchBtn:checked { background-color:rgba(24,115,209,.16); }"
+        "#navBar > QToolButton:pressed, #extensionsToolbar > QToolButton:pressed, #tabSearchBtn:pressed { background-color:rgba(25,70,110,.16); }"
+        "#navBar > QToolButton:checked, #extensionsToolbar > QToolButton:checked, #tabSearchBtn:checked { background-color:rgba(24,115,209,.16); }"
         "#omnibox { background:#f3f6fa; color:#17212b; border-color:#c1ccd8; selection-color:white; }"
         "#omnibox:focus { background:#ffffff; border-color:#1873d1; }"
         "#omnibox QToolButton:hover { background-color:rgba(25,70,110,.12); }"
@@ -1500,14 +1578,28 @@ void BrowserWindow::setupStyle() {
                                           .arg(themePalette.accent.green())
                                           .arg(themePalette.accent.blue())
                                           .arg(isLight ? QStringLiteral("0.20") : QStringLiteral("0.30"));
+    const auto firefox = dalinira::theme::activeFirefoxTheme();
+    if (firefox && themeBackdrop_) {
+      // The backdrop paints the header: frame color, the theme's images,
+      // then the toolbar color (Firefox's own when the theme has none, a
+      // little translucent so the images show).
+      QColor toolbar = firefox->color("toolbar");
+      if (!toolbar.isValid()) {
+        toolbar = themePalette.toolbarBg;
+        toolbar.setAlpha(140);
+      }
+      themeBackdrop_->setColors(true, themePalette.windowBg, toolbar);
+    } else if (themeBackdrop_) {
+      themeBackdrop_->setColors(false, {}, {});
+    }
     setStyleSheet(styleSheet() + QStringLiteral(
         "QMainWindow, #centralRoot, #topBar, #tabStrip { background-color:%1; }"
         "#topBar[sidePanelHeader=\"true\"] { background-color:%1; }"
         "#navBar, #bookmark-bar { background-color:%2; color:%5; }"
         "#bookmark-bar { border-bottom:1px solid %4; }"
-        "#bookmark-bar QToolButton, #navBar > QToolButton, #tabSearchBtn { color:%5; }"
-        "#navBar > QToolButton:hover, #tabSearchBtn:hover, #bookmark-bar QToolButton:hover { background-color:%8; color:%5; }"
-        "#navBar > QToolButton:checked, #tabSearchBtn:checked { background-color:%9; }"
+        "#bookmark-bar QToolButton, #navBar > QToolButton, #extensionsToolbar > QToolButton, #tabSearchBtn { color:%5; }"
+        "#navBar > QToolButton:hover, #extensionsToolbar > QToolButton:hover, #tabSearchBtn:hover, #bookmark-bar QToolButton:hover { background-color:%8; color:%5; }"
+        "#navBar > QToolButton:checked, #extensionsToolbar > QToolButton:checked, #tabSearchBtn:checked { background-color:%9; }"
         "#omnibox { background-color:%3; color:%5; border-color:%4; selection-background-color:%6; }"
         "#omnibox:focus { background-color:%7; border-color:%6; }"
         "#loadProgressBar::chunk { background-color:%6; }")
@@ -1520,8 +1612,19 @@ void BrowserWindow::setupStyle() {
              themePalette.omniboxFocusBg.name(QColor::HexRgb),
              accentRgbaHover,
              accentRgbaChecked));
+    if (firefox && themeBackdrop_) {
+      // Transparent header: the backdrop (behind them) shows through. A
+      // floating bookmarks bar is a card of its own and stays opaque.
+      setStyleSheet(styleSheet() + QStringLiteral(
+          "#centralRoot, #topBar, #topBar[sidePanelHeader=\"true\"], #tabStrip, #navBar, #bookmark-bar"
+          " { background-color:transparent; }"
+          "#bookmark-bar { border-bottom:none; }"
+          "#bookmark-bar[floatingCard=\"true\"] { background-color:%1; border:1px solid %2; }")
+          .arg(themePalette.toolbarBg.name(QColor::HexRgb), themePalette.border.name(QColor::HexRgb)));
+    }
   } else {
     dalinira::desktop_tabs::clearThemeTabColors();
+    if (themeBackdrop_) themeBackdrop_->setColors(false, {}, {});
   }
   if (tabStrip_) tabStrip_->update();
   if (translateAction_) translateAction_->setIcon(BrowserIcons::icon(BrowserIcon::Language));
@@ -1534,6 +1637,8 @@ void BrowserWindow::setupStyle() {
   if (siteControlsBubble_) siteControlsBubble_->refreshAppearance();
   if (permissionBubble_) permissionBubble_->refreshAppearance();
   if (bookmarksLibrary_) bookmarksLibrary_->refreshAppearance();
+  // Panel colours and the extension buttons' letter icons follow the theme.
+  if (extensionsToolbar_) extensionsToolbar_->retranslate();
   updateInstallAppAction();
   refreshWebAppPopupTheme();
 }
@@ -1633,6 +1738,10 @@ void BrowserWindow::retranslateUi() {
   if (passwordsBtn_) {
     passwordsBtn_->setToolTip(QStringLiteral("Lang Password"));
   }
+  if (extensionsToolbar_) {
+    extensionsToolbar_->retranslate();
+    updateExtensionAction();
+  }
   if (mainMenuBtn_) {
     mainMenuBtn_->setToolTip(I18n::text(QStringLiteral("toolbar.main_menu")));
   }
@@ -1728,6 +1837,7 @@ int BrowserWindow::addPageTab(const QUrl &url, int insertIndex, bool initiallyPi
     QScopedValueRollback<bool> keepNewTabs(suppressNewTabReuse_, true);
     if (host == QLatin1String("welcome") || host == QLatin1String("onboarding")) { showOnboarding(); return tabStrip_ ? tabStrip_->currentIndex() : 0; }
     if (host == QLatin1String("settings")) { showSettings(); return tabStrip_->currentIndex(); }
+    if (host == QLatin1String("extensions") || host == QLatin1String("addons")) { showExtensions(); return tabStrip_->currentIndex(); }
     if (host == QLatin1String("lang-password") || host == QLatin1String("passwords")) { showPasswords(); return tabStrip_->currentIndex(); }
     if (host == QLatin1String("audio-effects")) { showAudioEffects(); return tabStrip_->currentIndex(); }
     if (host == QLatin1String("eq-presets")) { showEqPresetBrowser(); return tabStrip_->currentIndex(); }
@@ -2106,7 +2216,7 @@ void BrowserWindow::wireEngineViewSignals(dalinira::engine::EngineView *engineVi
         }
       }
       if (auto *popup = ensureLangPasswordPopup()) {
-        popup->showSavePrompt(passwordsBtn_, origin, username, password, siteIcon);
+        popup->showSavePrompt(toolbarFeatureAnchor(passwordsBtn_), origin, username, password, siteIcon);
         if (siteIcon.isNull() && QGuiApplication::platformName() != QLatin1String("offscreen")) {
           fetchFaviconFromNetwork(originUrl, [this, origin](const QIcon &fetched) {
             if (!fetched.isNull() && langPasswordPopup_ && langPasswordPopup_->isVisible()) {
@@ -3361,6 +3471,7 @@ void BrowserWindow::handleEngineInternalNavigation(dalinira::engine::EngineView 
   if (host == QLatin1String("eq-presets")) { showEqPresetBrowser(); return; }
   if (host == QLatin1String("downloads")) { showMediaDownloads(); return; }
   if (host == QLatin1String("settings")) { showSettings(); return; }
+  if (host == QLatin1String("extensions") || host == QLatin1String("addons")) { showExtensions(); return; }
   if (host == QLatin1String("lang-password") || host == QLatin1String("passwords")) { showPasswords(); return; }
   if (host == QLatin1String("blocker")) { showSettings(SettingsPage::Category::Privacy); return; }
 
@@ -3586,6 +3697,7 @@ void BrowserWindow::navigateFromUserInput(const QString &rawInput, const QString
     const QString host = internalUrl.host().toLower();
     if (host == QLatin1String("welcome") || host == QLatin1String("onboarding")) { showOnboarding(); return; }
     if (host == QLatin1String("settings")) { showSettings(); return; }
+    if (host == QLatin1String("extensions") || host == QLatin1String("addons")) { showExtensions(); return; }
     if (host == QLatin1String("lang-password") || host == QLatin1String("passwords")) { showPasswords(); return; }
     if (host == QLatin1String("audio-effects")) { showAudioEffects(); return; }
     if (host == QLatin1String("eq-presets")) { showEqPresetBrowser(); return; }
@@ -3857,7 +3969,7 @@ void BrowserWindow::showDownloadStartedAnimation() {
       downloadPopup_->setSuggestedMedia(QUrl{}, QString{});
     }
     mediaDownload_->acknowledge(downloadAnimationsEnabled());
-    downloadPopup_->showAnchored(mediaDownload_, !wasAlreadyOpen);
+    downloadPopup_->showAnchored(toolbarFeatureAnchor(mediaDownload_), !wasAlreadyOpen);
   };
   if (!downloadAnimationsEnabled() || !pageStack_) {
     finishAcknowledgement();
@@ -3979,6 +4091,79 @@ void BrowserWindow::showOnboarding() {
                  QStringLiteral("onboarding"));
 }
 
+QRect BrowserWindow::headerRect(bool toolbarsOnly) const {
+  const QWidget *root = centralWidget();
+  if (!root) return {};
+  QRect rect;
+  const auto add = [&](const QWidget *widget) {
+    if (!widget || !widget->isVisible() || !root->isAncestorOf(widget)) return;
+    if (widget == bookmarkBar_ && widget->property("floatingCard").toBool()) return;
+    rect |= QRect(widget->mapTo(root, QPoint(0, 0)), widget->size());
+  };
+  if (!toolbarsOnly) add(topBar_);
+  add(navBar_);
+  add(bookmarkBar_);
+  return rect;
+}
+
+void BrowserWindow::syncFirefoxThemeArt(const dalinira::engine::ExtensionRegistry *registry) {
+  auto &art = dalinira::theme::ThemeArt::instance();
+  const auto *active = registry ? registry->activeTheme() : nullptr;
+  if (!active || !active->hasImage) {
+    art.clear();
+    return;
+  }
+  const QString key = active->id + QLatin1Char('|') + active->version;
+  if (art.key() == key || art.pendingKey() == key) return;
+  auto *backend = qobject_cast<dalinira::engine::GeckoBackend *>(
+      dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+  auto *session = backend ? backend->session() : nullptr;
+  const QString directory = session ? session->themeImageDirectory() : QString();
+  auto *request = directory.isEmpty() ? nullptr : session->exportThemeImages(active->id);
+  if (!request) return;
+  art.setPendingKey(key);
+  QObject::connect(request, &dalinira::engine::GeckoRequest::finished, &art,
+                   [key, directory](const QString &status, const QJsonObject &result) {
+    auto &art = dalinira::theme::ThemeArt::instance();
+    const QJsonObject data = result.value(QStringLiteral("data")).toObject();
+    if (status != QLatin1String("completed")) {
+      // Failed (host busy, restarting): the next report of the theme asks again.
+      if (art.pendingKey() == key) art.setPendingKey({});
+      return;
+    }
+    // Read (and remove) the files even when the theme changed meanwhile.
+    auto layers = dalinira::theme::loadThemeArt(directory, data.value(QStringLiteral("images")).toArray());
+    if (art.pendingKey() != key) return;
+    art.setLayers(key, std::move(layers));
+  });
+}
+
+void BrowserWindow::syncFirefoxThemeFromRegistry(const dalinira::engine::ExtensionRegistry *registry) {
+  // Unknown (no host yet, or it went away): the stored theme stays.
+  if (!registry || !registry->themesKnown()) return;
+  syncFirefoxThemeArt(registry);
+  bool changed = false;
+  if (const auto *active = registry->activeTheme()) {
+    changed = dalinira::theme::setActiveFirefoxTheme(
+        dalinira::theme::FirefoxTheme{active->id, active->name, active->colorScheme, active->colors});
+  } else {
+    changed = dalinira::theme::clearActiveFirefoxTheme();
+  }
+  if (!changed) return;
+  dalinira::theme::syncFirefoxThemeAppearance();
+  applyAppearanceToAllWindows(dalinira::layout::appearanceThemeToString(dalinira::layout::currentAppearanceTheme()));
+}
+
+void BrowserWindow::takeOffFirefoxTheme() {
+  const auto firefox = dalinira::theme::activeFirefoxTheme();
+  if (!firefox) return;
+  auto *backend = qobject_cast<dalinira::engine::GeckoBackend *>(
+      dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+  if (auto *session = backend ? backend->session() : nullptr) session->manageExtension(firefox->id, QStringLiteral("disable"));
+  dalinira::theme::clearActiveFirefoxTheme();
+  dalinira::theme::syncFirefoxThemeAppearance();
+}
+
 void BrowserWindow::applyAppearanceToAllWindows(const QString &themeString) {
   const bool wasLight = dalinira::layout::applicationUsesLightTheme();
   const auto theme = dalinira::layout::appearanceThemeFromString(themeString);
@@ -3999,6 +4184,7 @@ void BrowserWindow::applyAppearanceToAllWindows(const QString &themeString) {
       for (LangPasswordPage *page : langPasswordPages) {
         page->refreshAppearance();
       }
+      for (ExtensionsPage *page : window->findChildren<ExtensionsPage *>()) page->refreshAppearance();
       const auto newTabControllers = window->findChildren<GeckoNewTabController *>();
       for (GeckoNewTabController *controller : newTabControllers) {
         if (controller) controller->refreshNow();
@@ -4121,6 +4307,7 @@ void BrowserWindow::showSettings(SettingsPage::Category category) {
     return;
   }
   if (category == SettingsPage::Category::Bookmarks) { showBookmarksLibrary(); return; }
+  if (category == SettingsPage::Category::Extensions) { showExtensions(); return; }
   if (services_.tabManager) {
     const auto existingId = services_.tabManager->findInternal(this, QStringLiteral("settings"));
     if (!existingId.isNull()) {
@@ -4228,141 +4415,6 @@ SettingsPage *BrowserWindow::createSettingsPage(SettingsPage::Category category)
                          I18n::text(QStringLiteral("onboarding.restart_failed")));
   };
   hooks.performanceManager = [this] { return services_.tabManager ? services_.tabManager->performanceManager() : nullptr; };
-  hooks.extensions = [this] {
-    QList<SettingsPage::ExtensionEntry> entries;
-    auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
-        dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
-    auto *session = gecko ? gecko->session() : nullptr;
-    if (!session) return entries;
-    const QJsonArray hostList = session->extensions();
-    for (const QJsonValue &val : hostList) {
-      if (!val.isObject()) continue;
-      const QJsonObject obj = val.toObject();
-      SettingsPage::ExtensionEntry entry;
-      entry.id = obj.value(QStringLiteral("id")).toString();
-      entry.name = obj.value(QStringLiteral("name")).toString();
-      entry.summary = obj.value(QStringLiteral("description")).toString();
-      if (entry.summary.isEmpty() && entry.id == QLatin1String("uBlock0@raymondhill.net")) {
-        entry.summary = I18n::text(QStringLiteral("settings.extensions.ubo_summary"));
-      }
-      entry.version = obj.value(QStringLiteral("version")).toString();
-      for (const QJsonValue &pv : obj.value(QStringLiteral("permissions")).toArray()) {
-        if (pv.isString() && !pv.toString().isEmpty()) entry.permissions.append(pv.toString());
-      }
-      entry.installed = obj.value(QStringLiteral("installed")).toBool(true);
-      entry.active = obj.value(QStringLiteral("active")).toBool();
-      entry.userDisabled = obj.value(QStringLiteral("userDisabled")).toBool();
-      entry.signedVerified = obj.value(QStringLiteral("signedVerified")).toBool();
-      entry.signedState = obj.value(QStringLiteral("signedState")).toInt(-1);
-      entry.curatedPolicy = obj.value(QStringLiteral("policyAllowed")).toBool();
-      entry.hasOptions = obj.value(QStringLiteral("hasOptions")).toBool();
-      entry.canToggle = !isIncognito() && obj.value(QStringLiteral("canToggle")).toBool();
-      entry.canRemove = !isIncognito() && obj.value(QStringLiteral("canUninstall")).toBool();
-      entry.availableUpdateVersion = obj.value(QStringLiteral("updateAvailable")).toString();
-      if (entry.availableUpdateVersion.isEmpty() && entry.id == QLatin1String("uBlock0@raymondhill.net")) {
-        entry.availableUpdateVersion = lastAvailableUboVersion_;
-      }
-      entries.append(std::move(entry));
-    }
-    if (entries.isEmpty() && session->isUBlockOriginInstalled()) {
-      SettingsPage::ExtensionEntry ubo;
-      ubo.id = QStringLiteral("uBlock0@raymondhill.net");
-      ubo.name = QStringLiteral("uBlock Origin");
-      ubo.summary = I18n::text(QStringLiteral("settings.extensions.ubo_summary"));
-      ubo.version = session->ublockOriginVersion();
-      ubo.installed = true;
-      ubo.active = session->isUBlockOriginActive();
-      ubo.userDisabled = session->isUBlockOriginUserDisabled();
-      ubo.signedVerified = true;
-      ubo.curatedPolicy = true;
-      ubo.canToggle = !isIncognito();
-      ubo.canRemove = !isIncognito();
-      ubo.availableUpdateVersion = lastAvailableUboVersion_;
-      entries.append(std::move(ubo));
-    }
-    return entries;
-  };
-  hooks.refreshExtensions = [] {
-    auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
-        dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
-    auto *session = gecko ? gecko->session() : nullptr;
-    if (session) session->listExtensions();
-  };
-  hooks.setExtensionEnabled = [this](const QString &id, bool enabled) {
-    if (isIncognito() || id.isEmpty()) return;
-    auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
-        dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
-    auto *session = gecko ? gecko->session() : nullptr;
-    if (!session) return;
-    auto *request = session->manageExtension(id, enabled ? QStringLiteral("enable") : QStringLiteral("disable"));
-    if (!request) return;
-    connect(request, &dalinira::engine::GeckoRequest::finished, this, [this](const QString &status) {
-      if (status != QLatin1String("completed")) {
-        QMessageBox::warning(this, I18n::text(QStringLiteral("settings.category.extensions")),
-                             I18n::text(QStringLiteral("extensions.manage_failed")));
-      }
-      for (auto *settingsPage : findChildren<SettingsPage *>()) settingsPage->refreshPreferences();
-    });
-  };
-  hooks.removeExtension = [this](const QString &id) {
-    if (isIncognito() || id.isEmpty()) return;
-    auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
-        dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
-    auto *session = gecko ? gecko->session() : nullptr;
-    if (!session) return;
-    auto *request = session->manageExtension(id, QStringLiteral("uninstall"));
-    if (!request) return;
-    connect(request, &dalinira::engine::GeckoRequest::finished, this, [this](const QString &status) {
-      if (status != QLatin1String("completed")) {
-        QMessageBox::warning(this, I18n::text(QStringLiteral("settings.category.extensions")),
-                             I18n::text(QStringLiteral("extensions.manage_failed")));
-      }
-      for (auto *settingsPage : findChildren<SettingsPage *>()) settingsPage->refreshPreferences();
-    });
-  };
-  hooks.openExtensionOptions = [this](const QString &id) {
-    if (id.isEmpty()) return;
-    auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
-        dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
-    auto *session = gecko ? gecko->session() : nullptr;
-    if (!session) return;
-    auto *request = session->manageExtension(id, QStringLiteral("open_options"));
-    if (!request) return;
-    connect(request, &dalinira::engine::GeckoRequest::finished, this, [this](const QString &status) {
-      if (status != QLatin1String("completed")) {
-        QMessageBox::warning(this, I18n::text(QStringLiteral("settings.category.extensions")),
-                             I18n::text(QStringLiteral("extensions.manage_failed")));
-      }
-    });
-  };
-  hooks.checkExtensionUpdate = [this](const QString &id) {
-    if (id.isEmpty()) return;
-    auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
-        dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
-    auto *session = gecko ? gecko->session() : nullptr;
-    if (!session) return;
-    auto *request = session->manageExtension(id, QStringLiteral("check_update"));
-    if (!request) return;
-    connect(request, &dalinira::engine::GeckoRequest::finished, this,
-            [this](const QString &status, const QJsonObject &result) {
-      for (auto *settingsPage : findChildren<SettingsPage *>()) settingsPage->refreshPreferences();
-      const QJsonObject data = result.value(QStringLiteral("data")).toObject();
-      if (status != QLatin1String("completed") || !data.value(QStringLiteral("error")).toString().isEmpty()) {
-        QMessageBox::information(this, I18n::text(QStringLiteral("settings.category.extensions")),
-                                 I18n::text(QStringLiteral("settings.extensions.update_check_failed")));
-      } else if (data.value(QStringLiteral("availableVersion")).toString().isEmpty()) {
-        QMessageBox::information(this, I18n::text(QStringLiteral("settings.category.extensions")),
-                                 I18n::text(QStringLiteral("settings.extensions.update_up_to_date")));
-      }
-    });
-  };
-  hooks.installExtensionUpdate = [](const QString &id) {
-    if (id != QLatin1String("uBlock0@raymondhill.net")) return;
-    auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
-        dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
-    auto *session = gecko ? gecko->session() : nullptr;
-    if (session) session->installUBlockOriginUpdate();
-  };
 
   auto *page = new SettingsPage(services_.profileService, std::move(hooks));
   page->setFocusProxy(page->findChild<QLineEdit *>(QStringLiteral("settings-search")));
@@ -4374,6 +4426,190 @@ SettingsPage *BrowserWindow::createSettingsPage(SettingsPage::Category category)
           [](const QUrl &url) { QDesktopServices::openUrl(url); });
   connect(page, &SettingsPage::webAppsChanged, this, [this] { refreshWebAppActionsForProfile(); });
   return page;
+}
+
+// The extensions manager (dalinira://extensions): one tab per window, like
+// Settings; `id` opens that extension's details.
+void BrowserWindow::showExtensions(const QString &id) {
+  if (webApp_) {
+    showSettings(SettingsPage::Category::Extensions);
+    return;
+  }
+  if (services_.tabManager) {
+    const auto existingId = services_.tabManager->findInternal(this, QStringLiteral("extensions"));
+    if (!existingId.isNull()) {
+      const auto *record = services_.tabManager->record(existingId);
+      if (record && record->content) {
+        const int idx = pageStack_->indexOf(record->content);
+        if (idx >= 0) {
+          if (auto *page = qobject_cast<ExtensionsPage *>(record->content.data())) {
+            page->refresh();
+            if (id.isEmpty()) page->showList();
+            else page->showDetails(id);
+          }
+          switchTab(idx);
+          return;
+        }
+      }
+    }
+  }
+  auto *page = createExtensionsPage();
+  if (!id.isEmpty()) page->showDetails(id);
+  openInternalTab(page, I18n::text(QStringLiteral("extensions.toolbar.title")),
+                  BrowserIcons::icon(BrowserIcon::Extensions), QStringLiteral("extensions"));
+  if (auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
+          dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+      gecko && gecko->session())
+    gecko->session()->listExtensions();
+}
+
+ExtensionsPage *BrowserWindow::createExtensionsPage() {
+  const auto session = [] {
+    auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
+        dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+    return QPointer<dalinira::engine::GeckoSession>(gecko ? gecko->session() : nullptr);
+  };
+  // The host's answer to one request, for the page: an error code, or data.
+  const auto answer = [this](dalinira::engine::GeckoRequest *request, const QString &stagingError,
+                             ExtensionsPage::HostCallback done) {
+    if (!request) {
+      done(stagingError.isEmpty() ? QStringLiteral("session-not-ready") : stagingError, {});
+      return;
+    }
+    connect(request, &dalinira::engine::GeckoRequest::finished, this,
+            [done](const QString &status, const QJsonObject &result) {
+      if (status == QLatin1String("completed")) done({}, result.value(QStringLiteral("data")).toObject());
+      else done(result.value(QStringLiteral("code")).toString(QStringLiteral("command-failed")), {});
+    });
+  };
+  ExtensionsPage::Hooks hooks;
+  hooks.readOnly = isIncognito();
+  hooks.extensions = [session] {
+    const auto current = session();
+    return current ? current->extensionRegistry()->extensions() : QList<dalinira::engine::ExtensionInfo>{};
+  };
+  hooks.refresh = [session] {
+    if (const auto current = session()) current->listExtensions();
+  };
+  hooks.manage = [this](const QString &id, const QString &operation) { manageExtension(id, operation); };
+  hooks.checkUpdate = [this, session](const QString &id) {
+    const auto current = session();
+    auto *request = current && !id.isEmpty() ? current->manageExtension(id, QStringLiteral("check_update")) : nullptr;
+    if (!request) return;
+    connect(request, &dalinira::engine::GeckoRequest::finished, this,
+            [this](const QString &status, const QJsonObject &result) {
+      const QJsonObject data = result.value(QStringLiteral("data")).toObject();
+      if (status != QLatin1String("completed") || !data.value(QStringLiteral("error")).toString().isEmpty()) {
+        QMessageBox::information(this, I18n::text(QStringLiteral("settings.category.extensions")),
+                                 I18n::text(QStringLiteral("settings.extensions.update_check_failed")));
+      } else if (data.value(QStringLiteral("availableVersion")).toString().isEmpty()) {
+        QMessageBox::information(this, I18n::text(QStringLiteral("settings.category.extensions")),
+                                 I18n::text(QStringLiteral("settings.extensions.update_up_to_date")));
+      }
+    });
+  };
+  hooks.installUpdate = [session](const QString &id) {
+    if (const auto current = session(); current && !id.isEmpty()) current->installExtensionUpdate(id);
+  };
+  if (!isIncognito()) {
+    hooks.prepareInstall = [session, answer](const QString &path, ExtensionsPage::HostCallback done) {
+      const auto current = session();
+      QString error;
+      answer(current ? current->prepareExtensionInstall(path, &error) : nullptr, error, std::move(done));
+    };
+    hooks.commitInstall = [session, answer](const QString &installId, bool accept, bool allowPrivate,
+                                            ExtensionsPage::HostCallback done) {
+      const auto current = session();
+      answer(current ? current->commitExtensionInstall(installId, accept, allowPrivate) : nullptr, {},
+             std::move(done));
+    };
+    // "Find more extensions": addons.mozilla.org in a new (Gecko) tab; its
+    // "Add to Firefox" asks in DaliNira's install dialog (installRequested).
+    hooks.openAmo = [this](const QUrl &url) {
+      if (url.scheme() == QLatin1String("https") &&
+          (url.host() == QLatin1String("addons.mozilla.org") || url == ExtensionsPage::supportUrl()))
+        addNewTab(url);
+    };
+    // "Check for updates" (the tools menu): every extension the policy
+    // allows, then one answer.
+    hooks.checkAllUpdates = [this, session] {
+      const auto current = session();
+      if (!current) return;
+      QStringList ids;
+      for (const auto &info : current->extensionRegistry()->extensions())
+        if (info.policyAllowed) ids.append(info.id);
+      if (ids.isEmpty()) {
+        QMessageBox::information(this, I18n::text(QStringLiteral("extensions.page.title")),
+                                 I18n::text(QStringLiteral("extensions.page.updates_none_found")));
+        return;
+      }
+      struct Tally {
+        int pending = 0;
+        int failed = 0;
+        QStringList available;
+      };
+      auto tally = std::make_shared<Tally>();
+      tally->pending = int(ids.size());
+      const QPointer<BrowserWindow> self(this);
+      const auto finish = [self, tally] {
+        if (--tally->pending > 0 || !self) return;
+        QString text;
+        if (!tally->available.isEmpty())
+          text = I18n::text(QStringLiteral("extensions.page.updates_found")).arg(tally->available.join(QStringLiteral(", ")));
+        else if (tally->failed > 0)
+          text = I18n::text(QStringLiteral("settings.extensions.update_check_failed"));
+        else
+          text = I18n::text(QStringLiteral("extensions.page.updates_none_found"));
+        QMessageBox::information(self, I18n::text(QStringLiteral("extensions.page.title")), text);
+      };
+      for (const QString &id : ids) {
+        auto *request = current->manageExtension(id, QStringLiteral("check_update"));
+        if (!request) {
+          ++tally->failed;
+          finish();
+          continue;
+        }
+        const QString name = current->extensionRegistry()->find(id) ? current->extensionRegistry()->find(id)->name : id;
+        connect(request, &dalinira::engine::GeckoRequest::finished, this,
+                [tally, finish, name](const QString &status, const QJsonObject &result) {
+          const QJsonObject data = result.value(QStringLiteral("data")).toObject();
+          if (status != QLatin1String("completed") || !data.value(QStringLiteral("error")).toString().isEmpty())
+            ++tally->failed;
+          else if (!data.value(QStringLiteral("availableVersion")).toString().isEmpty())
+            tally->available.append(name);
+          finish();
+        });
+      }
+    };
+    hooks.autoUpdate = [] { return dalinira::engine::GeckoBackend::extensionAutoUpdate(); };
+    hooks.setAutoUpdate = [](bool enabled) {
+      dalinira::engine::GeckoBackend::setExtensionAutoUpdate(enabled);
+      if (auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
+              dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko)))
+        gecko->applyExtensionPolicy();
+    };
+  }
+  hooks.applyTheme = [this](const QString &themeId) {
+    if (!dalinira::theme::isValidThemeId(themeId) || !dalinira::theme::setActiveThemeId(themeId)) return;
+    // A DaliNira theme replaces a worn Firefox theme.
+    if (!isIncognito()) takeOffFirefoxTheme();
+    applyAppearanceToAllWindows(dalinira::layout::appearanceThemeToString(dalinira::layout::currentAppearanceTheme()));
+  };
+  hooks.firefoxThemes = [session] {
+    const auto current = session();
+    return current ? current->extensionRegistry()->themes() : QList<dalinira::engine::ThemeAddonInfo>{};
+  };
+  hooks.setAppearanceMode = [](const QString &mode) {
+    const auto theme = dalinira::layout::appearanceThemeFromString(mode);
+    if (dalinira::layout::appearanceThemeToString(theme) != mode) return;
+    dalinira::layout::setPersistedAppearanceTheme(theme);
+    applyAppearanceToAllWindows(mode);
+  };
+  hooks.openSettings = [this](const QString &section) {
+    showSettings(section == QLatin1String("appearance") ? SettingsPage::Category::Appearance
+                                                        : SettingsPage::Category::Startup);
+  };
+  return new ExtensionsPage(std::move(hooks));
 }
 
 dalinira::tor::TorBrowserService *BrowserWindow::torService() const {
@@ -4713,7 +4949,7 @@ void BrowserWindow::triggerInlineKeyAutofill() {
     if (auto *popup = ensureLangPasswordPopup()) {
       const QUrl originUrl(origin);
       const QIcon siteIcon = resolveSiteIconForOrigin(tabIndex, originUrl);
-      popup->showQuickAutofill(passwordsBtn_, pageUrl, siteIcon,
+      popup->showQuickAutofill(toolbarFeatureAnchor(passwordsBtn_), pageUrl, siteIcon,
                                tabHasActiveLoginForm(tabIndex, origin), true);
     }
     return;
@@ -4779,7 +5015,7 @@ void BrowserWindow::toggleLangPasswordPopup() {
     const QIcon siteIcon = resolveSiteIconForOrigin(tabIndex, originUrl);
     const bool hasSaved = vault->hasSavedOriginForUi(originUrl);
     const bool hasLoginForm = tabHasActiveLoginForm(tabIndex, origin);
-    popup->showQuickAutofill(passwordsBtn_, pageUrl, siteIcon, hasLoginForm, hasSaved);
+    popup->showQuickAutofill(toolbarFeatureAnchor(passwordsBtn_), pageUrl, siteIcon, hasLoginForm, hasSaved);
     if (siteIcon.isNull() && QGuiApplication::platformName() != QLatin1String("offscreen")) {
       fetchFaviconFromNetwork(originUrl, [this, origin](const QIcon &fetched) {
         if (!fetched.isNull() && langPasswordPopup_ && langPasswordPopup_->isVisible()) {
@@ -6303,21 +6539,41 @@ void BrowserWindow::updateBookmarkButtonState() {
       : I18n::text(QStringLiteral("toolbar.bookmark_add")));
 }
 
-// uBlock Origin update notices from the Gecko host. A new version is never
-// installed silently (an AMO update once left every page load hanging): the
-// active window offers it once per version under the uBlock Origin button,
-// and "Later" is remembered for that version.
+// Extension update notices from the Gecko host, for any extension. A new
+// version is never installed silently (an AMO update once left every page
+// load hanging): the active window offers it once per version under the
+// extension button, and "Later" is remembered for that extension and version.
+// Offers Gecko already installed by itself are dropped by ExtensionRegistry.
 void BrowserWindow::connectExtensionUpdateNotices() {
   auto *backend = qobject_cast<dalinira::engine::GeckoBackend *>(
       dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
   auto *session = backend ? backend->session() : nullptr;
   if (!session) return;
   const QPointer<dalinira::engine::GeckoSession> guarded(session);
-  connect(session, &dalinira::engine::GeckoSession::ublockOriginActiveChanged, this, [this](bool) {
-    for (auto *page : findChildren<SettingsPage *>()) page->refreshPreferences();
+  auto *registry = session->extensionRegistry();
+  {
+    // One-time move of the former per-extension "Later" key to the generic one.
+    QSettings settings;
+    const QString legacyKey = QStringLiteral("extensions/uBlockOrigin/updateLater");
+    if (settings.contains(legacyKey)) {
+      settings.setValue(QStringLiteral("extensions/updateLater/uBlock0@raymondhill.net"), settings.value(legacyKey));
+      settings.remove(legacyKey);
+    }
+  }
+  // The Firefox theme Gecko wears is DaliNira's chrome theme (every window;
+  // the sync does nothing when it did not change).
+  connect(registry, &dalinira::engine::ExtensionRegistry::themesChanged, this, [this, registry] {
+    syncFirefoxThemeFromRegistry(registry);
+    for (auto *page : findChildren<ExtensionsPage *>()) page->refresh();
   });
-  connect(session, &dalinira::engine::GeckoSession::extensionsChanged, this, [this](const QJsonArray &) {
-    for (auto *page : findChildren<SettingsPage *>()) page->refreshPreferences();
+  syncFirefoxThemeFromRegistry(registry);
+  connect(registry, &dalinira::engine::ExtensionRegistry::extensionsChanged, this, [this] {
+    for (auto *page : findChildren<ExtensionsPage *>()) page->refresh();
+    // Pins, names and icons may have changed: the button and extension tabs.
+    updateExtensionAction();
+    for (int i = 0; i < tabs_.size(); ++i)
+      if (tabs_[i].url.scheme() == QLatin1String("moz-extension"))
+        applyTabFavicon(i, tabs_[i].engineView.data(), QIcon(), false);
   });
   connect(session, &dalinira::engine::GeckoSession::eventReceived, this, [this](const QJsonObject &event) {
     if (event.value(QStringLiteral("type")).toString() == QLatin1String("focus")
@@ -6326,14 +6582,10 @@ void BrowserWindow::connectExtensionUpdateNotices() {
       dismissSiteControlsBubble();
     }
   });
-  connect(session, &dalinira::engine::GeckoSession::ublockOriginUpdate, this,
-          [this, guarded](const QString &state, const QString &current, const QString &available, const QString &error) {
-    if (state == QLatin1String("available")) {
-      lastAvailableUboVersion_ = available;
-    } else if (state == QLatin1String("installed")) {
-      lastAvailableUboVersion_.clear();
-    }
-    for (auto *page : findChildren<SettingsPage *>()) page->refreshPreferences();
+  connect(registry, &dalinira::engine::ExtensionRegistry::updateNotice, this,
+          [this, guarded](const QString &id, const QString &state, const QString &current, const QString &available,
+                          const QString &error) {
+    for (auto *page : findChildren<ExtensionsPage *>()) page->refresh();
     // One window answers: the active one, else the first visible browser window.
     QWidget *active = QApplication::activeWindow();
     if (qobject_cast<BrowserWindow *>(active) ? active != this : !isVisible()) return;
@@ -6344,15 +6596,18 @@ void BrowserWindow::connectExtensionUpdateNotices() {
           break;
         }
     }
-    QWidget *anchor = extensionActionButton_ && extensionActionButton_->isVisible()
-                          ? static_cast<QWidget *>(extensionActionButton_) : mainMenuBtn_;
-    const QString name = QStringLiteral("uBlock Origin");
+    // Under the extension's button, else the extensions button, else the menu.
+    QWidget *anchor = extensionsToolbar_ ? extensionsToolbar_->anchorFor(id) : nullptr;
+    if (!anchor) anchor = mainMenuBtn_;
+    const auto *info = guarded ? guarded->extensionRegistry()->find(id) : nullptr;
+    const QString name = info ? info->name : id;
     const QPoint below = anchor ? anchor->mapToGlobal(QPoint(0, anchor->height())) : QCursor::pos();
     if (state == QLatin1String("available")) {
-      static QString shownFor;
-      const QString dismissedKey = QStringLiteral("extensions/uBlockOrigin/updateLater");
-      if (available.isEmpty() || shownFor == available || QSettings().value(dismissedKey).toString() == available) return;
-      shownFor = available;
+      static QHash<QString, QString> shownFor;
+      const QString dismissedKey = QStringLiteral("extensions/updateLater/") + id;
+      if (available.isEmpty() || shownFor.value(id) == available ||
+          QSettings().value(dismissedKey).toString() == available) return;
+      shownFor.insert(id, available);
       auto *menu = new QMenu(this);
       menu->setAttribute(Qt::WA_DeleteOnClose);
       QAction *title = menu->addAction(I18n::text(QStringLiteral("extensions.update.available"))
@@ -6360,7 +6615,7 @@ void BrowserWindow::connectExtensionUpdateNotices() {
       title->setEnabled(false);
       menu->addSeparator();
       connect(menu->addAction(I18n::text(QStringLiteral("extensions.update.install_now"))), &QAction::triggered, this,
-              [guarded] { if (guarded) guarded->installUBlockOriginUpdate(); });
+              [guarded, id] { if (guarded) guarded->installExtensionUpdate(id); });
       connect(menu->addAction(I18n::text(QStringLiteral("extensions.update.later"))), &QAction::triggered, this,
               [dismissedKey, available] { QSettings().setValue(dismissedKey, available); });
       menu->popup(below);
@@ -6370,85 +6625,223 @@ void BrowserWindow::connectExtensionUpdateNotices() {
       QToolTip::showText(below, I18n::text(QStringLiteral("extensions.update.failed")).arg(name, error), anchor);
     }
   });
+  // Installs from addons.mozilla.org (and an extension's optional or an
+  // update's new permissions): the window of the asking tab answers in
+  // DaliNira's install dialog; no answer within the host's time limit is a
+  // refusal there.
+  connect(registry, &dalinira::engine::ExtensionRegistry::installRequested, this,
+          [this, guarded](const dalinira::engine::ExtensionInstallRequest &request) {
+    if (!answersExtensionNotice(request.tabId)) return;
+    showExtensionInstallRequest(guarded, request);
+  });
+  connect(registry, &dalinira::engine::ExtensionRegistry::installFinished, this,
+          [this](const QString &tabId, const QString &id, const QString &name, const QString &version,
+                 bool installed, const QString &code) {
+    for (auto *page : findChildren<ExtensionsPage *>()) page->refresh();
+    if (!answersExtensionNotice(tabId)) return;
+    const QString shown = name.isEmpty() ? id : name;
+    if (installed) {
+      QWidget *anchor = extensionsToolbar_ ? extensionsToolbar_->anchorFor(id) : nullptr;
+      if (!anchor && extensionsToolbar_) anchor = extensionsToolbar_->menuButton();
+      if (!anchor) anchor = mainMenuBtn_;
+      const QPoint below = anchor ? anchor->mapToGlobal(QPoint(0, anchor->height())) : QCursor::pos();
+      QToolTip::showText(below, I18n::text(QStringLiteral("extensions.install.done_version")).arg(shown, version), anchor);
+      return;
+    }
+    QMessageBox::warning(this, I18n::text(QStringLiteral("extensions.install.error_title")),
+                         ExtensionsPage::installErrorText(code, shown, shown, id));
+  });
 }
 
-void BrowserWindow::updateExtensionAction() {
-  if (!extensionActionButton_) return;
-  if (isActiveTabTor()) {
-    extensionActionButton_->hide();
+// The window that answers a host notice about tab `tabId`: the window showing
+// that tab, else (no tab, or a tab of no window) the active browser window,
+// else the first visible one.
+bool BrowserWindow::answersExtensionNotice(const QString &tabId) const {
+  if (!tabId.isEmpty()) {
+    for (QWidget *widget : QApplication::topLevelWidgets()) {
+      auto *window = qobject_cast<BrowserWindow *>(widget);
+      if (!window) continue;
+      for (const auto &tab : window->tabs_) {
+        auto *gecko = qobject_cast<dalinira::engine::GeckoEngineView *>(tab.engineView.data());
+        if (gecko && gecko->hostTabId() == tabId) return window == this;
+      }
+    }
+  }
+  QWidget *active = QApplication::activeWindow();
+  if (qobject_cast<BrowserWindow *>(active)) return active == this;
+  for (QWidget *widget : QApplication::topLevelWidgets())
+    if (qobject_cast<BrowserWindow *>(widget) && widget->isVisible()) return widget == this;
+  return false;
+}
+
+void BrowserWindow::showExtensionInstallRequest(QPointer<dalinira::engine::GeckoSession> session,
+                                                const dalinira::engine::ExtensionInstallRequest &request) {
+  if (!session || request.requestId.isEmpty()) return;
+  // A private window never changes the profile's extensions (the host also
+  // refuses installs from private tabs).
+  if (isIncognito()) {
+    session->answerExtensionInstall(request.requestId, false, false);
     return;
   }
-  auto *gecko = qobject_cast<dalinira::engine::GeckoEngineView *>(currentEngineView());
-  QJsonObject action;
-  if (gecko) {
-    action = gecko->extensionAction();
-    // A Gecko page that reported the action decides: visible is remembered,
-    // an explicit hidden action (uBO disabled or removed) forgets it. An
-    // empty action (page not reported yet) keeps the remembered one.
-    if (action.value(QStringLiteral("visible")).toBool()) lastExtensionAction_ = action;
-    else if (!action.isEmpty()) lastExtensionAction_ = {};
-  } else if (!lastExtensionAction_.isEmpty()) {
-    // DaliNira's own page (Lang Password, settings, ...): keep the button
-    // where it was, like Firefox does, without the page's badge. The popup
-    // belongs to a web page, so it is not offered here.
-    action = lastExtensionAction_;
-    action.remove(QStringLiteral("badge"));
-    action.insert(QStringLiteral("enabled"), false);
-  }
-  const bool visible = action.value(QStringLiteral("visible")).toBool();
-  extensionActionButton_->setVisible(visible);
-  if (!visible) return;
+  // Not modal to the whole application: the page and other windows go on;
+  // closing the dialog is Cancel.
+  QDialog *dialog = ExtensionsPage::createInstallDialog(this, ExtensionsPage::promptFor(request));
+  dialog->setAttribute(Qt::WA_DeleteOnClose);
+  dialog->setWindowModality(Qt::WindowModal);
+  const QString requestId = request.requestId;
+  const QString kind = request.kind;
+  const QString name = request.name;
+  const QString id = request.id;
+  connect(dialog, &QDialog::finished, this, [this, session, dialog, requestId, kind, name, id](int result) {
+    if (!session) return;
+    const bool accept = result == QDialog::Accepted;
+    auto *reply = session->answerExtensionInstall(requestId, accept, ExtensionsPage::allowsPrivate(dialog));
+    if (!reply || !accept) return;
+    connect(reply, &dalinira::engine::GeckoRequest::finished, this,
+            [this, kind, name, id](const QString &status, const QJsonObject &result) {
+      if (status == QLatin1String("completed")) return;
+      // Refused when the user answered (policy changed, prompt expired):
+      // say so, the page's button would otherwise wait for nothing.
+      const QString code = result.value(QStringLiteral("code")).toString();
+      if (kind == QLatin1String("amo"))
+        QMessageBox::warning(this, I18n::text(QStringLiteral("extensions.install.error_title")),
+                             ExtensionsPage::installErrorText(code, name, name, id));
+    });
+  });
+  dialog->open();
+}
 
-  const QString title = action.value(QStringLiteral("title")).toString();
-  const QString badge = action.value(QStringLiteral("badge")).toString();
-  extensionActionButton_->setToolTip(QStringLiteral("<qt>") + title.toHtmlEscaped() + QStringLiteral("</qt>"));
-  extensionActionButton_->setAccessibleName(title);
-  extensionActionButton_->setEnabled(action.value(QStringLiteral("enabled")).toBool());
-  QByteArray png = QByteArray::fromBase64(action.value(QStringLiteral("icon")).toString().toLatin1());
-  QBuffer buffer(&png);
-  buffer.open(QIODevice::ReadOnly);
-  QImageReader reader(&buffer, "png");
-  const QSize size = reader.size();
-  const QImage icon = size.isValid() && size.width() <= 128 && size.height() <= 128 ? reader.read() : QImage{};
-  // The first icon is the extension's tab icon; later per-site variants
-  // (uBO's grey "off" icon) only change the toolbar button.
-  if (!icon.isNull() && extensionTabIcon_.isNull()) {
-    extensionTabIcon_ = QIcon(QPixmap::fromImage(icon));
+void BrowserWindow::createExtensionsToolbar(QLayout *navLayout,
+                                            const std::function<void(QToolButton *)> &configureButton) {
+  auto *backend = qobject_cast<dalinira::engine::GeckoBackend *>(
+      dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+  auto *registry = backend && backend->session() ? backend->session()->extensionRegistry() : nullptr;
+  dalinira::layout::ExtensionsToolbar::Hooks hooks;
+  hooks.clickAction = [this](const QString &id) {
+    if (auto *gecko = qobject_cast<dalinira::engine::GeckoEngineView *>(currentEngineView()))
+      gecko->clickExtensionAction(id);
+  };
+  hooks.openOptions = [this](const QString &id) { manageExtension(id, QStringLiteral("open_options")); };
+  hooks.setEnabled = [this](const QString &id, bool enabled) {
+    manageExtension(id, enabled ? QStringLiteral("enable") : QStringLiteral("disable"));
+  };
+  hooks.remove = [this](const QString &id) { manageExtension(id, QStringLiteral("uninstall")); };
+  // Stage 2 gives each extension a page of its own; until then both open
+  // Settings > Extensions.
+  hooks.manage = [this](const QString &id) { showExtensions(id); };
+  // An extension's sidebar, in this window's Gecko display window.
+  hooks.sidebarOpen = [this, registry](const QString &id) {
+    auto *gecko = qobject_cast<dalinira::engine::GeckoEngineView *>(currentEngineView());
+    return registry && gecko && registry->isSidebarOpen(gecko->hostWindowId(), id);
+  };
+  hooks.setSidebarOpen = [this, backend](const QString &id, bool open) {
+    auto *gecko = qobject_cast<dalinira::engine::GeckoEngineView *>(currentEngineView());
+    if (!gecko || isActiveTabTor() || !backend || !backend->session() || gecko->hostTabId().isEmpty()) return;
+    backend->session()->setExtensionSidebar(gecko->hostTabId(), id, open);
+  };
+  hooks.configureButton = configureButton;
+  // DaliNira's own features under the extensions: pin = show the button.
+  hooks.features = [this] {
+    using dalinira::layout::ExtensionsToolbar;
+    namespace feature = dalinira::layout::ToolbarFeature;
+    const auto iconOf = [](QToolButton *button, BrowserIcon fallback) {
+      return button && !button->icon().isNull() ? button->icon() : BrowserIcons::icon(fallback);
+    };
+    return QList<ExtensionsToolbar::Feature>{
+        {QString::fromLatin1(feature::kSongFinder), I18n::text(QStringLiteral("settings.features.pulse_title")),
+         iconOf(pulseButton_, BrowserIcon::Pulse)},
+        {QString::fromLatin1(feature::kDownloads), I18n::text(QStringLiteral("settings.features.downloads_title")),
+         iconOf(mediaDownload_, BrowserIcon::Download)},
+        {QString::fromLatin1(feature::kPasswords), I18n::text(QStringLiteral("settings.features.passwords_title")),
+         iconOf(passwordsBtn_, BrowserIcon::LangPassword)},
+        {QString::fromLatin1(feature::kTor), I18n::text(QStringLiteral("settings.features.tor_title")),
+         iconOf(torButton_, BrowserIcon::Privacy)}};
+  };
+  hooks.activateFeature = [this](const QString &key) {
+    namespace feature = dalinira::layout::ToolbarFeature;
+    // A shown button opens its own popup under it; a hidden one opens what
+    // does not need it (Pulse page, a Tor tab) or anchors under the menu.
+    if (key == QLatin1String(feature::kSongFinder)) {
+      if (pulseButton_ && !pulseButton_->isHidden()) pulseButton_->click();
+      else showSongFinder();
+    } else if (key == QLatin1String(feature::kDownloads)) {
+      if (mediaDownload_) mediaDownload_->click();
+    } else if (key == QLatin1String(feature::kPasswords)) {
+      toggleLangPasswordPopup();
+    } else if (key == QLatin1String(feature::kTor)) {
+      if (torButton_ && !torButton_->isHidden()) torButton_->click();
+      else openTorTab();
+    }
+  };
+  extensionsToolbar_ = new dalinira::layout::ExtensionsToolbar(registry, std::move(hooks), navBar_);
+  navLayout->addWidget(extensionsToolbar_);
+  connect(extensionsToolbar_, &dalinira::layout::ExtensionsToolbar::actionIconSeen, this,
+          [this](const QString &id, const QImage &image) {
+    // An extension's first action icon is its tab icon when its own icon is
+    // not known; later per-site variants (e.g. a grey "off" icon) only change
+    // the toolbar button.
+    if (image.isNull() || extensionTabIcons_.contains(id)) return;
+    extensionTabIcons_.insert(id, QIcon(QPixmap::fromImage(image)));
     // Extension pages already open (a restored dashboard) get the icon now.
     for (int i = 0; i < tabs_.size(); ++i)
       if (tabs_[i].url.scheme() == QLatin1String("moz-extension"))
         applyTabFavicon(i, tabs_[i].engineView.data(), QIcon(), false);
-  }
-  const QSize iconSize = extensionActionButton_->iconSize();
-  QPixmap pixmap(iconSize);
-  pixmap.fill(Qt::transparent);
-  QPainter painter(&pixmap);
-  painter.setRenderHint(QPainter::Antialiasing);
-  painter.setRenderHint(QPainter::SmoothPixmapTransform);
-  if (!icon.isNull()) {
-    painter.drawImage(pixmap.rect(), icon);
+  });
+}
+
+void BrowserWindow::manageExtension(const QString &id, const QString &operation) {
+  if (id.isEmpty()) return;
+  // A private window never changes the profile's extensions.
+  if (isIncognito() && operation != QLatin1String("open_options")) return;
+  auto *backend = qobject_cast<dalinira::engine::GeckoBackend *>(
+      dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+  auto *session = backend ? backend->session() : nullptr;
+  if (!session) return;
+  const auto *info = session->extensionRegistry()->find(id);
+  QString name = info ? info->name : id;
+  for (const auto &theme : session->extensionRegistry()->themes())
+    if (theme.id == id) name = theme.name;
+  auto *request = session->manageExtension(id, operation);
+  if (!request) return;
+  connect(request, &dalinira::engine::GeckoRequest::finished, this, [this, name](const QString &status) {
+    if (status != QLatin1String("completed")) {
+      QMessageBox::warning(this, I18n::text(QStringLiteral("settings.category.extensions")),
+                           I18n::text(QStringLiteral("extensions.manage_failed")).arg(name));
+    }
+    // A refused change: the switches show the extension's real state again.
+    for (auto *page : findChildren<ExtensionsPage *>()) page->refresh();
+  });
+}
+
+void BrowserWindow::updateExtensionAction() {
+  if (!extensionsToolbar_) return;
+  auto *gecko = qobject_cast<dalinira::engine::GeckoEngineView *>(currentEngineView());
+  if (isActiveTabTor()) {
+    // Tor tabs run without any extension (fail closed).
+    extensionsToolbar_->setPageState({}, false, I18n::text(QStringLiteral("extensions.toolbar.inactive_tor")));
+  } else if (gecko) {
+    extensionsToolbar_->setPageState(gecko->extensionActions(), true, {});
   } else {
-    painter.setPen(extensionActionButton_->palette().color(QPalette::ButtonText));
-    painter.drawText(pixmap.rect(), Qt::AlignCenter, QStringLiteral("uBO"));
+    // DaliNira's own pages (settings, Lang Password, ...): the buttons stay
+    // where they were, like Firefox does, without the page's badge.
+    extensionsToolbar_->setPageState({}, false, I18n::text(QStringLiteral("extensions.toolbar.inactive_internal")));
   }
-  if (!badge.isEmpty()) {
-    const auto color = [&](const char *name) {
-      const auto values = action.value(QString::fromLatin1(name)).toArray();
-      return QColor(values.at(0).toInt(), values.at(1).toInt(), values.at(2).toInt(), values.at(3).toInt());
-    };
-    auto font = painter.font();
-    font.setPixelSize(8);
-    painter.setFont(font);
-    const int width = qMin(iconSize.width(), painter.fontMetrics().horizontalAdvance(badge) + 4);
-    const QRect badgeRect(iconSize.width() - width, iconSize.height() - 10, width, 10);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(color("background"));
-    painter.drawRoundedRect(badgeRect, 2, 2);
-    painter.setPen(color("foreground"));
-    painter.drawText(badgeRect, Qt::AlignCenter, badge);
-  }
-  painter.end();
-  extensionActionButton_->setIcon(QIcon(pixmap));
+}
+
+void BrowserWindow::applyToolbarFeatureVisibility() {
+  using namespace dalinira::layout;
+  const auto apply = [](QWidget *button, const char *key) {
+    if (button) button->setVisible(isToolbarFeatureVisible(QString::fromLatin1(key)));
+  };
+  apply(pulseButton_, ToolbarFeature::kSongFinder);
+  apply(mediaDownload_, ToolbarFeature::kDownloads);
+  apply(passwordsBtn_, ToolbarFeature::kPasswords);
+  apply(torButton_, ToolbarFeature::kTor);
+}
+
+QWidget *BrowserWindow::toolbarFeatureAnchor(QWidget *button) const {
+  if (button && !button->isHidden()) return button;
+  return mainMenuBtn_;
 }
 
 void BrowserWindow::toggleCurrentBookmark() {
@@ -7774,10 +8167,19 @@ void BrowserWindow::applyTabFavicon(int idx, const QObject *throbberKey, const Q
     else if (!tab.isInternal) tab.icon = isIncognito() ? BrowserIcons::incognitoIcon() : BrowserIcons::appIcon();
     tab.faviconHost.clear();
   } else if (scheme == QLatin1String("moz-extension")) {
-    // The only allowed extension is uBlock Origin (DaliNiraExtensionPolicy):
-    // its pages (dashboard, logger) show its icon, never DaliNira's. The host
-    // reports favicons for web documents only.
-    if (!extensionTabIcon_.isNull()) tab.icon = extensionTabIcon_;
+    // An extension's pages (a dashboard, a logger) show that extension's
+    // icon, never DaliNira's: its first toolbar action icon, else its own
+    // icon from the registry. The host reports favicons for web documents only.
+    auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
+        dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+    const auto *extension = gecko && gecko->session() ? gecko->session()->extensionRegistry()->findByUrl(tab.url) : nullptr;
+    QIcon extensionIcon = extension ? extensionTabIcons_.value(extension->id) : QIcon();
+    if (extensionIcon.isNull() && extension && !extension->icon.isEmpty()) {
+      QImage image;
+      if (image.loadFromData(extension->icon, "PNG") && image.width() <= 128 && image.height() <= 128)
+        extensionIcon = QIcon(QPixmap::fromImage(image));
+    }
+    if (!extensionIcon.isNull()) tab.icon = extensionIcon;
     else if (tab.icon.isNull()) tab.icon = platformIconForBookmark(tab.url);
     tab.faviconHost.clear();
   } else if (!pageIcon.isNull()) {

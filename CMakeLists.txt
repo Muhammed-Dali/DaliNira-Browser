@@ -256,6 +256,7 @@ set(SESSION_SOURCES
 set(SETTINGS_SOURCES
   browser/native/settings/feedback_links.cpp
   browser/native/settings/settings_page.cpp
+  browser/native/settings/extensions_page.cpp
   browser/native/settings/settings_appearance_preview.cpp
   browser/native/settings/settings_content_section.cpp
   browser/native/settings/settings_performance_section.cpp
@@ -364,8 +365,11 @@ set(WINDOW_SOURCES
   browser/native/webapp/web_app_quick_launcher.cpp
   browser/native/webapp/web_app_panel_host.cpp
   browser/native/layout/bookmark_bar_controller.cpp
+  browser/native/layout/extensions_toolbar.cpp
+  browser/native/layout/toolbar_features.cpp
   browser/native/layout/browser_layout.cpp
   browser/native/layout/theme_catalog.cpp
+  browser/native/layout/theme_art.cpp
   browser/native/layout/browser_layout_controller.cpp
   browser/native/layout/browser_side_panel.cpp
   browser/native/layout/side_panel_quick_access_widget.cpp
@@ -474,6 +478,8 @@ add_compile_definitions(DALINIRA_BUILD_GECKO=1)
   set_tests_properties(browser-gecko-host-package-no-test-hooks PROPERTIES TIMEOUT 60 LABELS "gecko;security")
   endif()
   add_library(dalinira-gecko-adapter STATIC
+    browser/native/engine/gecko/extension_registry.cpp
+    browser/native/engine/gecko/extension_registry.h
     browser/native/engine/gecko/gecko_presentation_backend.h
     browser/native/engine/gecko/gecko_runtime.cpp
     browser/native/engine/gecko/gecko_runtime.h
@@ -527,6 +533,18 @@ if(DALINIRA_BUILD_TESTS)
   add_test(NAME browser-gecko-translation-negotiation
     COMMAND dalinira-browser-gecko-adapter-test --translation-negotiation)
   set_tests_properties(browser-gecko-translation-negotiation PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 20)
+  add_test(NAME browser-gecko-extension-action-protocol
+    COMMAND dalinira-browser-gecko-adapter-test --extension-action-protocol)
+  set_tests_properties(browser-gecko-extension-action-protocol PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 30)
+  add_test(NAME browser-gecko-extension-registry
+    COMMAND dalinira-browser-gecko-adapter-test --extension-registry)
+  set_tests_properties(browser-gecko-extension-registry PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 30)
+  add_test(NAME browser-gecko-extension-store-protocol
+    COMMAND dalinira-browser-gecko-adapter-test --extension-store-protocol)
+  set_tests_properties(browser-gecko-extension-store-protocol PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 30)
 
   # The real Gecko host, headless (no display, no GPU), on
   # DALINIRA_GECKO_DEVELOPMENT_RUNTIME. Opt-in: DALINIRA_GECKO_HOST_TESTS=1.
@@ -535,6 +553,12 @@ if(DALINIRA_BUILD_TESTS)
   target_link_libraries(dalinira-browser-gecko-host-test PRIVATE dalinira-gecko-adapter)
   add_test(NAME browser-gecko-host COMMAND dalinira-browser-gecko-host-test)
   set_tests_properties(browser-gecko-host PROPERTIES
+    LABELS "gecko" SKIP_RETURN_CODE 77 TIMEOUT 300 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  # Extensions page: install from an .xpi (signed / unsigned / not allowed /
+  # damaged / cancelled) through Gecko's signed install path.
+  add_test(NAME browser-gecko-extension-install-file COMMAND dalinira-browser-gecko-host-test --extension-install-file
+           "${CMAKE_CURRENT_SOURCE_DIR}/browser/resources/gecko-host/distribution/extensions/uBlock0@raymondhill.net.xpi")
+  set_tests_properties(browser-gecko-extension-install-file PROPERTIES
     LABELS "gecko" SKIP_RETURN_CODE 77 TIMEOUT 300 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   # M3-B8 Phase 1c: move_tab between display windows on the real host.
   add_test(NAME browser-gecko-tabmove-headless COMMAND dalinira-browser-gecko-host-test --tab-move)
@@ -756,6 +780,10 @@ qt_add_resources(dalinira-browser "browser_icons"
     browser/assets/browser-icons/bookmarks-organize.svg
     browser/assets/browser-icons/website.svg
     browser/assets/browser-icons/pause.svg
+    browser/assets/browser-icons/extensions.svg
+    browser/assets/browser-icons/pin.svg
+    browser/assets/browser-icons/pin-filled.svg
+    browser/assets/browser-icons/more-vertical.svg
     browser/assets/browser-icons/download.svg
     browser/assets/browser-icons/web-app-install.svg
     browser/assets/browser-icons/web-app-open.svg
@@ -830,6 +858,21 @@ qt_add_resources(dalinira-browser "browser_icons"
     browser/assets/browser-icons/tor-network.svg
     browser/assets/browser-icons/ublock.svg
 )
+
+# The recommended extensions' icons (addons.mozilla.org's 64 px icons, kept
+# in the build: the manager never fetches them from Mozilla).
+set(DALINIRA_EXTENSION_ICONS
+  browser/assets/extension-icons/clearurls.png
+  browser/assets/extension-icons/darkreader.png
+  browser/assets/extension-icons/decentraleyes.png
+  browser/assets/extension-icons/privacy-badger17.png
+  browser/assets/extension-icons/simple-translate.png
+  browser/assets/extension-icons/sponsorblock.png
+  browser/assets/extension-icons/ublock-origin.png
+  browser/assets/extension-icons/violentmonkey.png)
+qt_add_resources(dalinira-browser "extension_icons"
+  PREFIX "/extension-icons" BASE browser/assets/extension-icons
+  FILES ${DALINIRA_EXTENSION_ICONS})
 
 qt_add_resources(dalinira-browser "gecko_engine_icon"
   PREFIX "/browser-icons" BASE browser/assets/browser-icons
@@ -1058,6 +1101,8 @@ set(DALINIRA_TEST_LANDLOCK ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_webapp_test.mjs)
   add_test(NAME browser-gecko-password-policy-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_password_policy_test.mjs)
+  add_test(NAME browser-gecko-extension-store-unit
+    COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_extension_store_test.mjs)
   add_test(NAME browser-gecko-password-boundary-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_password_boundary_test.mjs)
   add_test(NAME browser-gecko-login-capture-unit
@@ -1073,7 +1118,7 @@ set(DALINIRA_TEST_LANDLOCK ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/
   add_test(NAME gui-resource-monitor-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_gui_test_monitor.py)
   set_tests_properties(browser-gecko-password-policy-unit browser-gecko-password-boundary-unit
-    browser-gecko-login-capture-unit browser-gecko-release-gate-unit browser-gecko-runtime-extraction-unit gui-resource-monitor-unit
+    browser-gecko-extension-store-unit browser-gecko-login-capture-unit browser-gecko-release-gate-unit browser-gecko-runtime-extraction-unit gui-resource-monitor-unit
     PROPERTIES LABELS "unit;security" TIMEOUT 30)
 
 # Tests that open real windows run through this gate (see DALINIRA_GUI_TESTS
@@ -2563,6 +2608,23 @@ add_test(NAME browser-performance-settings COMMAND dalinira-browser-performance-
 set_tests_properties(browser-performance-settings PROPERTIES
   ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
 
+# The toolbar's extensions area (pinned buttons, puzzle panel, menus) and the
+# Settings > Features switches of DaliNira's own toolbar buttons.
+add_executable(dalinira-browser-extensions-toolbar-test
+  ${DALINIRA_BROWSER_FULL_SOURCES}
+  browser/native/tests/extensions_toolbar_test.cpp)
+target_link_libraries(dalinira-browser-extensions-toolbar-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
+if(DALINIRA_BROWSER_FULL_DEFS)
+  target_compile_definitions(dalinira-browser-extensions-toolbar-test PRIVATE ${DALINIRA_BROWSER_FULL_DEFS})
+endif()
+add_dependencies(dalinira-browser-extensions-toolbar-test dalinira-browser-policy dalinira-web-output-dali)
+qt_add_resources(dalinira-browser-extensions-toolbar-test "extension_icons_test"
+  PREFIX "/extension-icons" BASE browser/assets/extension-icons
+  FILES ${DALINIRA_EXTENSION_ICONS})
+add_test(NAME browser-extensions-toolbar COMMAND dalinira-browser-extensions-toolbar-test)
+set_tests_properties(browser-extensions-toolbar PROPERTIES
+  ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
+
 add_executable(dalinira-browser-tab-audible-fullscreen-test
   ${DALINIRA_BROWSER_FULL_SOURCES}
   browser/native/tests/tab_audible_and_fullscreen_test.cpp)
@@ -3143,12 +3205,12 @@ endforeach()
 # test commands are not packaged: the tests that drive a real Gecko host
 # through them cannot run and are disabled (reported "Not Run (Disabled)").
 if(NOT DALINIRA_GECKO_TEST_HOOKS)
-  set(DALINIRA_GECKO_HOST_FREE_TESTS browser-gecko-adapter browser-gecko-software-display-environment browser-gecko-translation-negotiation
+  set(DALINIRA_GECKO_HOST_FREE_TESTS browser-gecko-adapter browser-gecko-extension-action-protocol browser-gecko-extension-registry browser-gecko-extension-store-protocol browser-gecko-software-display-environment browser-gecko-translation-negotiation
     browser-gecko-startup-visibility-unit browser-gecko-site-cookie-default-unit
     browser-gecko-focus-handoff browser-gecko-startup-cancellation-sealed browser-gecko-startup-x11-fixture-sealed
     browser-gecko-navigation-confirmation-unit browser-gecko-audio-boundary-unit browser-gecko-host-package-no-test-hooks
     browser-gecko-password-policy-unit browser-gecko-password-boundary-unit browser-gecko-login-capture-unit
-    browser-gecko-release-gate-unit browser-gecko-letterbox-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
+    browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-letterbox-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
     browser-gecko-runtime-extraction-unit
     browser-gecko-window browser-gecko-web-app-management browser-gecko-web-app-prompt browser-gecko-web-app-identity-protocol
     browser-gecko-web-app-navigation browser-gecko-web-app-navigation-protocol

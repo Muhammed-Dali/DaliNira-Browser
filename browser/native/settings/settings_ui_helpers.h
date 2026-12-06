@@ -31,6 +31,10 @@ namespace dalinira::settings_ui {
 
 constexpr int kContentMaxWidth = 920;
 
+// The Settings style sheet for the application's current theme, on a page
+// whose root is named "settings-page" (Settings, the extensions manager).
+void applySettingsAppearance(QWidget *page);
+
 struct Section {
   QWidget *page = nullptr;
   QVBoxLayout *layout = nullptr;

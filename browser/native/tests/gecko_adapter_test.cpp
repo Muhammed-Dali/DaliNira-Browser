@@ -66,6 +66,8 @@ class GeckoSessionTestAccess {
   static QJsonObject pendingMessage(GeckoSession &session, const QString &id) {
     return session.pending_.value(id).message;
   }
+  // A session that accepts (already validated) host events without a host.
+  static void markReady(GeckoSession &session) { session.state_ = GeckoSession::State::Ready; }
 };
 }  // namespace dalinira::engine
 
@@ -901,10 +903,28 @@ QJsonObject tabCreated(const QString &tabId, const QString &windowId) {
 
 void checkExtensionActionProtocol(const QString &base) {
   const QString tabId = QStringLiteral("tab-") + QString(32, QLatin1Char('a'));
-  const QJsonObject action{{"type", "extension-action"}, {"tabId", tabId}, {"visible", true},
-                           {"enabled", true}, {"title", "uBlock Origin"}, {"badge", "123"},
+  // Every extension has its own action: the report names it.
+  const QJsonObject action{{"type", "extension-action"}, {"tabId", tabId}, {"extensionId", "uBlock0@raymondhill.net"},
+                           {"visible", true}, {"enabled", true}, {"title", "uBlock Origin"}, {"badge", "123"},
                            {"foreground", QJsonArray{255, 255, 255, 255}},
                            {"background", QJsonArray{180, 0, 0, 255}}, {"icon", ""}};
+  // The generic inventory entry of current hosts (optional new fields set).
+  const QJsonObject entry{{"id", "other@example.org"}, {"name", "Other"}, {"version", "2.0"},
+                          {"description", ""}, {"installed", true}, {"active", true}, {"enabled", true},
+                          {"userDisabled", false}, {"signedState", 2}, {"signedVerified", true}, {"signed", true},
+                          {"policyAllowed", true}, {"hasOptions", true}, {"canToggle", true},
+                          {"canUninstall", true}, {"removable", true}, {"updateAvailable", ""},
+                          {"permissions", QJsonArray{"storage"}}, {"icon", "iVBORw0KGgo="},
+                          {"popupUrl", "moz-extension://1234/popup.html"},
+                          {"optionsUrl", "moz-extension://1234/options.html"},
+                          {"baseUrl", "moz-extension://1234/"}};
+  const auto list = [](const QJsonObject &e) {
+    return QJsonObject{{"type", "extensions-list"}, {"extensions", QJsonArray{e}}};
+  };
+  const auto with = [](QJsonObject o, const char *key, const QJsonValue &value) {
+    o.insert(QString::fromLatin1(key), value);
+    return o;
+  };
   {
     WindowHost host(base + QStringLiteral("/valid"), true, true);
     QJsonObject created = tabCreated(tabId, host.primary());
@@ -913,21 +933,89 @@ void checkExtensionActionProtocol(const QString &base) {
     CHECK(host.accepted(created));
     CHECK(host.accepted(action));
     CHECK(host.received.contains(QStringLiteral("extension-action")));
-    CHECK(host.accepted({{"type", "extension-action"}, {"tabId", tabId}, {"visible", false}}));
+    CHECK(host.accepted(with(action, "extensionId", "other@example.org")));
+    CHECK(host.accepted({{"type", "extension-action"}, {"tabId", tabId}, {"extensionId", "other@example.org"},
+                         {"visible", false}}));
+    // Update notices and inventories for any extension id.
+    CHECK(host.accepted({{"type", "extension-update"}, {"id", "other@example.org"}, {"state", "available"},
+                         {"currentVersion", "2.0"}, {"availableVersion", "2.1"}}));
+    CHECK(host.accepted(list(entry)));
+    CHECK(host.received.contains(QStringLiteral("extensions-list")));
+    // An inventory of an older host (without the new fields) is still read.
+    QJsonObject older = entry;
+    for (const char *key : {"enabled", "signed", "removable", "icon", "popupUrl", "optionsUrl", "baseUrl"})
+      older.remove(QString::fromLatin1(key));
+    CHECK(host.accepted(list(older)));
+  }
+  {
+    WindowHost host(base + QStringLiteral("/no-extension-id"), true, true);
+    CHECK(host.accepted(tabCreated(tabId, host.primary())));
+    QJsonObject unnamed = action;
+    unnamed.remove("extensionId");
+    CHECK(host.ended(unnamed));
+  }
+  {
+    WindowHost host(base + QStringLiteral("/empty-extension-id"), true, true);
+    CHECK(host.accepted(tabCreated(tabId, host.primary())));
+    CHECK(host.ended(with(action, "extensionId", "")));
+  }
+  {
+    WindowHost host(base + QStringLiteral("/bad-update-id"), true, true);
+    CHECK(host.ended({{"type", "extension-update"}, {"id", ""}, {"state", "available"}}));
+  }
+  {
+    WindowHost host(base + QStringLiteral("/bad-update-state"), true, true);
+    CHECK(host.ended({{"type", "extension-update"}, {"id", "other@example.org"}, {"state", "done"}}));
+  }
+  {
+    WindowHost host(base + QStringLiteral("/bad-popup-url"), true, true);
+    CHECK(host.ended(list(with(entry, "popupUrl", "https://example.org/popup.html"))));
+  }
+  {
+    WindowHost host(base + QStringLiteral("/bad-icon"), true, true);
+    CHECK(host.ended(list(with(entry, "icon", "not base64!"))));
+  }
+  {
+    WindowHost host(base + QStringLiteral("/big-icon"), true, true);
+    CHECK(host.ended(list(with(entry, "icon", QString(21852, QLatin1Char('A'))))));
+  }
+  {
+    WindowHost host(base + QStringLiteral("/bad-removable"), true, true);
+    CHECK(host.ended(list(with(entry, "removable", "yes"))));
+  }
+  {
+    // Details for the extensions manager: site access, private windows,
+    // automatic updates; typed and bounded.
+    WindowHost host(base + QStringLiteral("/details"), true, true);
+    QJsonObject details = with(entry, "origins", QJsonArray{"<all_urls>", "*://*.example.com/*"});
+    details = with(details, "privateBrowsingAllowed", true);
+    details = with(details, "canChangePrivateBrowsing", false);
+    details = with(details, "autoUpdate", "off");
+    CHECK(host.accepted(list(details)));
+  }
+  {
+    WindowHost host(base + QStringLiteral("/bad-origins"), true, true);
+    CHECK(host.ended(list(with(entry, "origins", "<all_urls>"))));
+  }
+  {
+    WindowHost host(base + QStringLiteral("/long-origin"), true, true);
+    CHECK(host.ended(list(with(entry, "origins", QJsonArray{QString(161, QLatin1Char('a'))}))));
+  }
+  {
+    WindowHost host(base + QStringLiteral("/bad-auto-update"), true, true);
+    CHECK(host.ended(list(with(entry, "autoUpdate", "sometimes"))));
+  }
+  {
+    WindowHost host(base + QStringLiteral("/bad-private"), true, true);
+    CHECK(host.ended(list(with(entry, "privateBrowsingAllowed", 1))));
+  }
+  {
+    // The former uBlock Origin-only state event is gone: an unknown host
+    // event, ignored (never forwarded) like any other.
+    WindowHost host(base + QStringLiteral("/no-extension-state"), true, true);
     CHECK(host.accepted({{"type", "extension-state"}, {"id", "uBlock0@raymondhill.net"},
                          {"active", true}, {"version", "1.76.4"}}));
-    CHECK(host.received.contains(QStringLiteral("extension-state")));
-    CHECK(host.accepted({{"type", "extension-state"}, {"id", "uBlock0@raymondhill.net"},
-                         {"active", false}, {"version", ""}}));
-  }
-  {
-    WindowHost host(base + QStringLiteral("/bad-state"), true, true);
-    CHECK(host.ended({{"type", "extension-state"}, {"id", ""}, {"active", true}, {"version", "1.76.4"}}));
-  }
-  {
-    WindowHost host(base + QStringLiteral("/bad-state-active"), true, true);
-    CHECK(host.ended({{"type", "extension-state"}, {"id", "uBlock0@raymondhill.net"},
-                      {"active", "yes"}, {"version", "1.76.4"}}));
+    CHECK(!host.received.contains(QStringLiteral("extension-state")));
   }
   {
     WindowHost host(base + QStringLiteral("/bad-tab"), true, true);
@@ -942,6 +1030,492 @@ void checkExtensionActionProtocol(const QString &base) {
     malformed.insert("foreground", QJsonArray{256, 255, 255, 255});
     CHECK(host.ended(malformed));
   }
+}
+
+// An extensions-list entry as the host sends it.
+QJsonObject hostExtension(const QString &id, const QString &name, const QString &version, bool enabled = true) {
+  const QString base = QStringLiteral("moz-extension://") + QString::number(qHash(id), 16) + QLatin1Char('/');
+  return {{"id", id}, {"name", name}, {"version", version}, {"description", name + " description"},
+          {"installed", true}, {"active", enabled}, {"enabled", enabled}, {"userDisabled", !enabled},
+          {"signedState", 2}, {"signedVerified", true}, {"signed", true}, {"policyAllowed", true},
+          {"hasOptions", true}, {"canToggle", true}, {"canUninstall", true}, {"removable", true},
+          {"updateAvailable", ""}, {"permissions", QJsonArray{"storage", "<all_urls>"}},
+          {"icon", "iVBORw0KGgo="}, {"popupUrl", enabled ? base + "popup.html" : QString()},
+          {"optionsUrl", base + "options.html"}, {"baseUrl", enabled ? base : QString()}};
+}
+
+// ExtensionRegistry: one generic model for every extension, per-profile pins
+// (new extensions pinned, the user's unpin kept), update offers, removal.
+void checkExtensionRegistry(const QString &base) {
+  const QString ubo = QStringLiteral("uBlock0@raymondhill.net");
+  const QString other = QStringLiteral("other@example.org");
+  const QString ini = base + QStringLiteral("/profile/browser-preferences.ini");
+  CHECK(QDir().mkpath(base + QStringLiteral("/profile")));
+
+  // The model: fields from the host, nothing specific to one extension.
+  {
+    ExtensionRegistry registry;
+    int changes = 0;
+    QStringList updated;
+    QObject::connect(&registry, &ExtensionRegistry::extensionsChanged, [&] { ++changes; });
+    QObject::connect(&registry, &ExtensionRegistry::extensionUpdated, [&](const QString &id) { updated.append(id); });
+    registry.updateFromHost({hostExtension(ubo, "uBlock Origin", "1.76.4")});
+    CHECK(changes == 1 && updated == QStringList{ubo});
+    const ExtensionInfo *info = registry.find(ubo);
+    CHECK(info && info->name == QLatin1String("uBlock Origin") && info->version == QLatin1String("1.76.4"));
+    CHECK(info->enabled && !info->userDisabled && info->signedVerified && info->policyAllowed && info->removable);
+    CHECK(info->icon == QByteArray("\x89PNG\r\n\x1a\n", 8));
+    CHECK(info->popupUrl.endsWith(QLatin1String("/popup.html")) && info->hasOptions());
+    CHECK(info->permissions == QStringList({"storage", "<all_urls>"}));
+    // `info` points into the registry: only valid until its next update.
+    const QString baseUrl = info->baseUrl;
+    const QString optionsUrl = info->optionsUrl;
+    CHECK(registry.findByUrl(QUrl(baseUrl + QStringLiteral("dashboard.html"))) == registry.find(ubo));
+    CHECK(!registry.findByUrl(QUrl(QStringLiteral("moz-extension://unknown/x.html"))));
+    CHECK(!registry.findByUrl(QUrl(QStringLiteral("https://example.org/"))));
+    // Without a store pins live in memory; a new extension is pinned.
+    CHECK(!registry.hasPinnedStore() && registry.isPinned(ubo) && info->pinned);
+    // The same inventory again changes nothing.
+    registry.updateFromHost({hostExtension(ubo, "uBlock Origin", "1.76.4")});
+    CHECK(changes == 1);
+    // Disabled by the user: same entry, new state.
+    registry.updateFromHost({hostExtension(ubo, "uBlock Origin", "1.76.4", false)});
+    CHECK(changes == 2 && !registry.isEnabled(ubo) && registry.find(ubo)->userDisabled);
+    CHECK(registry.find(ubo)->baseUrl.isEmpty() && !registry.findByUrl(QUrl(optionsUrl)));
+    // An entry of an older host (no "enabled"/"removable"/"signed") is read
+    // from its older fields.
+    QJsonObject older = hostExtension(other, "Other", "1.0");
+    for (const char *key : {"enabled", "signed", "removable"}) older.remove(QString::fromLatin1(key));
+    registry.updateFromHost({older});
+    CHECK(registry.isEnabled(other) && registry.find(other)->removable && registry.find(other)->signedVerified);
+    CHECK(!registry.contains(ubo));
+    // The session ended: the inventory is unknown, pins are kept.
+    registry.clear();
+    CHECK(registry.extensions().isEmpty() && registry.isPinned(ubo) && registry.isPinned(other));
+  }
+
+  // Per-profile pins: existing users keep uBlock Origin pinned, new
+  // extensions are pinned, an unpin survives restarts and new inventories.
+  {
+    ExtensionRegistry registry;
+    registry.attachPinnedStore(ini);
+    CHECK(registry.hasPinnedStore());
+    registry.updateFromHost({hostExtension(ubo, "uBlock Origin", "1.76.4")});
+    CHECK(registry.isPinned(ubo) && registry.pinnedIds() == QStringList{ubo});
+    QSettings stored(ini, QSettings::IniFormat);
+    CHECK(stored.value("extensions/pinned").toStringList() == QStringList{ubo});
+    CHECK(stored.value("extensions/known").toStringList() == QStringList{ubo});
+    QStringList pinChanges;
+    QObject::connect(&registry, &ExtensionRegistry::extensionUpdated, [&](const QString &id) { pinChanges.append(id); });
+    registry.setPinned(ubo, false);
+    CHECK(!registry.isPinned(ubo) && !registry.find(ubo)->pinned && pinChanges == QStringList{ubo});
+    stored.sync();
+    CHECK(stored.value("extensions/pinned").toStringList().isEmpty());
+    registry.updateFromHost({hostExtension(ubo, "uBlock Origin", "1.76.4"), hostExtension(other, "Other", "1.0")});
+    CHECK(!registry.isPinned(ubo) && registry.isPinned(other) && registry.pinnedIds() == QStringList{other});
+  }
+  {
+    // Next start: the list arrives before the profile is attached.
+    ExtensionRegistry registry;
+    registry.updateFromHost({hostExtension(ubo, "uBlock Origin", "1.76.4"), hostExtension(other, "Other", "1.0")});
+    registry.attachPinnedStore(ini);
+    CHECK(!registry.isPinned(ubo) && registry.isPinned(other));
+    CHECK(!registry.find(ubo)->pinned && registry.find(other)->pinned);
+    registry.setPinned(ubo, true);
+    CHECK(registry.pinnedIds() == QStringList({ubo, other}));
+  }
+  {
+    ExtensionRegistry registry;
+    registry.attachPinnedStore(ini);
+    registry.updateFromHost({hostExtension(other, "Other", "1.0"), hostExtension(ubo, "uBlock Origin", "1.76.4")});
+    // Host order, pinned only.
+    CHECK(registry.pinnedIds() == QStringList({other, ubo}));
+    // Removed by the user: forgotten, so a later install is new (pinned).
+    registry.setPinned(other, false);
+    registry.forget(other);
+    QSettings stored(ini, QSettings::IniFormat);
+    CHECK(!stored.value("extensions/known").toStringList().contains(other));
+    registry.updateFromHost({hostExtension(ubo, "uBlock Origin", "1.76.4")});
+    CHECK(!registry.contains(other));
+    registry.updateFromHost({hostExtension(ubo, "uBlock Origin", "1.76.4"), hostExtension(other, "Other", "1.1")});
+    CHECK(registry.isPinned(other));
+  }
+  {
+    // A profile from before pins existed (no keys): its extension is pinned.
+    const QString legacy = base + QStringLiteral("/profile/legacy.ini");
+    {
+      QSettings settings(legacy, QSettings::IniFormat);
+      settings.setValue("downloads/directory", "/tmp");
+    }
+    ExtensionRegistry registry;
+    registry.attachPinnedStore(legacy);
+    registry.updateFromHost({hostExtension(ubo, "uBlock Origin", "1.76.4")});
+    CHECK(registry.isPinned(ubo));
+    QSettings settings(legacy, QSettings::IniFormat);
+    CHECK(settings.value("extensions/pinned").toStringList() == QStringList{ubo});
+    CHECK(settings.value("downloads/directory").toString() == QLatin1String("/tmp"));
+  }
+
+  // Update offers for any extension, dropped once the installed version
+  // reaches them (Gecko may install an update by itself).
+  {
+    ExtensionRegistry registry;
+    registry.updateFromHost({hostExtension(other, "Other", "1.0")});
+    QStringList notices;
+    QObject::connect(&registry, &ExtensionRegistry::updateNotice,
+                     [&](const QString &id, const QString &state, const QString &, const QString &available, const QString &) {
+      notices.append(id + QLatin1Char(':') + state + QLatin1Char(':') + available);
+    });
+    registry.applyUpdateNotice(other, "available", "1.0", "1.2", {});
+    CHECK(notices == QStringList{other + ":available:1.2"});
+    CHECK(registry.find(other)->updateAvailable == QLatin1String("1.2"));
+    registry.updateFromHost({hostExtension(other, "Other", "1.0")});
+    CHECK(registry.find(other)->updateAvailable == QLatin1String("1.2"));
+    registry.updateFromHost({hostExtension(other, "Other", "1.2")});
+    CHECK(registry.find(other)->updateAvailable.isEmpty());
+    registry.applyUpdateNotice(other, "available", "1.2", "1.3", {});
+    registry.applyUpdateNotice(other, "installed", "1.3", {}, {});
+    CHECK(registry.find(other)->updateAvailable.isEmpty() && notices.size() == 3);
+  }
+
+  // GeckoSession feeds the registry and keeps each extension's action per tab.
+  {
+    GeckoSession session;
+    Access::markReady(session);
+    auto *registry = session.extensionRegistry();
+    int changes = 0;
+    QObject::connect(registry, &ExtensionRegistry::extensionsChanged, [&] { ++changes; });
+    QString notice;
+    QObject::connect(registry, &ExtensionRegistry::updateNotice,
+                     [&](const QString &id, const QString &state) { notice = id + QLatin1Char(':') + state; });
+    Access::receive(session, session.generation(),
+                    {{"type", "extensions-list"}, {"extensions", QJsonArray{hostExtension(ubo, "uBlock Origin", "1.76.4"),
+                                                                           hostExtension(other, "Other", "1.0")}}});
+    CHECK(changes == 1 && registry->extensions().size() == 2 && registry->isEnabled(ubo) && registry->isEnabled(other));
+    Access::receive(session, session.generation(),
+                    {{"type", "extension-update"}, {"id", other}, {"state", "available"},
+                     {"currentVersion", "1.0"}, {"availableVersion", "1.1"}});
+    CHECK(notice == other + ":available" && registry->find(other)->updateAvailable == QLatin1String("1.1"));
+    const QString tabId = QStringLiteral("tab-") + QString(32, QLatin1Char('e'));
+    Access::receive(session, session.generation(), {{"type", "tab-created"}, {"tabId", tabId}, {"title", ""},
+                                                     {"url", "about:blank"}, {"loading", false}, {"active", true},
+                                                     {"source", "startup"}});
+    auto *view = session.view(tabId);
+    CHECK(view);
+    Access::receive(session, session.generation(), {{"type", "extension-action"}, {"tabId", tabId}, {"extensionId", ubo},
+                                                    {"visible", true}, {"enabled", true}, {"title", "uBO"}, {"badge", "3"}});
+    Access::receive(session, session.generation(), {{"type", "extension-action"}, {"tabId", tabId}, {"extensionId", other},
+                                                    {"visible", true}, {"enabled", true}, {"title", "Other"}, {"badge", ""}});
+    CHECK(view->extensionActions().size() == 2);
+    CHECK(view->extensionAction(ubo).value("badge").toString() == QLatin1String("3"));
+    CHECK(view->extensionAction(other).value("title").toString() == QLatin1String("Other"));
+    Access::receive(session, session.generation(), {{"type", "extension-action"}, {"tabId", tabId}, {"extensionId", other},
+                                                    {"visible", false}});
+    CHECK(!view->extensionAction(other).value("visible").toBool() &&
+          view->extensionAction(ubo).value("visible").toBool());
+    // An empty inventory (every extension removed).
+    Access::receive(session, session.generation(), {{"type", "extensions-list"}, {"extensions", QJsonArray{}}});
+    CHECK(registry->extensions().isEmpty());
+  }
+  std::cout << "PASS extension registry: generic model, per-profile pins, update offers, session events" << std::endl;
+}
+
+// Stage 3 (addons.mozilla.org): the install consent flow, the policy mode,
+// extension context menu items, page actions and sidebars, from the host's
+// events to the session's commands. No host is started.
+void checkExtensionStoreProtocol() {
+  const QString tabId = QStringLiteral("tab-") + QString(32, QLatin1Char('d'));
+  const QString requestId(32, QLatin1Char('a'));
+  const QJsonObject envelope{{"type", "extension-install"}, {"sessionId", QString(32, QLatin1Char('b'))},
+                             {"sequence", 7}};
+  const auto event = [&](const QJsonObject &fields) {
+    QJsonObject message = envelope;
+    for (auto it = fields.begin(); it != fields.end(); ++it) message.insert(it.key(), it.value());
+    return message;
+  };
+  const auto with = [](QJsonObject message, const char *key, const QJsonValue &value) {
+    message.insert(QString::fromLatin1(key), value);
+    return message;
+  };
+  const auto without = [](QJsonObject message, const char *key) {
+    message.remove(QString::fromLatin1(key));
+    return message;
+  };
+
+  // extension-install "confirm": exactly the consent fields, bounded.
+  const QJsonObject confirm = event({{"phase", "confirm"}, {"requestId", requestId}, {"kind", "amo"},
+                                     {"addonType", "extension"}, {"tabId", tabId},
+                                     {"id", "addon@darkreader.org"}, {"name", "Dark Reader"}, {"version", "4.9.99"},
+                                     {"description", "Dark mode"}, {"permissions", QJsonArray{"storage", "tabs"}},
+                                     {"origins", QJsonArray{"<all_urls>"}}, {"installedVersion", ""},
+                                     {"privateBrowsingAllowed", false}, {"tested", false}, {"support", "partial"},
+                                     {"unsupported", QJsonArray{"commands"}}});
+  const auto validInstall = [](const QJsonObject &m) { return GeckoIpcServer::isValidExtensionInstallEvent(m); };
+  CHECK(validInstall(confirm));
+  for (const char *kind : {"amo", "optional", "update"}) CHECK(validInstall(with(confirm, "kind", QString::fromLatin1(kind))));
+  for (const char *support : {"full", "partial", "unknown"})
+    CHECK(validInstall(with(confirm, "support", QString::fromLatin1(support))));
+  // A file install is never asked over this event; unknown values end the session.
+  CHECK(!validInstall(with(confirm, "kind", "file")) && !validInstall(with(confirm, "support", "none")));
+  CHECK(!validInstall(with(confirm, "requestId", "abc")) && !validInstall(with(confirm, "requestId", QString(32, 'A'))));
+  CHECK(!validInstall(with(confirm, "tabId", "tab-1")) && !validInstall(without(confirm, "tabId")));
+  CHECK(!validInstall(with(confirm, "id", "")) && !validInstall(with(confirm, "name", QString(129, 'n'))));
+  CHECK(!validInstall(with(confirm, "description", QString(257, 'd'))));
+  CHECK(!validInstall(with(confirm, "permissions", QJsonArray{1})) && !validInstall(with(confirm, "origins", "x")));
+  QJsonArray many;
+  for (int i = 0; i < 33; ++i) many.append(QStringLiteral("p%1").arg(i));
+  CHECK(!validInstall(with(confirm, "permissions", many)) && !validInstall(with(confirm, "unsupported", many)));
+  CHECK(!validInstall(with(confirm, "tested", "yes")) && !validInstall(with(confirm, "privateBrowsingAllowed", 1)));
+  for (const char *key : {"requestId", "kind", "addonType", "id", "name", "version", "description", "permissions",
+                          "origins", "installedVersion", "privateBrowsingAllowed", "tested", "support", "unsupported"})
+    CHECK(!validInstall(without(confirm, key)));
+  // A Firefox theme asks too (no permissions); nothing else is an add-on type.
+  const QJsonObject themeConfirm = with(with(with(confirm, "addonType", "theme"), "permissions", QJsonArray{}),
+                                        "origins", QJsonArray{});
+  CHECK(validInstall(themeConfirm));
+  CHECK(ExtensionInstallRequest::fromHostJson(themeConfirm).isTheme());
+  CHECK(!ExtensionInstallRequest::fromHostJson(confirm).isTheme());
+  for (const char *type : {"dictionary", "locale", "", "THEME"})
+    CHECK(!validInstall(with(confirm, "addonType", QString::fromLatin1(type))));
+  CHECK(!validInstall(with(confirm, "addonType", true)));
+
+  // extensions-list "themes": exactly the theme fields, colors as #rrggbb.
+  const QJsonObject purple{{"id", "purple@example.org"}, {"name", "Purple starfield"}, {"version", "1.0"},
+                           {"description", "Stars"}, {"active", true}, {"userDisabled", false},
+                           {"signedVerified", true}, {"removable", true},
+                           {"colors", QJsonObject{{"frame", "#1e0b3a"}, {"toolbar", "#281450"},
+                                                  {"tab_background_text", "#f0e6ff"}}},
+                           {"colorScheme", "dark"}, {"hasImage", true}};
+  const auto validThemes = [](const QJsonValue &value) { return GeckoIpcServer::isValidThemeList(value); };
+  CHECK(validThemes(QJsonValue(QJsonValue::Undefined)) && validThemes(QJsonArray{}) && validThemes(QJsonArray{purple}));
+  for (const char *scheme : {"", "light", "dark"})
+    CHECK(validThemes(QJsonArray{with(purple, "colorScheme", QString::fromLatin1(scheme))}));
+  CHECK(!validThemes(QJsonArray{with(purple, "colorScheme", "auto")}));
+  CHECK(!validThemes(QJsonObject{}) && !validThemes(QJsonArray{"x"}));
+  for (const char *key : {"id", "name", "version", "description", "active", "userDisabled", "signedVerified",
+                          "removable", "colors", "colorScheme", "hasImage"})
+    CHECK(!validThemes(QJsonArray{without(purple, key)}));
+  CHECK(!validThemes(QJsonArray{with(purple, "images", QJsonObject{{"theme_frame", "data:image/png;base64,AA"}})}));
+  CHECK(!validThemes(QJsonArray{with(purple, "id", "")}) && !validThemes(QJsonArray{with(purple, "name", "")}));
+  CHECK(!validThemes(QJsonArray{with(purple, "name", QString(129, 'n'))}));
+  CHECK(!validThemes(QJsonArray{with(purple, "active", "yes")}));
+  for (const char *color : {"#FFFFFF", "#fff", "red", "rgb(1,2,3)", "#1e0b3a0", "#1E0B3A80", "#1e0b3a0000", ""})
+    CHECK(!validThemes(QJsonArray{with(purple, "colors", QJsonObject{{"frame", QString::fromLatin1(color)}})}));
+  // A translucent color keeps its alpha (#rrggbbaa).
+  CHECK(validThemes(QJsonArray{with(purple, "colors", QJsonObject{{"toolbar", "#1e0b3a80"}})}));
+  CHECK(!validThemes(QJsonArray{with(purple, "colors", QJsonObject{{"Frame", "#000000"}})}));
+  CHECK(!validThemes(QJsonArray{with(purple, "colors", QJsonObject{{"frame", 1}})}));
+  QJsonObject manyColors;
+  for (int i = 0; i < 33; ++i) manyColors.insert(QStringLiteral("key_%1").arg(QChar('a' + i % 26)) + QString(i / 26 + 1, 'x'), "#000000");
+  CHECK(!validThemes(QJsonArray{with(purple, "colors", manyColors)}));
+  QJsonArray tooMany;
+  for (int i = 0; i < 17; ++i) tooMany.append(with(purple, "id", QStringLiteral("t%1@example.org").arg(i)));
+  CHECK(!validThemes(tooMany));
+
+  // The registry: the themes as reported, one worn at most.
+  {
+    ExtensionRegistry registry;
+    int changes = 0;
+    QObject::connect(&registry, &ExtensionRegistry::themesChanged, [&] { ++changes; });
+    CHECK(!registry.themesKnown() && !registry.activeTheme());
+    const QJsonObject other = with(with(purple, "id", "other@example.org"), "active", false);
+    registry.updateThemesFromHost(QJsonArray{purple, other});
+    CHECK(changes == 1 && registry.themesKnown() && registry.themes().size() == 2);
+    CHECK(registry.activeTheme() && registry.activeTheme()->id == QLatin1String("purple@example.org"));
+    const ThemeAddonInfo worn = *registry.activeTheme();
+    CHECK(worn.colors.value(QStringLiteral("frame")) == QLatin1String("#1e0b3a") && worn.colorScheme == QLatin1String("dark") &&
+          worn.hasImage && worn.removable && worn.signedVerified && worn.name == QLatin1String("Purple starfield"));
+    registry.updateThemesFromHost(QJsonArray{purple, other});
+    CHECK(changes == 1);  // the same list: no change
+    // A second "active" theme is not believed; duplicates count once (so
+    // this is the same list again).
+    registry.updateThemesFromHost(QJsonArray{purple, with(other, "active", true), purple});
+    CHECK(changes == 1 && registry.themes().size() == 2 && !registry.themes().at(1).active &&
+          registry.activeTheme()->id == QLatin1String("purple@example.org"));
+    registry.updateThemesFromHost(QJsonArray{with(purple, "active", false)});
+    CHECK(changes == 2 && !registry.activeTheme() && registry.themes().size() == 1);
+    // The host went away: unknown again (the worn theme is not forgotten by
+    // DaliNira, see BrowserWindow::syncFirefoxThemeFromRegistry).
+    registry.clear();
+    CHECK(changes == 3 && !registry.themesKnown() && registry.themes().isEmpty());
+    registry.clear();
+    CHECK(changes == 3);
+  }
+  CHECK(!validInstall(with(confirm, "installUrl", "https://evil.example/x.xpi")));
+  // "installed" and "failed": a tab is optional, a failure names its code.
+  const QJsonObject installed = event({{"phase", "installed"}, {"id", "addon@darkreader.org"}, {"name", "Dark Reader"},
+                                       {"version", "4.9.99"}});
+  CHECK(validInstall(installed) && validInstall(with(installed, "tabId", tabId)) && !validInstall(with(installed, "id", "")));
+  const QJsonObject failed = with(with(installed, "phase", "failed"), "code", "origin-not-allowed");
+  CHECK(validInstall(failed) && validInstall(with(failed, "id", "")));  // a refusal before Gecko knew the add-on
+  for (const char *code : {"unavailable", "private-window", "not-allowed", "unsupported", "unsigned", "busy", "corrupt",
+                           "incompatible", "fullscreen", "failed"})
+    CHECK(validInstall(with(failed, "code", QString::fromLatin1(code))));
+  CHECK(!validInstall(with(failed, "code", "nope")) && !validInstall(without(failed, "code")));
+  CHECK(!validInstall(with(installed, "code", "failed")) && !validInstall(with(confirm, "phase", "started")));
+
+  // extensionMenu of a context-menu event: bounded groups and items.
+  const QJsonObject leaf{{"token", "2"}, {"title", "Translate “%s”"}, {"type", "normal"}, {"checked", false},
+                         {"enabled", true}, {"children", QJsonArray{}}};
+  const QJsonObject parent{{"token", "1"}, {"title", "Simple Translate"}, {"type", "normal"}, {"checked", false},
+                           {"enabled", true}, {"children", QJsonArray{leaf}}};
+  const QJsonObject group{{"extensionId", "simple-translate@sienori"}, {"name", "Simple Translate"},
+                          {"items", QJsonArray{parent}}};
+  const QJsonObject menu{{"menuId", QString(32, QLatin1Char('c'))}, {"groups", QJsonArray{group}}};
+  CHECK(GeckoIpcServer::isValidExtensionMenu(menu));
+  const auto menuWith = [&](const QJsonArray &items) {
+    return QJsonObject{{"menuId", QString(32, QLatin1Char('c'))},
+                       {"groups", QJsonArray{QJsonObject{{"extensionId", "x@y"}, {"name", "X"}, {"items", items}}}}};
+  };
+  CHECK(!GeckoIpcServer::isValidExtensionMenu(with(menu, "menuId", "c")));
+  CHECK(!GeckoIpcServer::isValidExtensionMenu(with(menu, "groups", QJsonArray{})));
+  CHECK(!GeckoIpcServer::isValidExtensionMenu(menuWith({})));
+  CHECK(!GeckoIpcServer::isValidExtensionMenu(menuWith({leaf, leaf})));  // duplicate token
+  CHECK(!GeckoIpcServer::isValidExtensionMenu(menuWith({with(leaf, "token", "abc")})));
+  CHECK(!GeckoIpcServer::isValidExtensionMenu(menuWith({with(leaf, "type", "image")})));
+  CHECK(!GeckoIpcServer::isValidExtensionMenu(menuWith({with(leaf, "title", QString(129, 't'))})));
+  CHECK(!GeckoIpcServer::isValidExtensionMenu(menuWith({with(leaf, "icon", "x")})));
+  CHECK(!GeckoIpcServer::isValidExtensionMenu(menuWith({without(leaf, "children")})));
+  // Nested at most three levels.
+  QJsonObject level3 = with(leaf, "token", "3");
+  QJsonObject level2 = with(with(leaf, "token", "2"), "children", QJsonArray{level3});
+  QJsonObject level1 = with(with(leaf, "token", "1"), "children", QJsonArray{level2});
+  CHECK(GeckoIpcServer::isValidExtensionMenu(menuWith({level1})));
+  QJsonObject level4 = with(leaf, "token", "4");
+  level3 = with(level3, "children", QJsonArray{level4});
+  level2 = with(level2, "children", QJsonArray{level3});
+  CHECK(!GeckoIpcServer::isValidExtensionMenu(menuWith({with(level1, "children", QJsonArray{level2})})));
+  // At most 64 items.
+  QJsonArray items;
+  for (int i = 1; i <= 64; ++i) items.append(with(leaf, "token", QString::number(i)));
+  CHECK(GeckoIpcServer::isValidExtensionMenu(menuWith(items)));
+  items.append(with(leaf, "token", "65"));
+  CHECK(!GeckoIpcServer::isValidExtensionMenu(menuWith(items)));
+  // On any kind of context menu, including an edit menu.
+  const QJsonObject page{{"type", "context-menu"}, {"tabId", tabId}, {"sessionId", QString(32, QLatin1Char('b'))},
+                         {"sequence", 2}, {"documentId", "42"}, {"kind", "page"}, {"linkUrl", ""}, {"linkText", ""},
+                         {"selectionText", ""}, {"x", 1}, {"y", 2}};
+  CHECK(GeckoIpcServer::isValidContextMenuEvent(with(page, "extensionMenu", menu)));
+  CHECK(!GeckoIpcServer::isValidContextMenuEvent(with(page, "extensionMenu", with(menu, "menuId", 1))));
+  CHECK(!GeckoIpcServer::isValidContextMenuEvent(with(with(page, "extensionMenu", menu), "kind", "image")));
+  const QJsonObject editable = with(with(with(page, "kind", "editable"), "menuId", QString(32, 'f')), "edit",
+                                    QJsonObject{{"undo", false}, {"cut", false}, {"copy", false}, {"delete", false},
+                                                {"selectAll", true}});
+  CHECK(GeckoIpcServer::isValidContextMenuEvent(with(editable, "extensionMenu", menu), true));
+  CHECK(!GeckoIpcServer::isValidContextMenuEvent(with(editable, "extensionMenu", menu), false));
+
+  // Toolbar: a page action shows only for an extension without a visible
+  // toolbar action, and keeps its kind for the click.
+  {
+    QHash<QString, QJsonObject> browser, page;
+    storeExtensionAction(browser, page, {{"extensionId", "a@x"}, {"visible", true}, {"title", "A"}});
+    storeExtensionAction(browser, page, {{"extensionId", "a@x"}, {"kind", "page"}, {"visible", true}, {"title", "A page"}});
+    storeExtensionAction(browser, page, {{"extensionId", "b@x"}, {"kind", "page"}, {"visible", true}, {"title", "B"}});
+    storeExtensionAction(browser, page, {{"extensionId", "c@x"}, {"kind", "browser"}, {"visible", false}});
+    storeExtensionAction(browser, page, {{"extensionId", "c@x"}, {"kind", "page"}, {"visible", true}, {"title", "C"}});
+    const auto merged = mergeExtensionActions(browser, page);
+    CHECK(merged.size() == 3 && merged.value("a@x").value("title") == QLatin1String("A"));
+    CHECK(merged.value("b@x").value("kind") == QLatin1String("page") && merged.value("c@x").value("title") == QLatin1String("C"));
+    storeExtensionAction(browser, page, {{"extensionId", "b@x"}, {"kind", "page"}, {"visible", false}});
+    CHECK(!mergeExtensionActions(browser, page).value("b@x").value("visible").toBool());
+  }
+
+  // The session: events reach the registry and the view; commands are exact.
+  GeckoSession session;
+  Access::markReady(session);
+  auto *registry = session.extensionRegistry();
+  Access::receive(session, session.generation(), {{"type", "tab-created"}, {"tabId", tabId}, {"title", ""},
+                                                   {"url", "about:blank"}, {"loading", false}, {"active", true},
+                                                   {"source", "startup"}});
+  View *view = session.view(tabId);
+  CHECK(view);
+  QList<ExtensionInstallRequest> requests;
+  QObject::connect(registry, &ExtensionRegistry::installRequested,
+                   [&](const ExtensionInstallRequest &request) { requests.append(request); });
+  QStringList finished;
+  QObject::connect(registry, &ExtensionRegistry::installFinished,
+                   [&](const QString &tab, const QString &id, const QString &, const QString &version, bool ok,
+                       const QString &code) {
+    finished.append(QStringList{tab, id, version, ok ? "ok" : code}.join(QLatin1Char('|')));
+  });
+  Access::receive(session, session.generation(), confirm);
+  CHECK(requests.size() == 1);
+  const ExtensionInstallRequest &request = requests.first();
+  CHECK(request.requestId == requestId && request.kind == QLatin1String("amo") && request.tabId == tabId);
+  CHECK(request.id == QLatin1String("addon@darkreader.org") && request.name == QLatin1String("Dark Reader"));
+  CHECK(request.permissions == QStringList({"storage", "tabs"}) && request.origins == QStringList{"<all_urls>"});
+  CHECK(!request.tested && request.support == QLatin1String("partial") && request.unsupported == QStringList{"commands"});
+  Access::receive(session, session.generation(), with(installed, "tabId", tabId));
+  Access::receive(session, session.generation(), failed);
+  CHECK(finished == QStringList({tabId + "|addon@darkreader.org|4.9.99|ok", "|addon@darkreader.org|4.9.99|origin-not-allowed"}));
+
+  GeckoRequest *answer = session.answerExtensionInstall(requestId, true, false);
+  CHECK(Access::pendingMessage(session, answer->id()).value("type") == QLatin1String("extension_install_answer"));
+  CHECK(Access::pendingMessage(session, answer->id()).value("installRequestId") == requestId);
+  CHECK(Access::pendingMessage(session, answer->id()).value("accept").toBool());
+  CHECK(!Access::pendingMessage(session, answer->id()).value("allowPrivate").toBool());
+  for (const char *mode : {"tested", "signed"}) {
+    for (const bool autoUpdate : {true, false}) {
+      GeckoRequest *policy = session.setExtensionPolicy(QString::fromLatin1(mode), autoUpdate);
+      const QJsonObject sent = Access::pendingMessage(session, policy->id());
+      CHECK(sent.value("type") == QLatin1String("extension_policy") && sent.value("mode") == QLatin1String(mode) &&
+            sent.value("autoUpdate").isBool() && sent.value("autoUpdate").toBool() == autoUpdate);
+    }
+  }
+  GeckoRequest *menuClick = session.clickExtensionMenu(tabId, "42", QString(32, 'c'), "2");
+  const QJsonObject clickSent = Access::pendingMessage(session, menuClick->id());
+  CHECK(clickSent.value("type") == QLatin1String("extension_menu_click") && clickSent.value("tabId") == tabId &&
+        clickSent.value("documentId") == QLatin1String("42") && clickSent.value("item") == QLatin1String("2"));
+  GeckoRequest *pageClick = session.clickExtensionAction(tabId, "b@x", true);
+  CHECK(Access::pendingMessage(session, pageClick->id()).value("kind") == QLatin1String("page"));
+  GeckoRequest *browserClick = session.clickExtensionAction(tabId, "a@x");
+  CHECK(!Access::pendingMessage(session, browserClick->id()).contains("kind"));  // older hosts: unchanged shape
+  GeckoRequest *sidebar = session.setExtensionSidebar(tabId, "bw@x", true);
+  CHECK(Access::pendingMessage(session, sidebar->id()).value("type") == QLatin1String("extension_sidebar") &&
+        Access::pendingMessage(session, sidebar->id()).value("open").toBool());
+
+  // Page and toolbar actions of one view, merged.
+  Access::receive(session, session.generation(), {{"type", "extension-action"}, {"tabId", tabId}, {"extensionId", "mac@x"},
+                                                   {"kind", "page"}, {"visible", true}, {"enabled", true},
+                                                   {"title", "Containers"}, {"badge", ""}});
+  CHECK(view->pageActions().size() == 1 && view->browserActions().isEmpty());
+  CHECK(view->extensionAction("mac@x").value("kind") == QLatin1String("page"));
+
+  // Sidebars: one per window; the window comes from the tab.
+  QStringList sidebarChanges;
+  QObject::connect(registry, &ExtensionRegistry::sidebarChanged,
+                   [&](const QString &, const QString &id, bool open) { sidebarChanges.append(id + (open ? "+" : "-")); });
+  Access::receive(session, session.generation(), {{"type", "extension-sidebar"}, {"tabId", tabId}, {"extensionId", "bw@x"},
+                                                   {"open", true}, {"title", "Bitwarden"}});
+  CHECK(registry->isSidebarOpen(view->windowId(), "bw@x"));
+  Access::receive(session, session.generation(), {{"type", "extension-sidebar"}, {"tabId", tabId}, {"extensionId", "tm@x"},
+                                                   {"open", true}, {"title", "Other"}});
+  CHECK(!registry->isSidebarOpen(view->windowId(), "bw@x") && registry->isSidebarOpen(view->windowId(), "tm@x"));
+  Access::receive(session, session.generation(), {{"type", "extension-sidebar"}, {"tabId", tabId}, {"extensionId", "tm@x"},
+                                                   {"open", false}, {"title", "Other"}});
+  CHECK(!registry->isSidebarOpen(view->windowId(), "tm@x") && sidebarChanges == QStringList({"bw@x+", "tm@x+", "tm@x-"}));
+
+  // The inventory carries DaliNira's support of each extension.
+  QJsonObject partly = hostExtension("addon@darkreader.org", "Dark Reader", "4.9.99");
+  partly.insert("tested", false);
+  partly.insert("support", "partial");
+  partly.insert("unsupported", QJsonArray{"commands"});
+  partly.insert("hasSidebar", false);
+  QJsonObject tested = hostExtension("uBlock0@raymondhill.net", "uBlock Origin", "1.76.4");
+  tested.insert("tested", true);
+  tested.insert("support", "full");
+  tested.insert("unsupported", QJsonArray{});
+  Access::receive(session, session.generation(), {{"type", "extensions-list"}, {"extensions", QJsonArray{partly, tested}}});
+  const ExtensionInfo *darkReader = registry->find("addon@darkreader.org");
+  CHECK(darkReader && !darkReader->tested && darkReader->support == QLatin1String("partial") &&
+        darkReader->unsupported == QStringList{"commands"});
+  CHECK(registry->find("uBlock0@raymondhill.net")->tested && registry->find("uBlock0@raymondhill.net")->support == "full");
+  // An older host's entry (no support fields) reads as unknown support.
+  Access::receive(session, session.generation(),
+                  {{"type", "extensions-list"}, {"extensions", QJsonArray{hostExtension("old@x", "Old", "1")}}});
+  CHECK(registry->find("old@x")->support == QLatin1String("unknown") && !registry->find("old@x")->tested);
+  std::cout << "PASS extension store: install consent events, policy and menu commands, page actions, sidebars"
+            << std::endl;
 }
 
 // context-menu-v1: one exact, bounded report shape, negotiated separately.
@@ -2155,6 +2729,9 @@ void checkPersistentProfile(const QString &base, const Paths &paths) {
     CHECK(QJsonDocument::fromJson(report.readAll()).object().value("arguments").toArray().contains(profile));
     const QString run = session.runDirectory();
     CHECK(QFileInfo(run).isDir() && !run.startsWith(profile));
+    // A new kept profile: uBO's one-launch defaults manifest in the run home.
+    CHECK(QFileInfo(run + QStringLiteral("/home/.mozilla/managed-storage/uBlock0@raymondhill.net.json")).isFile());
+    CHECK(QFileInfo(profile + QLatin1Char('/') + QLatin1String(GeckoHostProcess::kUboDefaultsMarker)).isFile());
     result(session.shutdown());
     session.stopHost(3000);
     CHECK(!QFileInfo::exists(run) && QFileInfo(profile + QStringLiteral("/user.js")).isFile());
@@ -2166,6 +2743,8 @@ void checkPersistentProfile(const QString &base, const Paths &paths) {
     GeckoSession session;
     CHECK(session.start(config, &error));
     CHECK(waitUntil([&] { return session.state() == GeckoSession::State::Ready; }));
+    // Decided at the first launch: no manifest again.
+    CHECK(!QFileInfo::exists(session.runDirectory() + QStringLiteral("/home/.mozilla")));
     result(session.shutdown());
     session.stopHost(3000);
   }
@@ -2425,6 +3004,80 @@ int orphanParent(const QStringList &args) {
 
 // Bundled standard fonts: the decision, the fontconfig file and the host
 // environment. Temp directories only; no host is launched.
+// uBlock Origin's first-run filter lists: the pure list and the one-time
+// managed-storage manifest.
+void checkUboDefaults(const QString &base) {
+  using Host = GeckoHostProcess;
+  const QStringList uboOwn{QStringLiteral("user-filters"), QStringLiteral("ublock-filters"),
+                           QStringLiteral("ublock-badware"), QStringLiteral("ublock-privacy"),
+                           QStringLiteral("ublock-unbreak"), QStringLiteral("ublock-quick-fixes"),
+                           QStringLiteral("easylist"), QStringLiteral("easyprivacy"),
+                           QStringLiteral("urlhaus-1"), QStringLiteral("plowe-0")};
+  const QStringList added{QStringLiteral("adguard-spyware-url"), QStringLiteral("fanboy-cookiemonster"),
+                          QStringLiteral("ublock-cookies-easylist"), QStringLiteral("fanboy-social"),
+                          QStringLiteral("easylist-annoyances"), QStringLiteral("easylist-chat"),
+                          QStringLiteral("easylist-newsletters"), QStringLiteral("easylist-notifications"),
+                          QStringLiteral("ublock-annoyances")};
+  const auto noDuplicates = [](const QStringList &lists) {
+    return QSet<QString>(lists.cbegin(), lists.cend()).size() == lists.size();
+  };
+  const auto regional = [&](const QStringList &lists) {
+    QStringList rest = lists;
+    for (const QString &key : uboOwn + added) rest.removeAll(key);
+    return rest;
+  };
+  for (const QStringList &langs : {QStringList{QStringLiteral("tr")}, QStringList{QStringLiteral("tr-TR"), QStringLiteral("en")},
+                                   QStringList{QStringLiteral("en-US")}, QStringList{QStringLiteral("fr")},
+                                   QStringList{QStringLiteral("ar")}, QStringList{}, QStringList{QStringLiteral("C")}}) {
+    const QStringList lists = Host::uboDefaultFilterLists(langs);
+    CHECK(noDuplicates(lists));
+    for (const QString &key : uboOwn + added) CHECK(lists.contains(key));
+  }
+  CHECK(regional(Host::uboDefaultFilterLists({QStringLiteral("tr")})) == QStringList{QStringLiteral("TUR-0")});
+  CHECK(regional(Host::uboDefaultFilterLists({QStringLiteral("tr_TR"), QStringLiteral("de")})) ==
+        QStringList{QStringLiteral("TUR-0")});
+  CHECK(regional(Host::uboDefaultFilterLists({QStringLiteral("fr-FR")})) == QStringList{QStringLiteral("FRA-0")});
+  CHECK(regional(Host::uboDefaultFilterLists({QStringLiteral("ar")})) ==
+        (QStringList{QStringLiteral("ara-0"), QStringLiteral("FRA-0")}));
+  CHECK(regional(Host::uboDefaultFilterLists({QStringLiteral("en-US")})).isEmpty());
+  CHECK(regional(Host::uboDefaultFilterLists({})).isEmpty());
+
+  const auto readJson = [](const QString &path) {
+    QFile file(path);
+    CHECK(file.open(QIODevice::ReadOnly));
+    return QJsonDocument::fromJson(file.readAll()).object();
+  };
+  const QString manifestPath = QStringLiteral("/.mozilla/managed-storage/uBlock0@raymondhill.net.json");
+  // A new profile: the manifest (private) and the marker.
+  {
+    const QString profile = makePrivateDirectory(base + QStringLiteral("/new-profile"));
+    const QString home = makePrivateDirectory(base + QStringLiteral("/new-home"));
+    CHECK(Host::prepareUboDefaults(profile, home, {QStringLiteral("tr")}) == Host::UboDefaultsAction::Seeded);
+    CHECK(modeOf(home + QStringLiteral("/.mozilla")) == 0700 && modeOf(home + manifestPath) == 0600);
+    const QJsonObject manifest = readJson(home + manifestPath);
+    CHECK(manifest.value("name").toString() == QLatin1String("uBlock0@raymondhill.net"));
+    CHECK(manifest.value("type").toString() == QLatin1String("storage"));
+    const QJsonArray lists = manifest.value("data").toObject().value("toOverwrite").toObject().value("filterLists").toArray();
+    CHECK(lists.contains(QStringLiteral("TUR-0")) && lists.contains(QStringLiteral("user-filters")));
+    CHECK(QFileInfo(profile + QLatin1Char('/') + QLatin1String(Host::kUboDefaultsMarker)).isFile());
+    // The next launch (a new run home): nothing is written again.
+    const QString nextHome = makePrivateDirectory(base + QStringLiteral("/new-home-2"));
+    CHECK(Host::prepareUboDefaults(profile, nextHome, {QStringLiteral("tr")}) == Host::UboDefaultsAction::AlreadyDecided);
+    CHECK(!QFileInfo::exists(nextHome + QStringLiteral("/.mozilla")));
+  }
+  // A profile that already has uBO: only the marker.
+  {
+    const QString profile = makePrivateDirectory(base + QStringLiteral("/old-profile"));
+    const QString home = makePrivateDirectory(base + QStringLiteral("/old-home"));
+    CHECK(QDir().mkpath(profile + QStringLiteral("/extensions")));
+    CHECK(writeFile(profile + QStringLiteral("/extensions/uBlock0@raymondhill.net.xpi"), "xpi", kFileMode));
+    CHECK(Host::prepareUboDefaults(profile, home, {QStringLiteral("tr")}) == Host::UboDefaultsAction::ExistingProfile);
+    CHECK(!QFileInfo::exists(home + QStringLiteral("/.mozilla")));
+    CHECK(QFileInfo(profile + QLatin1Char('/') + QLatin1String(Host::kUboDefaultsMarker)).isFile());
+  }
+  std::cout << "PASS uBlock Origin default filter lists" << std::endl;
+}
+
 void checkStandardFonts(const QString &base) {
   using Host = GeckoHostProcess;
   const auto writeFile = [](const QString &path, const QByteArray &data) {
@@ -2764,6 +3417,14 @@ int main(int argc, char *argv[]) {
     std::cout << "PASS extension tab and browser action protocol" << std::endl;
     return 0;
   }
+  if (args == QStringList{QStringLiteral("--extension-registry")}) {
+    checkExtensionRegistry(makePrivateDirectory(base + QStringLiteral("/extension-registry")));
+    return 0;
+  }
+  if (args == QStringList{QStringLiteral("--extension-store-protocol")}) {
+    checkExtensionStoreProtocol();
+    return 0;
+  }
   if (args == QStringList{QStringLiteral("--translation-negotiation")}) {
     checkTranslationNegotiation(makePrivateDirectory(base + QStringLiteral("/negotiation")));
     return 0;
@@ -2783,6 +3444,7 @@ int main(int argc, char *argv[]) {
   checkUserJsPreferences(makePrivateDirectory(base + QStringLiteral("/userjs-prefs")));
   checkLaunchEnvironment();
   checkStandardFonts(makePrivateDirectory(base + QStringLiteral("/standard-fonts")));
+  checkUboDefaults(makePrivateDirectory(base + QStringLiteral("/ubo-defaults")));
   checkIpcServer(makePrivateDirectory(base + QStringLiteral("/ipc-tests")));
   checkPrivacyDataProtocol(makePrivateDirectory(base + QStringLiteral("/privacy-data-tests")));
   checkCoreProtocol(makePrivateDirectory(base + QStringLiteral("/core-tests")));

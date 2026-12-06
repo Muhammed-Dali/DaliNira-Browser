@@ -189,7 +189,27 @@ class GeckoIpcServer : public QObject {
   // context-menu-edit-v1 (only when `allowEditable`) adds kind editable: then
   // also exactly menuId (32 hex digits) and edit {undo, cut, copy, delete,
   // selectAll} (booleans), with empty link and selection fields.
+  // Any kind may also carry extensionMenu {menuId (32 hex), groups}: the
+  // items extensions added (isValidExtensionMenu).
   static bool isValidContextMenuEvent(const QJsonObject &message, bool allowEditable = false);
+  // extensionMenu of a context-menu event: at most 16 groups {extensionId,
+  // name, items}, each item {token (1-3 digits, unique), title, type
+  // (normal|checkbox|radio|separator), checked, enabled, children}, nested at
+  // most 3 levels, at most 64 items in all.
+  static bool isValidExtensionMenu(const QJsonValue &menu);
+  // extension-install: phase confirm {requestId (32 hex), kind
+  // (amo|optional|update), addonType (extension|theme), tabId, id, name,
+  // version, description, permissions, origins, installedVersion,
+  // privateBrowsingAllowed, tested, support (full|partial|unknown),
+  // unsupported}; installed {id, name, version, tabId?}; failed {code, id,
+  // name, version, tabId?}.
+  static bool isValidExtensionInstallEvent(const QJsonObject &message);
+  // extensions-list's optional "themes": at most 16 Firefox themes, each
+  // exactly {id, name, version, description, active, userDisabled,
+  // signedVerified, removable, colors, colorScheme (""|light|dark),
+  // hasImage}; colors: at most 32 keys [a-z_] to "#rrggbb". Undefined is
+  // valid (older hosts).
+  static bool isValidThemeList(const QJsonValue &themes);
   // fullscreen-v1: exactly {fullscreen (bool)}: the tab's page entered or
   // left element fullscreen. Tab ids are checked separately.
   static bool isValidFullscreenEvent(const QJsonObject &message);

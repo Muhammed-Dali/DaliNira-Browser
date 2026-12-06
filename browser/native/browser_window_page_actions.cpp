@@ -43,6 +43,9 @@ void BrowserWindow::showFindBar() {
             this, &BrowserWindow::hideFindBar);
   }
   const bool reopening = findBar_->isHidden();
+  // As in Chrome, the find button is in the toolbar only while the bar is
+  // open (Ctrl+F, the menu); the bar hangs under it.
+  if (findButton_) findButton_->show();
   findBar_->refreshAppearance();
   keepOverlayAboveNativePage(findBar_);
   updateFindBarPosition();
@@ -84,6 +87,7 @@ void BrowserWindow::hideFindBar() {
   if (findBar_) {
     findBar_->hide();
   }
+  if (findButton_) findButton_->hide();
   handleClearFind();
   if (auto *engineView = currentEngineView()) {
     engineView->setFocus(Qt::ShortcutFocusReason);

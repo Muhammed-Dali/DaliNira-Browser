@@ -14,6 +14,7 @@
 #include <QLoggingCategory>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSettings>
 #include <QTimer>
 
 #include <algorithm>
@@ -72,6 +73,7 @@ GeckoBackend::GeckoBackend(Config config, QObject *parent)
   });
   connect(session_, &GeckoSession::ready, this, &GeckoBackend::applyCookiePolicy);
   connect(session_, &GeckoSession::ready, this, &GeckoBackend::applyLivePreferences);
+  connect(session_, &GeckoSession::ready, this, &GeckoBackend::applyExtensionPolicy);
   connect(session_, &GeckoSession::workerNetworkRequested, this, [this](const QJsonObject &request) {
     const auto decision = siteProtection_ ? siteProtection_->decideRequest(
         QUrl(request.value(QStringLiteral("url")).toString()),
@@ -339,10 +341,6 @@ GeckoHostProcess::StandardFontsResult GeckoBackend::standardFonts() const {
   return session_ ? session_->standardFonts() : GeckoHostProcess::StandardFontsResult{};
 }
 
-bool GeckoBackend::isUBlockOriginActive() const {
-  return session_ && session_->isUBlockOriginActive();
-}
-
 GeckoBackend::~GeckoBackend() {
   if (qApp) qApp->removeEventFilter(this);
   // Views are gone by now (main.cpp deletes the windows first).
@@ -472,6 +470,38 @@ void GeckoBackend::applyLivePreferences() {
   connect(request, &GeckoRequest::finished, this, [](const QString &status, const QJsonObject &result) {
     if (status != QLatin1String("completed"))
       qCWarning(lcGeckoBackend) << "live preferences refused:" << result.value(QStringLiteral("code")).toString(status);
+  });
+}
+
+QString GeckoBackend::extensionPolicyMode() {
+  const QString mode = QSettings().value(QLatin1String(kExtensionPolicyKey)).toString();
+  return mode == QLatin1String("signed") ? mode : QStringLiteral("tested");
+}
+
+void GeckoBackend::setExtensionPolicyMode(const QString &mode) {
+  QSettings().setValue(QLatin1String(kExtensionPolicyKey),
+                       mode == QLatin1String("signed") ? QStringLiteral("signed") : QStringLiteral("tested"));
+}
+
+bool GeckoBackend::extensionAutoUpdate() {
+  return QSettings().value(QLatin1String(kExtensionAutoUpdateKey), true).toBool();
+}
+
+void GeckoBackend::setExtensionAutoUpdate(bool enabled) {
+  QSettings().setValue(QLatin1String(kExtensionAutoUpdateKey), enabled);
+}
+
+void GeckoBackend::applyExtensionPolicy() {
+  // A Tor host's extensions stay off whatever the setting (the host decides
+  // that too, from its Tor mode).
+  if (config_.isolated || !session_ || session_->state() != GeckoSession::State::Ready) return;
+  const QString mode = extensionPolicyMode();
+  GeckoRequest *request = session_->setExtensionPolicy(mode, extensionAutoUpdate());
+  if (!request) return;
+  connect(request, &GeckoRequest::finished, this, [mode](const QString &status, const QJsonObject &result) {
+    if (status != QLatin1String("completed"))
+      qCWarning(lcGeckoBackend) << "extension policy" << mode << "refused:"
+                                << result.value(QStringLiteral("code")).toString(status);
   });
 }
 
