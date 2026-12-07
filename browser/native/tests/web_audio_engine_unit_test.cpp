@@ -379,7 +379,7 @@ int main(int argc, char *argv[]) {
     // site profile leaves it to the general setting.
     {
       WebAudioEffectsController controller;
-      CHECK(!controller.loudnessEnabled() && controller.loudnessStrengthPercent() == 100.0);
+      CHECK(!controller.loudnessEnabled() && controller.loudnessStrengthPercent() == 50.0);
       controller.setLoudnessStrengthPercent(150.0);
       CHECK(controller.loudnessStrengthPercent() == 100.0);
       controller.setLoudnessStrengthPercent(60.0);
@@ -396,13 +396,13 @@ int main(int argc, char *argv[]) {
       WebAudioEffectsController restored;
       CHECK(restored.loudnessEnabled() && restored.loudnessStrengthPercent() == 60.0);
       restored.resetLoudness();
-      CHECK(restored.loudnessEnabled() && restored.loudnessStrengthPercent() == 100.0);
+      CHECK(restored.loudnessEnabled() && restored.loudnessStrengthPercent() == 50.0);
     }
     QSettings settings;
     settings.setValue(QStringLiteral("audioEffects/web/loudness/strengthPercent"), QStringLiteral("nan"));
     settings.sync();
     WebAudioEffectsController damaged(nullptr, false);
-    CHECK(damaged.loudnessStrengthPercent() == 100.0);
+    CHECK(damaged.loudnessStrengthPercent() == 50.0);
     settings.clear();
     settings.sync();
     std::cout << "[PASS] quiet-volume compensation defaults, bounds, persistence, reset and delivery" << std::endl;

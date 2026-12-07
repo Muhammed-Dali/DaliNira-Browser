@@ -440,7 +440,12 @@ console.log('PASS: quiet-volume compensation schema is bounded and closed');
   const into=node=>edges.filter(edge=>edge.to===node).map(edge=>edge.from);
   assert.ok(into(bands[0]).includes(graph.nightTrim));
   for(let i=1;i<bands.length;++i)assert.ok(into(bands[i]).includes(bands[i-1]));
-  assert.ok(edges.some(edge=>edge.from===bands[31]&&edge.to.kind==='gain'));
+  // Above 50% the boost may exceed the page's attenuation, so a limiter follows.
+  const guard=graph.loudnessGuard;
+  assert.equal(guard.kind,'compressor');
+  assert.deepEqual([guard.options.threshold,guard.options.ratio,guard.options.knee],[-1,20,0]);
+  assert.ok(into(guard).includes(bands[31]));
+  assert.ok(edges.some(edge=>edge.from===guard&&edge.to.kind==='gain'));
   // The shape is the Sony WF-1000XM4 (Relaxed, Super Review) preset, with 1 kHz at 0 dB.
   const {readFile}=await import('node:fs/promises');
   const preset=JSON.parse(await readFile(new URL(
@@ -448,10 +453,10 @@ console.log('PASS: quiet-volume compensation schema is bounded and closed');
   const near=(value,expected)=>assert.ok(Math.abs(value-expected)<0.05,value+' != '+expected);
   const at=(volume,strengthPercent=100)=>root.computeLoudnessParams({strengthPercent},volume);
   at(0.01).gains.forEach((gain,i)=>near(gain,preset[i]-preset[17]));
-  near(at(1).amount,0);near(at(0.5).amount,0.354);near(at(0.5,50).amount,0.177);near(at(0.2).amount,0.822);
-  near(at(0.1).amount,1);near(at(0).amount,0);  // muted or silent
-  near(at(0.5).gains[4],4.04);near(at(0.2).gains[4],9.37);
-  near(root.computeLoudnessParams({},0.1).amount,1);
+  near(at(1).amount,0);near(at(0.5).amount,0.708);near(at(0.5,50).amount,0.354);near(at(0.2).amount,1);
+  near(at(0.2,50).amount,0.822);near(at(0).amount,0);  // muted or silent
+  near(at(0.5,50).gains[4],4.04);near(at(0.2,50).gains[4],9.37);near(at(0.2).gains[4],11.4);
+  near(root.computeLoudnessParams({},0.5).amount,0.354);
   // What the 32 filters add together never exceeds the page's own attenuation.
   const peakDb=gains=>{
     let peak=-Infinity;
@@ -469,12 +474,13 @@ console.log('PASS: quiet-volume compensation schema is bounded and closed');
   };
   for(let volume=0.05;volume<=1;volume+=0.05){
     const attenuation=-20*Math.log10(Math.min(1,volume));
-    assert.ok(peakDb(at(volume).gains)<=attenuation+0.05,'boost above attenuation at '+volume);
+    assert.ok(peakDb(at(volume,50).gains)<=attenuation+0.05,'boost above attenuation at '+volume);
+    assert.ok(peakDb(at(volume).gains)<=Math.min(17,2*attenuation)+0.05,'boost above the curve at '+volume);
   }
   // The page's volume control moves the compensation, mute removes it.
   near(bands[4].gain.value,0);
   element.volume=0.2;root.applyEqParams(graph,root.currentConfig);
-  near(bands[4].gain.value,9.37);assert.ok(bands[11].gain.value<-5);
+  near(bands[4].gain.value,11.4);assert.ok(bands[11].gain.value<-5);
   element.muted=true;root.applyEqParams(graph,root.currentConfig);
   for(const band of bands)near(band.gain.value,0);
   assert.equal(root.needsGraphRebuild(graph,{...root.currentConfig,loudness:{...loudness,enabled:false}}),true);

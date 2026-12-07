@@ -290,6 +290,7 @@
       graph.nightTrim = null;
       graph.nightEnabled = false;
       graph.loudnessBands = [];
+      graph.loudnessGuard = null;
       graph.loudnessEnabled = false;
       graph.parametricNodes = [];
       graph.parametricEnabled = false;
@@ -542,17 +543,18 @@
     // down, the closer the tone moves to the Sony WF-1000XM4 (Relaxed) curve,
     // measured by Super Review, from AutoEq (Jaakko Pasanen, MIT licence).
     // Values are that preset with 1 kHz moved to 0 dB, one per EQ32 band. The
-    // whole curve peaks at 17 dB through those filters, so scaling it by
-    // attenuation/17 never passes the full-volume level.
+    // whole curve peaks at 17 dB through those filters. At 50% strength it is
+    // scaled by attenuation/17 and stays below the full-volume level; up to 100%
+    // it arrives twice as fast, so a limiter follows the filters.
     root.loudnessCurve = root.loudnessCurve || [
       4.6, 6.6, 8.8, 10.7, 11.4, 9.9, 5.4, 0.3, -6.2, -7.4, -7.4, -7.4, -7.4, -7.4, -6.4, -3.6,
       -1.4, 0, 0.6, 1, 2.2, 3.2, 3.8, 4.9, 6.2, 7.3, 7.9, 7.9, 7.3, 6.3, 5, 3.9];
     root.computeLoudnessParams = root.computeLoudnessParams || function(input, volume) {
       const raw = Number(input && input.strengthPercent);
-      const strength = Math.max(0, Math.min(100, Number.isFinite(raw) ? raw : 100)) / 100;
+      const strength = Math.max(0, Math.min(100, Number.isFinite(raw) ? raw : 50)) / 100;
       const level = Number(volume);
       const attenuationDb = level > 0 ? -20 * Math.log10(Math.min(1, level)) : 0;
-      const amount = Math.min(1, attenuationDb / 17) * strength;
+      const amount = Math.min(1, 2 * strength * attenuationDb / 17);
       return { amount: amount, gains: root.loudnessCurve.map(function(gain) { return gain * amount; }) };
     };
     root.applyLoudnessParams = root.applyLoudnessParams || function(graph, cfg, force) {
@@ -1084,6 +1086,7 @@
       // 8c. Quiet-volume compensation - Lazy allocation, last before the user's limiter
       const loudnessCfg = cfg && cfg.loudness;
       graph.loudnessBands = [];
+      graph.loudnessGuard = null;
       graph.loudnessEnabled = !!(loudnessCfg && loudnessCfg.enabled);
       if (graph.loudnessEnabled) {
         const params = root.computeLoudnessParams(loudnessCfg, root.elementGain(graph.element));
@@ -1094,6 +1097,11 @@
           nodes.push(node);
           return node;
         });
+        const guard = new DynamicsCompressorNode(ctx, { threshold: -1, ratio: 20, knee: 0, attack: 0.001, release: 0.1 });
+        previous.connect(guard);
+        previous = guard;
+        nodes.push(guard);
+        graph.loudnessGuard = guard;
       }
       graph._daliniraLoudness = -1;
 

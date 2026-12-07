@@ -384,7 +384,7 @@ class WebAudioEffectsController final : public QObject {
   double levellingTargetDb_ = -16.0;
   double levellingMaxGainDb_ = 12.0;
   double nightStrengthPercent_ = 50.0;
-  double loudnessStrengthPercent_ = 100.0;
+  double loudnessStrengthPercent_ = 50.0;
   std::array<ParametricBand, kParametricBandCount> parametricBands_;
   double dialogueStrengthPercent_ = 50.0;
   QHash<QString, QString> siteProfiles_;  // only non-general

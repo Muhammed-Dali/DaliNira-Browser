@@ -750,6 +750,30 @@ set(DALINIRA_AUDIO_EFFECTS_ICONS
   browser/assets/audio-effects-icons/bassboost.svg
   browser/assets/audio-effects-icons/autogain.svg
   browser/assets/audio-effects-icons/peq.svg
+  browser/assets/audio-effects-icons/preset-room.svg
+  browser/assets/audio-effects-icons/preset-hall.svg
+  browser/assets/audio-effects-icons/preset-columns.svg
+  browser/assets/audio-effects-icons/preset-church.svg
+  browser/assets/audio-effects-icons/preset-plate.svg
+  browser/assets/audio-effects-icons/preset-arena.svg
+  browser/assets/audio-effects-icons/preset-mic.svg
+  browser/assets/audio-effects-icons/preset-waves.svg
+  browser/assets/audio-effects-icons/preset-echo.svg
+  browser/assets/audio-effects-icons/preset-cloud.svg
+  browser/assets/audio-effects-icons/preset-feather.svg
+  browser/assets/audio-effects-icons/preset-moon.svg
+  browser/assets/audio-effects-icons/preset-bolt.svg
+  browser/assets/audio-effects-icons/preset-antenna.svg
+  browser/assets/audio-effects-icons/preset-diamond.svg
+  browser/assets/audio-effects-icons/preset-loud.svg
+  browser/assets/audio-effects-icons/preset-play.svg
+  browser/assets/audio-effects-icons/preset-shield.svg
+  browser/assets/audio-effects-icons/preset-scales.svg
+  browser/assets/audio-effects-icons/preset-speech.svg
+  browser/assets/audio-effects-icons/preset-woofer.svg
+  browser/assets/audio-effects-icons/preset-sparkle.svg
+  browser/assets/audio-effects-icons/preset-flame.svg
+  browser/assets/audio-effects-icons/preset-wind.svg
   browser/assets/audio-effects-icons/crossfeed.svg
   browser/assets/audio-effects-icons/exciter.svg
   browser/assets/audio-effects-icons/levelling.svg

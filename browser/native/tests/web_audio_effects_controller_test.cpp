@@ -632,7 +632,7 @@ int main(int argc, char *argv[]) {
       return 1;
     auto *loudnessToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-loudness-toggle"));
     auto *loudnessDial = page.findChild<QDial *>(QStringLiteral("audio-effects-loudness-dial"));
-    if (!loudnessToggle || loudnessToggle->isChecked() || !loudnessDial || loudnessDial->value() != 100
+    if (!loudnessToggle || loudnessToggle->isChecked() || !loudnessDial || loudnessDial->value() != 50
         || stack->widget(10)->findChild<QCheckBox *>(QStringLiteral("audio-effects-loudness-toggle")) != loudnessToggle)
       return 1;
     {
@@ -931,6 +931,20 @@ int main(int argc, char *argv[]) {
           || controller.parametricBand(1).type != 0 || types[1]->currentIndex() != 0) return 1;
       controller.setParametricEnabled(false);
     }
+    {
+      // Every button that sets the dials carries a picture; reset and the preset browser look different.
+      const char *groups[] = {"audio-effects-reverb-preset", "audio-effects-compressor-preset",
+                              "audio-effects-limiter-preset", "audio-effects-auto-gain-preset",
+                              "audio-effects-peq-preset", "audio-effects-bass-enhancer-deep"};
+      const int expected[] = {10, 5, 5, 4, 6, 1};
+      for (int group = 0; group < 6; ++group) {
+        const QList<QPushButton *> buttons = page.findChildren<QPushButton *>(QString::fromLatin1(groups[group]));
+        if (buttons.size() != expected[group]) return 1;
+        for (QPushButton *button : buttons)
+          if (button->icon().pixmap(18, 18).isNull()) return 1;
+      }
+      if (!page.findChild<QPushButton *>(QStringLiteral("audio-effects-presets-browser"))) return 1;
+    }
     navigation->setCurrentRow(8);
     crossfeedToggle->click();
     crossfeedDials[0]->setValue(60);    // level, percent
@@ -991,11 +1005,11 @@ int main(int argc, char *argv[]) {
         while (timer.elapsed() < 200) app.processEvents(QEventLoop::AllEvents, 20);
       };
       auto *quietDial = page.findChild<QDial *>(QStringLiteral("audio-effects-loudness-dial"));
-      quietDial->setValue(40);
+      quietDial->setValue(100);
       settle();
       resets[2]->click();
       settle();
-      if (controller.loudnessStrengthPercent() != 100.0 || quietDial->value() != 100) return 1;
+      if (controller.loudnessStrengthPercent() != 50.0 || quietDial->value() != 50) return 1;
 
       // Levelling, night and quiet listening stand side by side, dials on one line.
       QWidget *levelPage = stack->widget(10);

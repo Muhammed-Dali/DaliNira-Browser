@@ -88,6 +88,12 @@ QIcon moduleIcon(const char *id) {
   return icon;
 }
 
+// The picture on a button that sets several dials at once.
+void setPresetIcon(QPushButton *button, const char *name) {
+  button->setIcon(moduleIcon((QByteArray("preset-") + name).constData()));
+  button->setIconSize(QSize(18, 18));
+}
+
 QFrame *card(QWidget *parent) {
   auto *frame = new QFrame(parent);
   frame->setObjectName(QStringLiteral("audio-effects-card"));
@@ -452,7 +458,7 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QLabel#audio-effects-compressor-label { color: #9ba7af; font-size: 11px; }
     QLabel#audio-effects-compressor-meter-value { color: #64dcff; font-size: 13px; font-weight: 700; }
     QProgressBar#audio-effects-compressor-meter { border: 1px solid #26343b; border-radius: 7px; background: #12181c; min-height: 14px; max-height: 14px; }
-    QProgressBar#audio-effects-compressor-meter::chunk { border-radius: 6px; background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #1ec9ef, stop:0.55 #f2d544, stop:1 #e84c45); }
+    QProgressBar#audio-effects-compressor-meter::chunk { background: #35d07f; width: 3px; margin: 1px 2px 1px 0; }
     QLabel#audio-effects-compressor-meter-marker { color: #89969f; font-size: 10px; }
     QFrame#audio-effects-limiter-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
     QFrame#audio-effects-limiter-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
@@ -469,7 +475,7 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QLabel#audio-effects-limiter-label { color: #9ba7af; font-size: 11px; }
     QLabel#audio-effects-limiter-meter-value { color: #64dcff; font-size: 13px; font-weight: 700; }
     QProgressBar#audio-effects-limiter-meter { border: 1px solid #26343b; border-radius: 7px; background: #12181c; min-height: 14px; max-height: 14px; }
-    QProgressBar#audio-effects-limiter-meter::chunk { border-radius: 6px; background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #1ec9ef, stop:0.55 #f2d544, stop:1 #e84c45); }
+    QProgressBar#audio-effects-limiter-meter::chunk { background: #35d07f; width: 3px; margin: 1px 2px 1px 0; }
     QLabel#audio-effects-limiter-meter-marker { color: #89969f; font-size: 10px; }
     QFrame#audio-effects-bass-enhancer-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
     QFrame#audio-effects-bass-enhancer-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
@@ -496,8 +502,10 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QPushButton#audio-effects-auto-gain-preset:hover { background: #27354a; border-color: #6f9db4; }
     QPushButton#audio-effects-auto-gain-preset[active="true"] { color: #ecfbff; background: #0d5367; border-color: #32cbed; }
     QLabel#audio-effects-card-title { color: #dcfaff; font-size: 14px; font-weight: 700; }
-    QPushButton#audio-effects-reset { color: #fff; background: #d9423b; border: 0; border-radius: 8px; padding: 8px 18px; font-weight: 700; }
-    QPushButton#audio-effects-reset:hover { background: #ee544c; }
+    QPushButton#audio-effects-reset { color: #e6f1f5; background: #1b2830; border: 1px solid #456171; border-radius: 8px; padding: 8px 18px; font-weight: 700; }
+    QPushButton#audio-effects-presets-browser { color: #04222a; background: #2fc4ea; border: 0; border-radius: 8px; padding: 8px 18px; font-weight: 700; }
+    QPushButton#audio-effects-presets-browser:hover { background: #55d4f4; }
+    QPushButton#audio-effects-reset:hover { background: #25393f; border-color: #6fc3da; }
     QLineEdit#audio-effects-site-input { color: #e4edf1; background: #14191c; border: 1px solid #293439; border-radius: 5px; padding: 7px 10px; }
     QPushButton[siteButton="true"] { color: #e4edf1; background: #1b2429; border: 1px solid #293439; border-radius: 5px; padding: 6px 14px; }
     QPushButton[siteButton="true"]:hover { background: #24313a; }
@@ -680,7 +688,7 @@ void AudioEffectsPage::createEqualizerPage() {
   reset->setObjectName(QStringLiteral("audio-effects-reset"));
   header->addLayout(heading, 1);
   auto *presetBrowser = new QPushButton(I18n::text(QStringLiteral("audio.presets")), content);
-  presetBrowser->setObjectName(QStringLiteral("audio-effects-reset"));
+  presetBrowser->setObjectName(QStringLiteral("audio-effects-presets-browser"));
   connect(presetBrowser, &QPushButton::clicked, this, &AudioEffectsPage::eqPresetBrowserRequested);
   header->addWidget(presetBrowser, 0, Qt::AlignTop);
   header->addWidget(reset, 0, Qt::AlignTop);
@@ -1005,16 +1013,17 @@ void AudioEffectsPage::createReverbPage() {
   auto *presetButtons = new QHBoxLayout;
   presetButtons->setContentsMargins(0, 0, 0, 0);
   presetButtons->setSpacing(8);
-  const struct { const char *id; const char *title; const char *symbol; } presetDefinitions[] = {
-      {"smallRoom", "audio.space_small_room", "⌂"}, {"largeRoom", "audio.space_large_room", "▤"}, {"concertHall", "audio.preset_concert_hall", "▥"},
-      {"cathedral", "audio.preset_cathedral", "♜"}, {"studioPlate", "Studio Plate", "▣"}, {"arena", "audio.preset_arena", "▥"},
-      {"vocalRoom", "Vocal Room", "♩"}, {"ambientWash", "Ambient Wash", "⌁"}, {"slapback", "Slapback", "✦"},
-      {"dreamVox", "Dream Vox", "✧"},
+  const struct { const char *id; const char *title; const char *icon; } presetDefinitions[] = {
+      {"smallRoom", "audio.space_small_room", "room"}, {"largeRoom", "audio.space_large_room", "hall"}, {"concertHall", "audio.preset_concert_hall", "columns"},
+      {"cathedral", "audio.preset_cathedral", "church"}, {"studioPlate", "Studio Plate", "plate"}, {"arena", "audio.preset_arena", "arena"},
+      {"vocalRoom", "Vocal Room", "mic"}, {"ambientWash", "Ambient Wash", "waves"}, {"slapback", "Slapback", "echo"},
+      {"dreamVox", "Dream Vox", "cloud"},
   };
   for (const auto &preset : presetDefinitions) {
     const QString id = QString::fromLatin1(preset.id);
     auto *button = new QPushButton(presets);
-    dalinira::i18n::bindText(button, QStringLiteral("=%1  %2"), {QString::fromUtf8(preset.symbol), nameArg(preset.title)});
+    dalinira::i18n::bindText(button, QStringLiteral("=%1"), {nameArg(preset.title)});
+    setPresetIcon(button, preset.icon);
     button->setObjectName(QStringLiteral("audio-effects-reverb-preset"));
     dalinira::i18n::bindAccessibleName(button, QStringLiteral("audio.reverb_preset"), {nameArg(preset.title)});
     button->setProperty("presetId", id);
@@ -1112,14 +1121,15 @@ void AudioEffectsPage::createCompressorPage() {
   auto *presetButtons = new QHBoxLayout;
   presetButtons->setContentsMargins(0, 0, 0, 0);
   presetButtons->setSpacing(8);
-  const struct { const char *id; const char *title; const char *symbol; } presetDefinitions[] = {
-      {"gentle", "audio.preset_gentle", "⌁"}, {"vocal", "audio.preset_vocal", "♪"}, {"night", "audio.preset_night", "☾"},
-      {"punch", "audio.preset_punch", "✦"}, {"broadcast", "audio.preset_broadcast", "◉"},
+  const struct { const char *id; const char *title; const char *icon; } presetDefinitions[] = {
+      {"gentle", "audio.preset_gentle", "feather"}, {"vocal", "audio.preset_vocal", "mic"}, {"night", "audio.preset_night", "moon"},
+      {"punch", "audio.preset_punch", "bolt"}, {"broadcast", "audio.preset_broadcast", "antenna"},
   };
   for (const auto &preset : presetDefinitions) {
     const QString id = QString::fromLatin1(preset.id);
     auto *button = new QPushButton(presets);
-    dalinira::i18n::bindText(button, QStringLiteral("=%1  %2"), {QString::fromUtf8(preset.symbol), nameArg(preset.title)});
+    dalinira::i18n::bindText(button, QStringLiteral("=%1"), {nameArg(preset.title)});
+    setPresetIcon(button, preset.icon);
     button->setObjectName(QStringLiteral("audio-effects-compressor-preset"));
     dalinira::i18n::bindAccessibleName(button, QStringLiteral("audio.compressor_preset"), {nameArg(preset.title)});
     button->setProperty("presetId", id);
@@ -1291,14 +1301,15 @@ void AudioEffectsPage::createLimiterPage() {
   auto *presetButtons = new QHBoxLayout;
   presetButtons->setContentsMargins(0, 0, 0, 0);
   presetButtons->setSpacing(8);
-  const struct { const char *id; const char *title; const char *symbol; } definitions[] = {
-      {"transparent", "audio.preset_transparent", "◇"}, {"loud", "audio.preset_loud", "✦"}, {"streaming", "audio.preset_streaming", "◉"},
-      {"night", "audio.preset_night", "☾"}, {"safe", "audio.preset_safe", "◎"},
+  const struct { const char *id; const char *title; const char *icon; } definitions[] = {
+      {"transparent", "audio.preset_transparent", "diamond"}, {"loud", "audio.preset_loud", "loud"}, {"streaming", "audio.preset_streaming", "play"},
+      {"night", "audio.preset_night", "moon"}, {"safe", "audio.preset_safe", "shield"},
   };
   for (const auto &preset : definitions) {
     const QString id = QString::fromLatin1(preset.id);
     auto *button = new QPushButton(presets);
-    dalinira::i18n::bindText(button, QStringLiteral("=%1  %2"), {QString::fromUtf8(preset.symbol), nameArg(preset.title)});
+    dalinira::i18n::bindText(button, QStringLiteral("=%1"), {nameArg(preset.title)});
+    setPresetIcon(button, preset.icon);
     button->setObjectName(QStringLiteral("audio-effects-limiter-preset"));
     dalinira::i18n::bindAccessibleName(button, QStringLiteral("audio.limiter_preset"), {nameArg(preset.title)});
     button->setProperty("presetId", id);
@@ -1497,6 +1508,7 @@ void AudioEffectsPage::createBassEnhancerPage() {
 
   auto *deep = new QPushButton(I18n::text(QStringLiteral("audio.bass_deep_button")), controls);
   deep->setObjectName(QStringLiteral("audio-effects-bass-enhancer-deep"));
+  setPresetIcon(deep, "woofer");
   deep->setAccessibleName(I18n::text(QStringLiteral("audio.bass_deep")));
   deep->setProperty("active", false);
   controlsLayout->addWidget(deep, 0, Qt::AlignLeft);
@@ -1628,6 +1640,9 @@ void AudioEffectsPage::createAutoGainPage() {
   }};
   for (const auto &[id, title] : presetDefinitions) {
     auto *button = new QPushButton(displayName(title), presets);  // catalog value: retranslated live
+    const QByteArray presetId(id);
+    setPresetIcon(button, presetId == "balanced" ? "scales" : presetId == "night" ? "moon"
+                          : presetId == "loud" ? "bolt" : "speech");
     button->setObjectName(QStringLiteral("audio-effects-auto-gain-preset"));
     button->setProperty("presetId", QString::fromLatin1(id));
     button->setProperty("active", false);
@@ -1718,6 +1733,8 @@ void AudioEffectsPage::createParametricPage() {
   for (int index = 0; index < 6 && index < presetIds.size(); ++index) {
     auto *button = new QPushButton(I18n::text(QString::fromLatin1(presetKeys[index])), controls);
     button->setObjectName(QStringLiteral("audio-effects-peq-preset"));
+    const char *presetIcons[] = {"scales", "woofer", "mic", "sparkle", "flame", "wind"};
+    setPresetIcon(button, presetIcons[index]);
     button->setCheckable(true);
     presetRow->addWidget(button);
     parametricPresets_[index] = button;

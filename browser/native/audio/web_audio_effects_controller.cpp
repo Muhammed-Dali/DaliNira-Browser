@@ -469,8 +469,8 @@ WebAudioEffectsController::WebAudioEffectsController(QObject *parent, bool persi
       settings.value(QStringLiteral("audioEffects/web/night/strengthPercent"), 50.0).toDouble(),
       0.0, 100.0, 50.0);
   loudnessStrengthPercent_ = finiteClamped(
-      settings.value(QStringLiteral("audioEffects/web/loudness/strengthPercent"), 100.0).toDouble(),
-      0.0, 100.0, 100.0);
+      settings.value(QStringLiteral("audioEffects/web/loudness/strengthPercent"), 50.0).toDouble(),
+      0.0, 100.0, 50.0);
   for (int index = 0; index < kParametricBandCount; ++index) {
     const ParametricBand &fallback = parametricDefaults()[index];
     const QString key = QStringLiteral("audioEffects/web/parametric/band%1/").arg(index);
@@ -1501,7 +1501,7 @@ void WebAudioEffectsController::setLoudnessEnabled(bool enabled) {
 
 void WebAudioEffectsController::resetLoudness() {
   // Reset owns only the strength, not whether the effect is switched on.
-  setLoudnessStrengthPercent(100.0);
+  setLoudnessStrengthPercent(50.0);
 }
 
 void WebAudioEffectsController::resetNight() {
