@@ -702,7 +702,7 @@ void GeckoBackend::requestWindowClose(QWidget *window, std::function<void(bool)>
         result.value(QStringLiteral("code")).toString() != QLatin1String("beforeunload-confirmation-required") ||
         result.value(QStringLiteral("documents")).toObject() != documents ||
         self->session_->documentSnapshot(windowId) != documents) { finish(false); return; }
-    const bool confirmed = self->confirmDiscard(owner, QStringLiteral("Open Gecko pages"));
+    const bool confirmed = self->confirmDiscard(owner, QString(), true);
     if (!self) return;
     if (!confirmed || self->session_->generation() != generation || self->session_->state() != GeckoSession::State::Ready ||
         !self->session_->isWindowOpen(windowId) || self->session_->documentSnapshot(windowId) != documents) {
@@ -773,11 +773,13 @@ void GeckoBackend::onViewCreated(GeckoSessionView *view, const QString &source) 
   spareTabs_.append(view->tabId());
 }
 
-bool GeckoBackend::confirmDiscard(QWidget *parent, const QString &title) const {
+bool GeckoBackend::confirmDiscard(QWidget *parent, const QString &title, bool severalPages) const {
   if (confirmation_) return confirmation_(parent, title);
-  QMessageBox box(QMessageBox::Warning, I18n::text(QStringLiteral("dialog.leave_page_title")),
-                  I18n::text(QStringLiteral("dialog.leave_page_body"))
-                      .arg(title.isEmpty() ? I18n::text(QStringLiteral("dialog.leave_page_untitled")) : title.left(120)),
+  const QString body = severalPages
+      ? I18n::text(QStringLiteral("dialog.leave_pages_body"))
+      : I18n::text(QStringLiteral("dialog.leave_page_body"))
+            .arg(title.isEmpty() ? I18n::text(QStringLiteral("dialog.leave_page_untitled")) : title.left(120));
+  QMessageBox box(QMessageBox::Warning, I18n::text(QStringLiteral("dialog.leave_page_title")), body,
                   QMessageBox::Discard | QMessageBox::Cancel, parent);
   box.button(QMessageBox::Discard)->setText(I18n::text(QStringLiteral("dialog.leave_page_discard")));
   box.button(QMessageBox::Cancel)->setText(I18n::text(QStringLiteral("common.cancel")));
@@ -816,7 +818,7 @@ void GeckoBackend::requestShutdown(QWidget *parent, std::function<void(bool)> do
         result.value(QStringLiteral("code")).toString() != QLatin1String("beforeunload-confirmation-required") ||
         result.value(QStringLiteral("documents")).toObject() != documents ||
         self->session_->documentSnapshot() != documents) { finish(false); return; }
-    const bool confirmed = self->confirmDiscard(owner, QStringLiteral("Open Gecko pages"));
+    const bool confirmed = self->confirmDiscard(owner, QString(), true);
     if (!self) return;
     if (!confirmed || self->session_->generation() != generation ||
         self->session_->state() != GeckoSession::State::Ready || self->session_->documentSnapshot() != documents) {

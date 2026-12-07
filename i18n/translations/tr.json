@@ -269,6 +269,7 @@
   "dialog.leave_page_discard": "Değişiklikleri sil",
   "dialog.leave_page_title": "Sayfadan ayrılsın mı?",
   "dialog.leave_page_untitled": "Bu sayfa",
+  "dialog.leave_pages_body": "Açık sayfalardan birinde kaydedilmemiş değişiklikler olabilir.",
   "downloads.allocate_failed": "Hedef dosya boyutu ayrılamadı.",
   "downloads.browser_download": "Tarayıcı indirmesi",
   "downloads.browser_restarted_resumable": "Tarayıcı yeniden başlatıldı; devam ettirilebilir",

@@ -269,6 +269,7 @@
   "dialog.leave_page_discard": "تجاهل التغييرات",
   "dialog.leave_page_title": "مغادرة الصفحة؟",
   "dialog.leave_page_untitled": "هذه الصفحة",
+  "dialog.leave_pages_body": "قد توجد في إحدى الصفحات المفتوحة تغييرات غير محفوظة.",
   "downloads.allocate_failed": "تعذر حجز حجم الملف الوجهة.",
   "downloads.browser_download": "تنزيل المتصفح",
   "downloads.browser_restarted_resumable": "تمت إعادة تشغيل المتصفح؛ يمكن استئناف التنزيل",

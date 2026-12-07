@@ -151,7 +151,8 @@ class GeckoBackend : public EngineBackend {
   bool shutdownHost(int timeoutMs);
 
   void setDiscardConfirmation(DiscardConfirmation confirmation) { confirmation_ = std::move(confirmation); }
-  bool confirmDiscard(QWidget *parent, const QString &title) const;
+  // `severalPages`: closing a window or quitting, where no single page is named.
+  bool confirmDiscard(QWidget *parent, const QString &title, bool severalPages = false) const;
 
   // A download of a Gecko page, for DaliNira's download manager: Gecko itself
   // never writes it.

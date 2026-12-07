@@ -269,6 +269,7 @@
   "dialog.leave_page_discard": "Discard changes",
   "dialog.leave_page_title": "Leave page?",
   "dialog.leave_page_untitled": "This page",
+  "dialog.leave_pages_body": "One of the open pages has changes that may not be saved.",
   "downloads.allocate_failed": "The destination file size couldn't be allocated.",
   "downloads.browser_download": "Browser download",
   "downloads.browser_restarted_resumable": "The browser restarted; the download can be resumed",

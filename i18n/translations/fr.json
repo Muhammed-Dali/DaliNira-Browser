@@ -269,6 +269,7 @@
   "dialog.leave_page_discard": "Abandonner les modifications",
   "dialog.leave_page_title": "Quitter la page ?",
   "dialog.leave_page_untitled": "Cette page",
+  "dialog.leave_pages_body": "L’une des pages ouvertes contient des modifications peut-être non enregistrées.",
   "downloads.allocate_failed": "Impossible d'allouer la taille du fichier de destination.",
   "downloads.browser_download": "Téléchargement du navigateur",
   "downloads.browser_restarted_resumable": "Le navigateur a redémarré ; le téléchargement peut reprendre",
