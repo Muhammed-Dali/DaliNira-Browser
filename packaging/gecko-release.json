@@ -2,11 +2,11 @@
   "evidence": {
     "build1": {
       "path": "packaging/gecko-esr/build-a-attestation.json",
-      "sha256": "cd2f3cb487e0b4fd5dc693222f809c83ff78722bfdbe2d2c86f3fcbdddcc2b7e"
+      "sha256": "2dc906ce9eb7bdeeb974f4da43d8ad95941e6667b07cea41a459cd7242dd9a38"
     },
     "build2": {
       "path": "packaging/gecko-esr/build-b-attestation.json",
-      "sha256": "65b3e6143b18f8c5ca5248de7c823810a329ee9830964b25d7c019f022add40c"
+      "sha256": "d527233fb1abc17bae76ab4c3970b673b819ac77de74c98956181ca1e4d993ab"
     },
     "dependencies": {
       "path": "packaging/gecko-esr/DEPENDENCIES.md",
@@ -22,7 +22,7 @@
     },
     "review": {
       "path": "packaging/gecko-esr/REPRODUCIBLE-BUILDS.md",
-      "sha256": "352b0917ca6e63ddb507dc48d83436baa7bc4a9f5a41c663a8eda16c4f6d9dbe"
+      "sha256": "971709c533abcdeddd4b36b262d0e09f1b62bfe66a903d3900656d7fcc447724"
     },
     "securityUpdates": {
       "path": "packaging/gecko-esr/SECURITY-MAINTENANCE.md",
@@ -37,7 +37,7 @@
       "sha256": "46929fd5682693325e6da602042c6ec5e90bb758c099dd3c023ab917dbf87793"
     }
   },
-  "independentRuntimeTreeSha256": "73a076a89e08a70ec4986a31ca8fdbc7bbe88dd76ca27568c47c922ca62bee78",
+  "independentRuntimeTreeSha256": "46ab3f20b9d95597b1dc15f62b4a452dc287411ba7b1f672f405cfb712a36035",
   "productionEligible": true,
   "runtimeFiles": {
     "application.ini": {
@@ -207,8 +207,8 @@
     },
     "libxul.so": {
       "mode": 493,
-      "sha256": "acdc14a69dfff8193c58fc36b430154c6dea4d70b10cd5cac687a3e0f90c1a2a",
-      "size": 183393224
+      "sha256": "6ababd7adae4260800334a3b566f4a1267ac14bd54488bef97fde7068caed57a",
+      "size": 183403592
     },
     "modules/AppConstants.sys.mjs": {
       "mode": 420,

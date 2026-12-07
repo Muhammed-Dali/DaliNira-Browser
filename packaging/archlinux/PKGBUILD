@@ -94,7 +94,7 @@ source=("${pkgname}-${pkgver}.tar.gz::https://github.com/Muhammed-Dali/DaliNira-
         "${_geckoruntime}")
 noextract=("${_geckoruntime}")
 sha256sums=('SKIP'
-            '9d369344825f670eec8762e410c0746a228f06c25cc2794c8b0d0b4ba39f95c2')
+            '87c66779c694200a76a833558a155c5b129d5f540f980a569edaca8ffcae1468')
 
 prepare() {
   python3 "${srcdir}/DaliNira-Browser-${pkgver}/tools/extract_gecko_runtime.py" \

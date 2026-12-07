@@ -1,19 +1,19 @@
 {
-  "builderId": "github-actions-ubuntu-24.04-run-47004266931-attempt-1",
+  "builderId": "github-actions-ubuntu-24.04-run-47713440614-attempt-1",
   "ci": {
-    "commitSha": "3499365e03c6c36a986c647e496a9a2ec7c46f75",
+    "commitSha": "b0691993dda2591c2e084596257441bbe1135ea9",
     "repository": "Muhammed-Dali/DaliNira-Browser",
     "runAttempt": "1",
-    "runId": "47004266931",
+    "runId": "47713440614",
     "runnerArch": "X64",
-    "runnerName": "GitHub Actions 1000002727",
+    "runnerName": "GitHub Actions 1000003051",
     "runnerOs": "Linux",
     "workflow": "Gecko ESR Independent Build B"
   },
-  "environmentId": "gha-47004266931-1-3499365e03c6c36a986c647e496a9a2ec7c46f75",
+  "environmentId": "gha-47713440614-1-b0691993dda2591c2e084596257441bbe1135ea9",
   "host": {
-    "kernel": "7.0.0-1020-azure",
-    "kernelVersion": "#21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:36:36 UTC 2026",
+    "kernel": "7.0.0-1018-aws",
+    "kernelVersion": "#19~24.04.1-Ubuntu SMP PREEMPT Thu Nov 12 17:17:32 UTC 2026",
     "machine": "x86_64",
     "osRelease": {
       "ID": "ubuntu",
@@ -27,6 +27,6 @@
     "runtime": "bwrap-unshare-net"
   },
   "label": "b",
-  "recordedAtUtc": "2026-12-03T00:35:06Z",
+  "recordedAtUtc": "2026-12-06T23:02:48Z",
   "schema": 1
 }
