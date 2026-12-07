@@ -31,7 +31,6 @@
   "audio.night_reset": "Gece Modunu Sıfırla",
   "audio.param_night_strength": "Güç",
   "audio.module_loudness": "Kısık Ses Telafisi",
-  "audio.loudness_desc": "Sayfanın sesini kıstıkça tonu Sony WF-1000XM4 bas eğrisine yaklaştırır. Tam seste etkisi yoktur; bilgisayarın ses düzeyini göremez. Güç 50 iken olağan, 100 iken en güçlüdür.",
   "audio.module_parametric": "Parametrik EQ (PEQ)",
   "audio.parametric_desc": "6 bantlı parametrik EQ: her bant için filtre tipi, frekans, kazanç ve Q.",
   "audio.parametric_enable": "Parametrik EQ’yu etkinleştir",

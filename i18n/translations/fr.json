@@ -31,7 +31,6 @@
   "audio.night_reset": "Réinitialiser le mode nuit",
   "audio.param_night_strength": "Intensité",
   "audio.module_loudness": "Écoute à faible volume",
-  "audio.loudness_desc": "Plus vous baissez le volume de la page, plus le son se rapproche de la courbe de basses du Sony WF-1000XM4. Sans effet à plein volume ; le volume de l’ordinateur n’est pas visible. 50 % est le réglage normal, 100 % le plus fort.",
   "audio.module_parametric": "Égaliseur paramétrique (PEQ)",
   "audio.parametric_desc": "Égaliseur paramétrique à 6 bandes : type de filtre, fréquence, gain et Q pour chaque bande.",
   "audio.parametric_enable": "Activer l’égaliseur paramétrique",

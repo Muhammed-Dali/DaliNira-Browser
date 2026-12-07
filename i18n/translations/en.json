@@ -31,7 +31,6 @@
   "audio.night_reset": "Reset Night Mode",
   "audio.param_night_strength": "Strength",
   "audio.module_loudness": "Quiet Listening",
-  "audio.loudness_desc": "As you turn the page volume down, moves the tone toward the Sony WF-1000XM4 bass curve. No effect at full volume; it cannot see the computer volume. 50% is the normal setting, 100% the strongest.",
   "audio.module_parametric": "Parametric EQ (PEQ)",
   "audio.parametric_desc": "6-band parametric EQ: filter type, frequency, gain and Q for each band.",
   "audio.parametric_enable": "Enable parametric EQ",
