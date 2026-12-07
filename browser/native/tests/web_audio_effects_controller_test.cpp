@@ -596,7 +596,13 @@ int main(int argc, char *argv[]) {
         || bassEnhancerToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-bass-enhancer-header")
         || autoGainToggle->text() != QStringLiteral("Etkinleştir")
         || autoGainToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-auto-gain-header")
-        || stack->count() != 10 || navigation->count() != 10) return 1;
+        || stack->count() != 11 || navigation->count() != 11) return 1;
+    auto *dialogueToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-dialogue-toggle"));
+    const QList<QDial *> dialogueDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-dialogue-dial"));
+    if (!dialogueToggle || dialogueToggle->isChecked() || dialogueDials.size() != 1
+        || dialogueToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-dialogue-header")
+        || stack->widget(10)->findChild<QCheckBox *>(QStringLiteral("audio-effects-dialogue-toggle")) != dialogueToggle)
+      return 1;
     auto *levellingToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-levelling-toggle"));
     const QList<QDial *> levellingDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-levelling-dial"));
     if (!levellingToggle || levellingToggle->isChecked() || levellingDials.size() != 2
@@ -886,6 +892,18 @@ int main(int argc, char *argv[]) {
     resets[1]->click();
     if (!controller.nightEnabled() || controller.nightStrengthPercent() != 50.0) return 1;
     controller.setNightEnabled(false);
+
+    // Dialogue page: the switch and the strength dial drive the controller.
+    navigation->setCurrentRow(10);
+    dialogueToggle->click();
+    dialogueDials[0]->setValue(75);  // strength, percent
+    if (stack->currentIndex() != 10 || !controller.dialogueEnabled() || controller.dialogueStrengthPercent() != 75.0)
+      return 1;
+    auto *dialogueReset = stack->widget(10)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    if (!dialogueReset) return 1;
+    dialogueReset->click();
+    if (!controller.dialogueEnabled() || controller.dialogueStrengthPercent() != 50.0) return 1;
+    controller.setDialogueEnabled(false);
   }
   {
     // EQ preset browsing is transactional: live preview cannot leak into the

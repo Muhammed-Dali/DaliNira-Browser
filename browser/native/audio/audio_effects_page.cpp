@@ -66,12 +66,13 @@ QString nameArg(const char *nameOrKey) {
   const QString value = QString::fromUtf8(nameOrKey);
   return value.startsWith(QLatin1String("audio.")) ? QLatin1Char('@') + value : value;
 }
-constexpr std::array<ModuleDefinition, 10> kModules = {{
+constexpr std::array<ModuleDefinition, 11> kModules = {{
     {"output", "audio.module_output"}, {"eq32", "audio.module_eq32"},
     {"reverb", "audio.reverb_heading"}, {"compressor", "audio.module_compressor"},
     {"limiter", "audio.limiter"}, {"bassboost", "audio.module_bass_booster"},
     {"autogain", "audio.auto_gain"}, {"crossfeed", "audio.module_crossfeed"},
-    {"exciter", "audio.module_exciter"}, {"levelling", "audio.module_levelling_night"}
+    {"exciter", "audio.module_exciter"}, {"levelling", "audio.module_levelling_night"},
+    {"dialogue", "audio.module_dialogue"}
 }};
 
 QIcon moduleIcon(const char *id) {
@@ -341,6 +342,7 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
   createCrossfeedPage();
   createExciterPage();
   createLevellingPage();
+  createDialoguePage();
   bodyLayout->addWidget(navigation_);
   bodyLayout->addWidget(pages_, 1);
   root->addWidget(body, 1);
@@ -410,7 +412,7 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QWidget#audio-effects-limiter-content, QWidget#audio-effects-limiter-controls,
     QWidget#audio-effects-bass-enhancer-content, QWidget#audio-effects-bass-enhancer-controls,
     QWidget#audio-effects-auto-gain-content, QWidget#audio-effects-auto-gain-controls,
-    QWidget#audio-effects-crossfeed-content, QWidget#audio-effects-crossfeed-controls, QWidget#audio-effects-exciter-content, QWidget#audio-effects-levelling-content, QWidget#audio-effects-night-content, QWidget#audio-effects-exciter-controls, QWidget#audio-effects-levelling-controls, QWidget#audio-effects-night-controls { background: #050708; }
+    QWidget#audio-effects-crossfeed-content, QWidget#audio-effects-crossfeed-controls, QWidget#audio-effects-exciter-content, QWidget#audio-effects-levelling-content, QWidget#audio-effects-dialogue-content, QWidget#audio-effects-night-content, QWidget#audio-effects-exciter-controls, QWidget#audio-effects-levelling-controls, QWidget#audio-effects-dialogue-controls, QWidget#audio-effects-night-controls { background: #050708; }
     QFrame#audio-effects-card { background: #0e151a; border: 1px solid #1b5362; border-radius: 12px; }
     QLabel#audio-effects-title { font-size: 24px; font-weight: 700; color: #f3f5f7; }
     QLabel#audio-effects-subtitle, QLabel#audio-effects-detail { color: #9caab4; font-size: 12px; }
@@ -473,14 +475,14 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QPushButton#audio-effects-bass-enhancer-deep { color: #d8e1ec; background: #111b20; border: 1px solid #245b69; border-radius: 8px; padding: 8px 16px; font-weight: 650; }
     QPushButton#audio-effects-bass-enhancer-deep:hover { background: #15303a; border-color: #39bada; }
     QPushButton#audio-effects-bass-enhancer-deep[active="true"] { color: #ecfbff; background: #0d5367; border-color: #32cbed; }
-    QFrame#audio-effects-auto-gain-header, QFrame#audio-effects-crossfeed-header, QFrame#audio-effects-exciter-header, QFrame#audio-effects-levelling-header, QFrame#audio-effects-night-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
-    QFrame#audio-effects-auto-gain-icon, QFrame#audio-effects-crossfeed-icon, QFrame#audio-effects-exciter-icon, QFrame#audio-effects-levelling-icon, QFrame#audio-effects-night-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
-    QLabel#audio-effects-auto-gain-icon-glyph, QLabel#audio-effects-crossfeed-icon-glyph, QLabel#audio-effects-exciter-icon-glyph, QLabel#audio-effects-levelling-icon-glyph, QLabel#audio-effects-night-icon-glyph { color: #ffffff; font-size: 24px; font-weight: 700; }
-    QLabel#audio-effects-auto-gain-title, QLabel#audio-effects-crossfeed-title, QLabel#audio-effects-exciter-title, QLabel#audio-effects-levelling-title, QLabel#audio-effects-night-title { font-size: 24px; font-weight: 700; color: #f4f7fa; }
-    QLabel#audio-effects-auto-gain-subtitle, QLabel#audio-effects-crossfeed-subtitle, QLabel#audio-effects-exciter-subtitle, QLabel#audio-effects-levelling-subtitle, QLabel#audio-effects-night-subtitle { color: #aab7c1; font-size: 12px; }
-    QDial#audio-effects-auto-gain-dial, QDial#audio-effects-crossfeed-dial, QDial#audio-effects-exciter-dial, QDial#audio-effects-levelling-dial, QDial#audio-effects-night-dial { background: #272727; border: 5px solid #333333; border-radius: 64px; }
-    QLabel#audio-effects-auto-gain-value, QLabel#audio-effects-crossfeed-value, QLabel#audio-effects-exciter-value, QLabel#audio-effects-levelling-value, QLabel#audio-effects-night-value { color: #f3f6f8; font-size: 15px; font-weight: 700; }
-    QLabel#audio-effects-auto-gain-label, QLabel#audio-effects-crossfeed-label, QLabel#audio-effects-exciter-label, QLabel#audio-effects-levelling-label, QLabel#audio-effects-night-label { color: #9ba7af; font-size: 11px; }
+    QFrame#audio-effects-auto-gain-header, QFrame#audio-effects-crossfeed-header, QFrame#audio-effects-exciter-header, QFrame#audio-effects-levelling-header, QFrame#audio-effects-dialogue-header, QFrame#audio-effects-night-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
+    QFrame#audio-effects-auto-gain-icon, QFrame#audio-effects-crossfeed-icon, QFrame#audio-effects-exciter-icon, QFrame#audio-effects-levelling-icon, QFrame#audio-effects-dialogue-icon, QFrame#audio-effects-night-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
+    QLabel#audio-effects-auto-gain-icon-glyph, QLabel#audio-effects-crossfeed-icon-glyph, QLabel#audio-effects-exciter-icon-glyph, QLabel#audio-effects-levelling-icon-glyph, QLabel#audio-effects-dialogue-icon-glyph, QLabel#audio-effects-night-icon-glyph { color: #ffffff; font-size: 24px; font-weight: 700; }
+    QLabel#audio-effects-auto-gain-title, QLabel#audio-effects-crossfeed-title, QLabel#audio-effects-exciter-title, QLabel#audio-effects-levelling-title, QLabel#audio-effects-dialogue-title, QLabel#audio-effects-night-title { font-size: 24px; font-weight: 700; color: #f4f7fa; }
+    QLabel#audio-effects-auto-gain-subtitle, QLabel#audio-effects-crossfeed-subtitle, QLabel#audio-effects-exciter-subtitle, QLabel#audio-effects-levelling-subtitle, QLabel#audio-effects-dialogue-subtitle, QLabel#audio-effects-night-subtitle { color: #aab7c1; font-size: 12px; }
+    QDial#audio-effects-auto-gain-dial, QDial#audio-effects-crossfeed-dial, QDial#audio-effects-exciter-dial, QDial#audio-effects-levelling-dial, QDial#audio-effects-dialogue-dial, QDial#audio-effects-night-dial { background: #272727; border: 5px solid #333333; border-radius: 64px; }
+    QLabel#audio-effects-auto-gain-value, QLabel#audio-effects-crossfeed-value, QLabel#audio-effects-exciter-value, QLabel#audio-effects-levelling-value, QLabel#audio-effects-dialogue-value, QLabel#audio-effects-night-value { color: #f3f6f8; font-size: 15px; font-weight: 700; }
+    QLabel#audio-effects-auto-gain-label, QLabel#audio-effects-crossfeed-label, QLabel#audio-effects-exciter-label, QLabel#audio-effects-levelling-label, QLabel#audio-effects-dialogue-label, QLabel#audio-effects-night-label { color: #9ba7af; font-size: 11px; }
     QFrame#audio-effects-auto-gain-presets { background: #0b0e10; border: 1px solid #12181c; border-radius: 12px; }
     QLabel#audio-effects-auto-gain-presets-title { color: #d8e0e5; font-size: 13px; font-weight: 700; }
     QPushButton#audio-effects-auto-gain-preset { color: #d8e1ec; background: #202838; border: 1px solid #4b5970; border-radius: 8px; padding: 9px 16px; font-weight: 600; }
@@ -2013,6 +2015,88 @@ void AudioEffectsPage::createLevellingPage() {
   });
 }
 
+void AudioEffectsPage::createDialoguePage() {
+  auto *scroll = new QScrollArea(pages_);
+  scroll->setObjectName(QStringLiteral("audio-effects-content-scroll"));
+  scroll->setWidgetResizable(true);
+  auto *content = new QWidget(scroll);
+  content->setObjectName(QStringLiteral("audio-effects-dialogue-content"));
+  content->setMinimumWidth(660);
+  auto *layout = new QVBoxLayout(content);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
+
+  auto *header = new QFrame(content);
+  header->setObjectName(QStringLiteral("audio-effects-dialogue-header"));
+  auto *headerLayout = new QHBoxLayout(header);
+  headerLayout->setContentsMargins(20, 15, 20, 15);
+  headerLayout->setSpacing(10);
+  auto *icon = new QFrame(header);
+  icon->setObjectName(QStringLiteral("audio-effects-dialogue-icon"));
+  icon->setFixedSize(54, 54);
+  auto *iconLayout = new QVBoxLayout(icon);
+  iconLayout->setContentsMargins(0, 0, 0, 0);
+  auto *glyph = label({}, icon, QStringLiteral("audio-effects-dialogue-icon-glyph"));
+  glyph->setPixmap(moduleIcon("dialogue").pixmap(30, 30));
+  glyph->setAlignment(Qt::AlignCenter);
+  iconLayout->addWidget(glyph);
+  auto *heading = new QVBoxLayout;
+  heading->setSpacing(4);
+  heading->addWidget(label(I18n::text(QStringLiteral("audio.module_dialogue")), header,
+                           QStringLiteral("audio-effects-dialogue-title")));
+  heading->addWidget(label(I18n::text(QStringLiteral("audio.dialogue_desc")), header,
+                           QStringLiteral("audio-effects-dialogue-subtitle")));
+  auto *toggle = new GlowToggleSwitch(I18n::text(QStringLiteral("common.enable")), header);
+  toggle->setObjectName(QStringLiteral("audio-effects-dialogue-toggle"));
+  toggle->setAccessibleName(I18n::text(QStringLiteral("audio.dialogue_enable")));
+  moduleToggles_.insert(QStringLiteral("dialogue"), toggle);
+  headerLayout->addWidget(icon);
+  headerLayout->addLayout(heading, 1);
+  headerLayout->addWidget(toggle, 0, Qt::AlignTop | Qt::AlignRight);
+  layout->addWidget(header);
+
+  auto *controls = new QWidget(content);
+  controls->setObjectName(QStringLiteral("audio-effects-dialogue-controls"));
+  auto *controlsLayout = new QVBoxLayout(controls);
+  controlsLayout->setContentsMargins(20, 28, 20, 24);
+  controlsLayout->setSpacing(6);
+  const QString strength = I18n::text(QStringLiteral("audio.param_dialogue_strength"));
+  auto *dial = new EffectDial(EffectDial::Style::Reverb, controls);
+  dial->setObjectName(QStringLiteral("audio-effects-dialogue-dial"));
+  dial->setRange(0, 100);
+  dial->setSingleStep(5);
+  dial->setPageStep(10);
+  dial->setFixedSize(124, 124);
+  dial->setAccessibleName(strength);
+  dial->refreshColor();
+  dialogueDial_ = dial;
+  dialogueValue_ = label({}, controls, QStringLiteral("audio-effects-dialogue-value"));
+  dialogueValue_->setAlignment(Qt::AlignCenter);
+  auto *title = label(strength, controls, QStringLiteral("audio-effects-dialogue-label"));
+  title->setAlignment(Qt::AlignCenter);
+  auto *reset = new QPushButton(I18n::text(QStringLiteral("common.reset")), controls);
+  reset->setObjectName(QStringLiteral("audio-effects-reset"));
+  reset->setAccessibleName(I18n::text(QStringLiteral("audio.dialogue_reset")));
+  controlsLayout->addWidget(dial, 0, Qt::AlignHCenter);
+  controlsLayout->addWidget(dialogueValue_);
+  controlsLayout->addWidget(title);
+  controlsLayout->addWidget(reset, 0, Qt::AlignLeft);
+  controlsLayout->addStretch();
+  layout->addWidget(controls, 1);
+  scroll->setWidget(content);
+  pages_->addWidget(scroll);
+
+  connect(toggle, &QCheckBox::toggled, this, [this](bool checked) {
+    if (controller_) controller_->setDialogueEnabled(checked);
+  });
+  connect(dial, &QDial::valueChanged, this, [this](int value) {
+    if (controller_) controller_->setDialogueStrengthPercent(value);
+  });
+  connect(reset, &QPushButton::clicked, this, [this] {
+    if (controller_) controller_->resetDialogue();
+  });
+}
+
 void AudioEffectsPage::updateFromController() {
   if (!controller_) return;
   const WebAudioEffectsController::Status status = controller_->status();
@@ -2209,6 +2293,12 @@ void AudioEffectsPage::updateFromController() {
     nightDial_->setValue(qRound(controller_->nightStrengthPercent()));
     if (auto *effectDial = dynamic_cast<EffectDial *>(nightDial_)) effectDial->refreshColor();
     nightValue_->setText(QStringLiteral("%1%").arg(controller_->nightStrengthPercent(), 0, 'f', 0));
+  }
+  if (dialogueDial_ && dialogueValue_) {
+    const QSignalBlocker block(dialogueDial_);
+    dialogueDial_->setValue(qRound(controller_->dialogueStrengthPercent()));
+    if (auto *effectDial = dynamic_cast<EffectDial *>(dialogueDial_)) effectDial->refreshColor();
+    dialogueValue_->setText(QStringLiteral("%1%").arg(controller_->dialogueStrengthPercent(), 0, 'f', 0));
   }
   const struct { int position; QString text; } exciterState[] = {
       {qRound(controller_->exciterAmountPercent()),

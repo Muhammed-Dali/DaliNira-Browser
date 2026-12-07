@@ -123,6 +123,7 @@ constexpr auto kCrossfeedModuleId = "crossfeed";
 constexpr auto kExciterModuleId = "exciter";
 constexpr auto kLevellingModuleId = "levelling";
 constexpr auto kNightModuleId = "night";
+constexpr auto kDialogueModuleId = "dialogue";
 
 double finiteClamped(double value, double minimum, double maximum, double fallback) {
   return std::clamp(std::isfinite(value) ? value : fallback, minimum, maximum);
@@ -203,7 +204,7 @@ const QStringList &moduleEnableIds() {
       QStringLiteral("reverb"), QStringLiteral("compressor"), QStringLiteral("limiter"),
       QStringLiteral("bassboost"), QStringLiteral("autogain"), QStringLiteral("crossfeed"),
       QStringLiteral("exciter"), QStringLiteral("levelling"),
-      QStringLiteral("night"),
+      QStringLiteral("night"), QStringLiteral("dialogue"),
   };
   return ids;
 }
@@ -433,6 +434,9 @@ WebAudioEffectsController::WebAudioEffectsController(QObject *parent, bool persi
   nightStrengthPercent_ = finiteClamped(
       settings.value(QStringLiteral("audioEffects/web/night/strengthPercent"), 50.0).toDouble(),
       0.0, 100.0, 50.0);
+  dialogueStrengthPercent_ = finiteClamped(
+      settings.value(QStringLiteral("audioEffects/web/dialogue/strengthPercent"), 50.0).toDouble(),
+      0.0, 100.0, 50.0);
   status_.enabled = enabled_;
   status_.detail = I18n::text(QStringLiteral("audio.status_waiting_media"));
   status_.detailKey = QStringLiteral("audio.status_waiting_media");
@@ -506,6 +510,10 @@ bool WebAudioEffectsController::levellingEnabled() const {
 
 bool WebAudioEffectsController::nightEnabled() const {
   return moduleEnabled(QLatin1String(kNightModuleId));
+}
+
+bool WebAudioEffectsController::dialogueEnabled() const {
+  return moduleEnabled(QLatin1String(kDialogueModuleId));
 }
 
 bool WebAudioEffectsController::exciterEnabled() const {
@@ -1360,6 +1368,24 @@ void WebAudioEffectsController::resetNight() {
   setNightStrengthPercent(50.0);
 }
 
+void WebAudioEffectsController::setDialogueEnabled(bool enabled) {
+  setModuleEnabled(QLatin1String(kDialogueModuleId), enabled);
+}
+
+void WebAudioEffectsController::setDialogueStrengthPercent(double value) {
+  const double next = finiteClamped(value, 0.0, 100.0, 50.0);
+  if (qFuzzyCompare(dialogueStrengthPercent_ + 1.0, next + 1.0)) return;
+  dialogueStrengthPercent_ = next;
+  schedulePersist();
+  scheduleApply();
+  emit stateChanged();
+}
+
+void WebAudioEffectsController::resetDialogue() {
+  // Reset owns only the strength, not whether the effect is switched on.
+  setDialogueStrengthPercent(50.0);
+}
+
 void WebAudioEffectsController::setExciterEnabled(bool enabled) {
   setModuleEnabled(QLatin1String(kExciterModuleId), enabled);
 }
@@ -1467,6 +1493,7 @@ void WebAudioEffectsController::persist() {
   settings.setValue(QStringLiteral("audioEffects/web/levelling/targetDb"), levellingTargetDb_);
   settings.setValue(QStringLiteral("audioEffects/web/levelling/maxGainDb"), levellingMaxGainDb_);
   settings.setValue(QStringLiteral("audioEffects/web/night/strengthPercent"), nightStrengthPercent_);
+  settings.setValue(QStringLiteral("audioEffects/web/dialogue/strengthPercent"), dialogueStrengthPercent_);
   settings.sync();
 }
 
@@ -1597,6 +1624,10 @@ QJsonObject WebAudioEffectsController::audioConfiguration(bool bootstrap) const 
       {QStringLiteral("enabled"), nightEnabled()},
       {QStringLiteral("strengthPercent"), nightStrengthPercent_},
   };
+  const QJsonObject dialogueConfig{
+      {QStringLiteral("enabled"), dialogueEnabled()},
+      {QStringLiteral("strengthPercent"), dialogueStrengthPercent_},
+  };
   const QString policyModeStr = policyMode_ == dalinira::PerformancePolicyMode::MemorySaver
       ? QStringLiteral("memory_saver")
       : (policyMode_ == dalinira::PerformancePolicyMode::MaximumPerformance
@@ -1613,7 +1644,7 @@ QJsonObject WebAudioEffectsController::audioConfiguration(bool bootstrap) const 
     {"reverb", reverbConfig}, {"compressor", compressorConfig}, {"limiter", limiterConfig},
     {"bassEnhancer", bassEnhancerConfig}, {"autoGain", autoGainConfig}, {"crossfeed", crossfeedConfig},
     {"exciter", exciterConfig}, {"levelling", levellingConfig},
-    {"night", nightConfig},
+    {"night", nightConfig}, {"dialogue", dialogueConfig},
     {"policyMode", policyModeStr}, {"panelVisible", panelVisible_}, {"activeSubpanel", activeSubpanelId_}};
 }
 
@@ -1655,7 +1686,8 @@ QString WebAudioEffectsController::parameterUpdateScript() const {
       crossfeed: %21,
       exciter: %22,
       levelling: %23,
-      night: %24
+      night: %24,
+      dialogue: %25
     };
     const root = window.__DALINIRA_WEB_DALI_OUTPUT__;
     if (!root || !root.processMedia) {
@@ -1700,7 +1732,8 @@ QString WebAudioEffectsController::parameterUpdateScript() const {
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("crossfeed")).toObject()).toJson(QJsonDocument::Compact)))
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("exciter")).toObject()).toJson(QJsonDocument::Compact)))
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("levelling")).toObject()).toJson(QJsonDocument::Compact)))
-      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("night")).toObject()).toJson(QJsonDocument::Compact)));
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("night")).toObject()).toJson(QJsonDocument::Compact)))
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("dialogue")).toObject()).toJson(QJsonDocument::Compact)));
 }
 
 QString WebAudioEffectsController::equalizerBandUpdateScript(int index) const {
@@ -1807,7 +1840,8 @@ QString WebAudioEffectsController::buildInjectionScript() const {
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("crossfeed")).toObject()).toJson(QJsonDocument::Compact)))
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("exciter")).toObject()).toJson(QJsonDocument::Compact)))
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("levelling")).toObject()).toJson(QJsonDocument::Compact)))
-      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("night")).toObject()).toJson(QJsonDocument::Compact)));
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("night")).toObject()).toJson(QJsonDocument::Compact)))
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("dialogue")).toObject()).toJson(QJsonDocument::Compact)));
 }
 
 namespace {

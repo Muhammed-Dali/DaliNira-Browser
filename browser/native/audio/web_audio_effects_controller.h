@@ -129,6 +129,8 @@ class WebAudioEffectsController final : public QObject {
   double levellingMaxGainDb() const { return levellingMaxGainDb_; }
   bool nightEnabled() const;
   double nightStrengthPercent() const { return nightStrengthPercent_; }
+  bool dialogueEnabled() const;
+  double dialogueStrengthPercent() const { return dialogueStrengthPercent_; }
   dalinira::PerformancePolicyMode performancePolicyMode() const { return policyMode_; }
   bool isPanelVisible() const { return panelVisible_; }
   QString activeSubpanelId() const { return activeSubpanelId_; }
@@ -222,6 +224,9 @@ class WebAudioEffectsController final : public QObject {
   void setNightEnabled(bool enabled);
   void setNightStrengthPercent(double value);
   void resetNight();
+  void setDialogueEnabled(bool enabled);
+  void setDialogueStrengthPercent(double value);
+  void resetDialogue();
   void setPerformancePolicyMode(dalinira::PerformancePolicyMode mode);
   void setPanelVisible(bool visible, const QString &activeSubpanelId = QString());
   void applyToAllWebViews();
@@ -339,6 +344,7 @@ class WebAudioEffectsController final : public QObject {
   double levellingTargetDb_ = -16.0;
   double levellingMaxGainDb_ = 12.0;
   double nightStrengthPercent_ = 50.0;
+  double dialogueStrengthPercent_ = 50.0;
   dalinira::PerformancePolicyMode policyMode_ = dalinira::PerformancePolicyMode::Balanced;
   bool panelVisible_ = false;
   QString activeSubpanelId_;

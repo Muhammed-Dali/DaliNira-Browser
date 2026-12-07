@@ -50,6 +50,7 @@ const config={enabled:true,forceRefresh:true,outputPreampDb:-24,bands:Array(32).
   exciter:{enabled:false,amountPercent:40,frequencyHz:3000,mixPercent:30},
   levelling:{enabled:false,targetDb:-16,maxGainDb:12},
   night:{enabled:false,strengthPercent:50},
+  dialogue:{enabled:false,strengthPercent:50},
   policyMode:'balanced',panelVisible:false,activeSubpanel:''};
 assert.equal(context.api.newTabAudioBootstrap,null);
 browser.browsingContext.id=123;
@@ -83,7 +84,7 @@ console.log('PASS: crossfeed schema is bounded and closed');
 // builds nothing while it is off (fake Web Audio).
 const template=readFileSync(new URL('../audio/resources/audio_effects_runtime.js.in',import.meta.url),'utf8');
 const body=template.replace(/'%(23|25)'/g,'%$1').replace(/%26/g,'').replace(/%([1-9][0-9]*)/g,(_,n)=>'slot['+n+']');
-async function runtimeWith(crossfeedConfig,exciterConfig={enabled:false},levellingConfig={enabled:false},autoGainConfig={enabled:false},nightConfig={enabled:false}){
+async function runtimeWith(crossfeedConfig,exciterConfig={enabled:false},levellingConfig={enabled:false},autoGainConfig={enabled:false},nightConfig={enabled:false},dialogueConfig={enabled:false}){
   const edges=[],created=[];
   class Param{constructor(v=0){this.value=v;}cancelScheduledValues(){}setValueAtTime(v){this.value=v;}
     setTargetAtTime(v){this.value=v;}linearRampToValueAtTime(v){this.value=v;}}
@@ -104,7 +105,7 @@ async function runtimeWith(crossfeedConfig,exciterConfig={enabled:false},levelli
     autoGainTemplate:{fftSize:2048,detectorSmoothing:0.22,controlIntervalMs:60}};
   const slot={1:'',2:'',3:true,4:0,5:Array(32).fill(0),6:false,7:0,8:0,9:0,10:false,11:100,12:'',13:0,14:false,15:'',
     16:{enabled:false},17:'',18:{enabled:false},19:'',20:{enabled:true,ceilingDb:-1},21:{enabled:false},22:autoGainConfig,
-    23:'balanced',24:false,25:'',27:['youtube.com'],28:null,29:crossfeedConfig,30:exciterConfig,31:levellingConfig,32:nightConfig};
+    23:'balanced',24:false,25:'',27:['youtube.com'],28:null,29:crossfeedConfig,30:exciterConfig,31:levellingConfig,32:nightConfig,33:dialogueConfig};
   const sandbox=vm.createContext({window:{__DALINIRA_WEB_DALI_OUTPUT__:root,AudioContext:FakeContext},slot,URL,console,WeakMap,Set,
     location:{protocol:'https:',hostname:'www.youtube.com',href:'https://www.youtube.com/',origin:'https://www.youtube.com'},
     document:{documentElement:{contains:()=>true},querySelectorAll:()=>[element],addEventListener(){}},
@@ -307,3 +308,68 @@ console.log('PASS: night mode schema is bounded and closed');
   }
 }
 console.log('PASS: night mode circuit, levels, placement, live update and no boost (fake Web Audio)');
+
+// The stereo expander/balance stage must see two speaker channels: the raw
+// splitter would silence the right side of mono and drop the 5.1 centre.
+{
+  const {root,edges,created,graph}=await runtimeWith({enabled:false});
+  const before=created.length;
+  root.rebuildActiveGraph(graph,{...root.currentConfig,stereoExpanderPercent:150,spatialActive:true});
+  const split=created.slice(before).find(node=>node.kind==='splitter');
+  const input=edges.find(edge=>edge.to===split).from;
+  assert.equal(input.options.channelCount,2);
+  assert.equal(input.options.channelCountMode,'explicit');
+  assert.equal(input.options.channelInterpretation,'speakers');
+}
+console.log('PASS: stereo stage upmixes mono and downmixes surround before splitting');
+
+// Dialogue clarity: bounded schema, then the mid/side circuit.
+const dialogue={enabled:true,strengthPercent:50};
+const withDialogue=value=>({...config,dialogue:value});
+assert.equal(validator(withDialogue(dialogue),true),true);
+for(const bad of [{...dialogue,strengthPercent:101},{...dialogue,strengthPercent:-1},{...dialogue,enabled:1},
+  {...dialogue,source:'x'},{enabled:true},undefined])
+  assert.equal(validator(withDialogue(bad),true),false,JSON.stringify(bad));
+console.log('PASS: dialogue schema is bounded and closed');
+{
+  const off=await runtimeWith({enabled:false});
+  assert.equal(off.created.filter(node=>node.type==='peaking'&&node.frequency.value===2500).length,0);
+  assert.equal(off.root.needsGraphRebuild(off.graph,{...off.root.currentConfig,dialogue}),true);
+  const {root,edges,created,graph}=await runtimeWith(crossfeed,{enabled:false},{enabled:false},{enabled:false},
+    {enabled:false},dialogue);
+  const from=node=>edges.filter(edge=>edge.from===node);
+  const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-4,actual+' != '+expected);
+  const input=graph.dialogueInput,shelf=graph.dialogueShelf,peak=graph.dialoguePeak,side=graph.dialogueSide,
+    trim=graph.dialogueTrim;
+  assert.equal(input.options.channelCount,2);assert.equal(input.options.channelCountMode,'explicit');
+  assert.equal(input.options.channelInterpretation,'speakers');
+  assert.equal(shelf.type,'lowshelf');assert.equal(shelf.frequency.value,150);close(shelf.gain.value,-3);
+  assert.equal(peak.type,'peaking');assert.equal(peak.frequency.value,2500);assert.equal(peak.Q.value,0.9);
+  close(peak.gain.value,4);close(20*Math.log10(side.gain.value),-3);close(20*Math.log10(trim.gain.value),-1.5);
+  // Flat-filter transfer from each input channel to each output channel.
+  const split=from(input)[0].to;
+  const merger=from(trim).length&&edges.find(edge=>edge.to===trim).from;
+  const transfer=channel=>{
+    const out=[0,0];
+    const walk=(node,level)=>{for(const edge of from(node)){
+      if(edge.to===merger){out[edge.input]+=level;continue;}
+      walk(edge.to,level*(edge.to.kind==='gain'?edge.to.gain.value:1));}};
+    for(const edge of from(split).filter(item=>item.output===channel))
+      walk(edge.to,edge.to.kind==='gain'?edge.to.gain.value:1);
+    return out;
+  };
+  const width=Math.pow(10,-3/20);
+  close(transfer(0)[0],0.5+0.5*width);close(transfer(0)[1],0.5-0.5*width);
+  close(transfer(1)[0],0.5-0.5*width);close(transfer(1)[1],0.5+0.5*width);
+  // Placed before crossfeed.
+  const crossfeedInput=from(trim)[0].to;
+  assert.equal(from(crossfeedInput)[0].to.kind,'splitter');
+  assert.equal(root.needsGraphRebuild(graph,root.currentConfig),false);
+  assert.equal(root.needsGraphRebuild(graph,{...root.currentConfig,dialogue:{...dialogue,enabled:false}}),true);
+  root.applyEqParams(graph,{...root.currentConfig,dialogue:{enabled:true,strengthPercent:100}});
+  close(shelf.gain.value,-6);close(peak.gain.value,8);close(20*Math.log10(side.gain.value),-6);
+  close(20*Math.log10(trim.gain.value),-3);
+  root.applyEqParams(graph,{...root.currentConfig,dialogue:{enabled:true,strengthPercent:0}});
+  close(transfer(0)[0],1);close(transfer(0)[1],0);close(trim.gain.value,1);
+}
+console.log('PASS: dialogue circuit, mid/side signs, levels, placement and live update (fake Web Audio)');

@@ -67,6 +67,7 @@ export function configuration(value, bootstrap) {
       mixPercent: number(0, 100) }),
     levelling: v => record(v, { enabled: bool, targetDb: number(-24, -12), maxGainDb: number(0, 18) }),
     night: v => record(v, { enabled: bool, strengthPercent: number(0, 100) }),
+    dialogue: v => record(v, { enabled: bool, strengthPercent: number(0, 100) }),
     policyMode: v => ["memory_saver", "balanced", "maximum_performance"].includes(v), panelVisible: bool, activeSubpanel: shortString
   });
 }

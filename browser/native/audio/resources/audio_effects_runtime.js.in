@@ -53,6 +53,7 @@
     const exciter = %30;
     const levelling = %31;
     const night = %32;
+    const dialogue = %33;
 
     const root = window.__DALINIRA_WEB_DALI_OUTPUT__ = window.__DALINIRA_WEB_DALI_OUTPUT__ || {};
     root.graphs = root.graphs || new WeakMap();
@@ -286,6 +287,12 @@
       graph.nightCompressor = null;
       graph.nightTrim = null;
       graph.nightEnabled = false;
+      graph.dialogueInput = null;
+      graph.dialogueShelf = null;
+      graph.dialoguePeak = null;
+      graph.dialogueSide = null;
+      graph.dialogueTrim = null;
+      graph.dialogueEnabled = false;
       graph.moduleNodes = {};
     };
 
@@ -325,6 +332,9 @@
 
       const nightActive = !!(cfg && cfg.night && cfg.night.enabled);
       if (nightActive !== !!graph.nightEnabled) return true;
+
+      const dialogueActive = !!(cfg && cfg.dialogue && cfg.dialogue.enabled);
+      if (dialogueActive !== !!graph.dialogueEnabled) return true;
 
       const bassDb = Number(cfg && cfg.bassDb) || 0;
       const midDb = Number(cfg && cfg.midDb) || 0;
@@ -480,6 +490,26 @@
       root.smoothParam(graph.nightShelf.gain, params.bassDb, graph.ctx, 0.05);
       root.smoothParam(graph.nightCompressor.ratio, params.ratio, graph.ctx, 0.05);
       root.smoothParam(graph.nightTrim.gain, params.trim, graph.ctx, 0.05);
+    };
+
+    // Dialogue clarity: the centre (mid) loses rumble and gains presence while
+    // the sides step back. It is a tone and width change, not voice separation.
+    root.computeDialogueParams = root.computeDialogueParams || function(input) {
+      const raw = Number(input && input.strengthPercent);
+      const strength = Math.max(0, Math.min(100, Number.isFinite(raw) ? raw : 50)) / 100;
+      return { rumbleDb: -6 * strength, presenceDb: 8 * strength,
+               side: root.dbToGain(-6 * strength), trim: root.dbToGain(-3 * strength) };
+    };
+    root.applyDialogueParams = root.applyDialogueParams || function(graph, cfg, force) {
+      if (!graph || graph.bypass || !graph.dialogueSide) return;
+      const params = root.computeDialogueParams(cfg && cfg.dialogue);
+      const key = [params.rumbleDb, params.presenceDb, params.side, params.trim].join();
+      if (!force && graph._daliniraDialogue === key) return;
+      graph._daliniraDialogue = key;
+      root.smoothParam(graph.dialogueShelf.gain, params.rumbleDb, graph.ctx, 0.05);
+      root.smoothParam(graph.dialoguePeak.gain, params.presenceDb, graph.ctx, 0.05);
+      root.smoothParam(graph.dialogueSide.gain, params.side, graph.ctx, 0.014);
+      root.smoothParam(graph.dialogueTrim.gain, params.trim, graph.ctx, 0.014);
     };
 
     // Headphone crossfeed levels: a mono signal keeps its low-frequency level.
@@ -783,7 +813,13 @@
         nodes.push(stereoSplit, midL, midR, midSum, sideL, sideRInverted, sideSum,
                    stereoSideWidth, midToLeft, midToRight, sideToLeft, sideToRight, stereoMerge, split, gainL, gainR, merge);
 
-        previous.connect(stereoSplit);
+        // The splitter does not convert layouts: mono must reach both sides
+        // and surround must keep its centre first.
+        const stereoInput = new GainNode(ctx, { gain: 1, channelCount: 2, channelCountMode: 'explicit',
+                                                channelInterpretation: 'speakers' });
+        nodes.push(stereoInput);
+        previous.connect(stereoInput);
+        stereoInput.connect(stereoSplit);
         stereoSplit.connect(midL, 0); stereoSplit.connect(midR, 1); midL.connect(midSum); midR.connect(midSum);
         stereoSplit.connect(sideL, 0); stereoSplit.connect(sideRInverted, 1); sideL.connect(sideSum); sideRInverted.connect(sideSum);
         midSum.connect(midToLeft); midSum.connect(midToRight); sideSum.connect(stereoSideWidth);
@@ -799,6 +835,46 @@
       } else {
         graph.stereoSideWidth = null; graph.balanceGainL = null; graph.balanceGainR = null;
       }
+
+      // 7a. Dialogue Clarity - Lazy allocation (mid/side)
+      const dialogueCfg = cfg && cfg.dialogue;
+      if (dialogueCfg && dialogueCfg.enabled) {
+        const params = root.computeDialogueParams(dialogueCfg);
+        const input = new GainNode(ctx, { gain: 1, channelCount: 2, channelCountMode: 'explicit',
+                                          channelInterpretation: 'speakers' });
+        const split = new ChannelSplitterNode(ctx, { numberOfOutputs: 2 });
+        const mid = new GainNode(ctx, { gain: 1 });
+        const side = new GainNode(ctx, { gain: 1 });
+        const shelf = new BiquadFilterNode(ctx, { type: 'lowshelf', frequency: 150, gain: params.rumbleDb });
+        const peak = new BiquadFilterNode(ctx, { type: 'peaking', frequency: 2500, Q: 0.9, gain: params.presenceDb });
+        const width = new GainNode(ctx, { gain: params.side });
+        const invert = new GainNode(ctx, { gain: -1 });
+        const merge = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
+        const trim = new GainNode(ctx, { gain: params.trim });
+        nodes.push(input, split, mid, side, shelf, peak, width, invert, merge, trim);
+        previous.connect(input);
+        input.connect(split);
+        for (const channel of [0, 1]) {
+          const toMid = new GainNode(ctx, { gain: 0.5 });
+          const toSide = new GainNode(ctx, { gain: channel === 0 ? 0.5 : -0.5 });
+          nodes.push(toMid, toSide);
+          split.connect(toMid, channel); toMid.connect(mid);
+          split.connect(toSide, channel); toSide.connect(side);
+        }
+        mid.connect(shelf); shelf.connect(peak);
+        peak.connect(merge, 0, 0); peak.connect(merge, 0, 1);
+        side.connect(width);
+        width.connect(merge, 0, 0); width.connect(invert); invert.connect(merge, 0, 1);
+        merge.connect(trim);
+        previous = trim;
+        graph.dialogueInput = input; graph.dialogueShelf = shelf; graph.dialoguePeak = peak;
+        graph.dialogueSide = width; graph.dialogueTrim = trim;
+        graph.dialogueEnabled = true;
+      } else {
+        graph.dialogueInput = null; graph.dialogueShelf = null; graph.dialoguePeak = null;
+        graph.dialogueSide = null; graph.dialogueTrim = null; graph.dialogueEnabled = false;
+      }
+      graph._daliniraDialogue = '';
 
       // 7b. Headphone Crossfeed - Lazy allocation
       const crossfeedCfg = cfg && cfg.crossfeed;
@@ -1228,6 +1304,7 @@
       root.applyCrossfeedParams(graph, cfg, force);
       root.applyLevellingParams(graph, cfg);
       root.applyNightParams(graph, cfg, force);
+      root.applyDialogueParams(graph, cfg, force);
       root.applyAutoGainParams(graph, cfg, force);
       root.applyUserLimiterParams(graph, cfg, force);
     };
@@ -1666,7 +1743,7 @@
       bassDb: bassDb, midDb: midDb, trebleDb: trebleDb, toneActive: toneActive,
       stereoExpanderPercent: stereoExpanderPercent, balance: balance, spatialActive: spatialActive,
       reverb: reverb, compressor: compressor, limiter: limiter, bassEnhancer: bassEnhancer,
-      autoGain: autoGain, crossfeed: crossfeed, exciter: exciter, levelling: levelling, night: night, policyMode: policyMode, panelVisible: panelVisible, activeSubpanel: activeSubpanel
+      autoGain: autoGain, crossfeed: crossfeed, exciter: exciter, levelling: levelling, night: night, dialogue: dialogue, policyMode: policyMode, panelVisible: panelVisible, activeSubpanel: activeSubpanel
     });
   } catch (error) {
     return { ok: false, enabled: %3, mediaCount: 0, sampleRates: [], error: String(error && error.message ? error.message : error) };

@@ -314,6 +314,36 @@ int main(int argc, char *argv[]) {
   }
 
   {
+    // Dialogue clarity: off by default, bounded, persisted and delivered.
+    {
+      WebAudioEffectsController controller;
+      CHECK(!controller.dialogueEnabled() && controller.dialogueStrengthPercent() == 50.0);
+      controller.setDialogueStrengthPercent(150.0);
+      CHECK(controller.dialogueStrengthPercent() == 100.0);
+      controller.setDialogueStrengthPercent(65.0);
+      controller.setDialogueEnabled(true);
+      const QJsonObject config = controller.audioConfiguration().value("dialogue").toObject();
+      CHECK(config.size() == 2 && config.value("enabled").toBool() && config.value("strengthPercent").toDouble() == 65.0);
+      CHECK(controller.parameterUpdateScript().contains(QStringLiteral("\"strengthPercent\":65")));
+      CHECK(controller.injectionScript().contains(QStringLiteral("\"strengthPercent\":65")));
+    }
+    {
+      WebAudioEffectsController restored;
+      CHECK(restored.dialogueEnabled() && restored.dialogueStrengthPercent() == 65.0);
+      restored.resetDialogue();
+      CHECK(restored.dialogueEnabled() && restored.dialogueStrengthPercent() == 50.0);
+    }
+    QSettings settings;
+    settings.setValue(QStringLiteral("audioEffects/web/dialogue/strengthPercent"), QStringLiteral("nan"));
+    settings.sync();
+    WebAudioEffectsController damaged(nullptr, false);
+    CHECK(damaged.dialogueStrengthPercent() == 50.0);
+    settings.clear();
+    settings.sync();
+    std::cout << "[PASS] dialogue defaults, bounds, persistence, reset and delivery" << std::endl;
+  }
+
+  {
     // Effects off (the default): pages receive nothing at all.
     WebAudioEffectsController controller(nullptr, false);
     CHECK(!controller.enabled());

@@ -47,6 +47,7 @@ class AudioEffectsPage final : public QWidget {
   void createCrossfeedPage();
   void createExciterPage();
   void createLevellingPage();
+  void createDialoguePage();
   void updateFromController();
   void scheduleControllerSync();
   void updateCompressorMeterPolling();
@@ -144,6 +145,8 @@ class AudioEffectsPage final : public QWidget {
   std::array<QLabel *, 2> levellingValues_{};
   QDial *nightDial_ = nullptr;
   QLabel *nightValue_ = nullptr;
+  QDial *dialogueDial_ = nullptr;
+  QLabel *dialogueValue_ = nullptr;
   QTimer controllerSyncTimer_;
   QTimer compressorMeterTimer_;
   QTimer limiterMeterTimer_;
