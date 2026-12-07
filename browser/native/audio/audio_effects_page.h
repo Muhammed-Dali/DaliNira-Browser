@@ -48,6 +48,7 @@ class AudioEffectsPage final : public QWidget {
   void createExciterPage();
   void createLevellingPage();
   void createDialoguePage();
+  void createSiteProfilesPage();
   void updateFromController();
   void scheduleControllerSync();
   void updateCompressorMeterPolling();
@@ -147,6 +148,7 @@ class AudioEffectsPage final : public QWidget {
   QLabel *nightValue_ = nullptr;
   QDial *dialogueDial_ = nullptr;
   QLabel *dialogueValue_ = nullptr;
+  QHash<QString, QComboBox *> siteProfileCombos_;
   QTimer controllerSyncTimer_;
   QTimer compressorMeterTimer_;
   QTimer limiterMeterTimer_;

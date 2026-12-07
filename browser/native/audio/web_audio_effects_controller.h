@@ -227,12 +227,16 @@ class WebAudioEffectsController final : public QObject {
   void setDialogueEnabled(bool enabled);
   void setDialogueStrengthPercent(double value);
   void resetDialogue();
+  // Per-site profile: "general", "music", "film", "speech" or "off".
+  QString siteProfile(const QString &siteId) const;
+  void setSiteProfile(const QString &siteId, const QString &profile);
+  void resetSiteProfiles();
   void setPerformancePolicyMode(dalinira::PerformancePolicyMode mode);
   void setPanelVisible(bool visible, const QString &activeSubpanelId = QString());
   void applyToAllWebViews();
-  QString injectionScript(const QUrl &localPlayer = {}) const;
-  QJsonObject audioConfiguration(bool bootstrap = false) const;
-  QString parameterUpdateScript() const;
+  QString injectionScript(const QUrl &localPlayer = {}, const QUrl &pageUrl = {}) const;
+  QJsonObject audioConfiguration(bool bootstrap = false, const QUrl &pageUrl = {}) const;
+  QString parameterUpdateScript(const QUrl &pageUrl = {}) const;
   QString equalizerBandUpdateScript(int index) const;
 
  signals:
@@ -261,7 +265,7 @@ class WebAudioEffectsController final : public QObject {
   QString daliLimiterModuleSource() const { return moduleSource(LimiterModule); }
   QString daliBassEnhancerModuleSource() const { return moduleSource(BassEnhancerModule); }
   QString daliAutoGainModuleSource() const { return moduleSource(AutoGainModule); }
-  QString buildInjectionScript() const;
+  QString buildInjectionScript(const QUrl &pageUrl) const;
 
   void registerPage(const Page &page, const QUrl &initialUrl);
   void unregisterPage(const QObject *object);
@@ -272,6 +276,7 @@ class WebAudioEffectsController final : public QObject {
   void runInPage(const Page &page, dalinira::engine::AudioOperation operation, const QJsonObject &arguments,
                  const QString &script, std::function<void(const QVariant &)> callback = {});
   void applyToPage(const Page &page);
+  void applySiteProfilesNow();
   void applyEqualizerBandToPage(const Page &page, int index);
   void bootstrapPage(const Page &page);
   void updateAudioPolicyForPage(const Page &page, const QUrl &url);
@@ -345,6 +350,7 @@ class WebAudioEffectsController final : public QObject {
   double levellingMaxGainDb_ = 12.0;
   double nightStrengthPercent_ = 50.0;
   double dialogueStrengthPercent_ = 50.0;
+  QHash<QString, QString> siteProfiles_;  // only non-general
   dalinira::PerformancePolicyMode policyMode_ = dalinira::PerformancePolicyMode::Balanced;
   bool panelVisible_ = false;
   QString activeSubpanelId_;

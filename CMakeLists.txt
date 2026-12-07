@@ -753,6 +753,7 @@ set(DALINIRA_AUDIO_EFFECTS_ICONS
   browser/assets/audio-effects-icons/exciter.svg
   browser/assets/audio-effects-icons/levelling.svg
   browser/assets/audio-effects-icons/dialogue.svg
+  browser/assets/audio-effects-icons/siteprofiles.svg
 )
 qt_add_resources(dalinira-browser "audio_effects_icons"
   PREFIX "/audio-effects-icons" BASE browser/assets/audio-effects-icons

@@ -209,6 +209,14 @@ const QStringList &moduleEnableIds() {
   return ids;
 }
 
+const QStringList &siteProfileIds() {
+  static const QStringList ids{
+      QStringLiteral("general"), QStringLiteral("music"), QStringLiteral("film"),
+      QStringLiteral("speech"), QStringLiteral("off"),
+  };
+  return ids;
+}
+
 const ReverbPresetDefinition *reverbPresetDefinition(const QString &presetId) {
   const QString normalized = presetId.trimmed();
   const auto found = std::find_if(kReverbPresets.cbegin(), kReverbPresets.cend(), [&normalized](const ReverbPresetDefinition &preset) {
@@ -437,6 +445,11 @@ WebAudioEffectsController::WebAudioEffectsController(QObject *parent, bool persi
   dialogueStrengthPercent_ = finiteClamped(
       settings.value(QStringLiteral("audioEffects/web/dialogue/strengthPercent"), 50.0).toDouble(),
       0.0, 100.0, 50.0);
+  for (const QString &siteId : dalinira::audio::audioSiteIds()) {
+    const QString profile = settings.value(QStringLiteral("audioEffects/web/siteProfiles/") + siteId).toString();
+    if (siteProfileIds().contains(profile) && profile != QLatin1String("general"))
+      siteProfiles_.insert(siteId, profile);
+  }
   status_.enabled = enabled_;
   status_.detail = I18n::text(QStringLiteral("audio.status_waiting_media"));
   status_.detailKey = QStringLiteral("audio.status_waiting_media");
@@ -1386,6 +1399,41 @@ void WebAudioEffectsController::resetDialogue() {
   setDialogueStrengthPercent(50.0);
 }
 
+QString WebAudioEffectsController::siteProfile(const QString &siteId) const {
+  return siteProfiles_.value(siteId, QStringLiteral("general"));
+}
+
+void WebAudioEffectsController::setSiteProfile(const QString &siteId, const QString &profile) {
+  if (!dalinira::audio::audioSiteIds().contains(siteId) || !siteProfileIds().contains(profile) ||
+      siteProfile(siteId) == profile)
+    return;
+  if (profile == QLatin1String("general")) siteProfiles_.remove(siteId);
+  else siteProfiles_.insert(siteId, profile);
+  applySiteProfilesNow();
+}
+
+void WebAudioEffectsController::resetSiteProfiles() {
+  if (siteProfiles_.isEmpty()) return;
+  siteProfiles_.clear();
+  applySiteProfilesNow();
+}
+
+void WebAudioEffectsController::applySiteProfilesNow() {
+  schedulePersist();
+  emit stateChanged();
+  // Like the master switch: the next documents get the new bootstrap, open
+  // ones are updated (a page without the runtime asks for it).
+  prunePages();
+  forceFullReapply_ = true;
+  pendingEqualizerBands_.clear();
+  if (enabled_) {
+    applyToAllWebViews();
+    return;
+  }
+  for (const Page &page : std::as_const(pages_)) updateAudioPolicyForPage(page, pageUrl(page));
+  forceFullReapply_ = false;
+}
+
 void WebAudioEffectsController::setExciterEnabled(bool enabled) {
   setModuleEnabled(QLatin1String(kExciterModuleId), enabled);
 }
@@ -1427,7 +1475,8 @@ void WebAudioEffectsController::resetExciter() {
 void WebAudioEffectsController::applyToAllWebViews() {
   prunePages();
   for (const Page &page : std::as_const(pages_))
-    if (page.engine) page.engine->configureAudioBootstrap(audioConfiguration(true), authorizedLocalPlayer(page.object, pageUrl(page)));
+    if (page.engine) page.engine->configureAudioBootstrap(audioConfiguration(true, pageUrl(page)),
+                                                       authorizedLocalPlayer(page.object, pageUrl(page)));
   if (enabled_ && pendingEqualizerBands_.size() == 1) {
     const int index = *pendingEqualizerBands_.cbegin();
     pendingEqualizerBands_.clear();
@@ -1494,6 +1543,8 @@ void WebAudioEffectsController::persist() {
   settings.setValue(QStringLiteral("audioEffects/web/levelling/maxGainDb"), levellingMaxGainDb_);
   settings.setValue(QStringLiteral("audioEffects/web/night/strengthPercent"), nightStrengthPercent_);
   settings.setValue(QStringLiteral("audioEffects/web/dialogue/strengthPercent"), dialogueStrengthPercent_);
+  for (const QString &siteId : dalinira::audio::audioSiteIds())
+    settings.setValue(QStringLiteral("audioEffects/web/siteProfiles/") + siteId, siteProfile(siteId));
   settings.sync();
 }
 
@@ -1561,7 +1612,7 @@ QString WebAudioEffectsController::moduleSource(ModuleIndex index) const {
   return module.source;
 }
 
-QJsonObject WebAudioEffectsController::audioConfiguration(bool bootstrap) const {
+QJsonObject WebAudioEffectsController::audioConfiguration(bool bootstrap, const QUrl &pageUrl) const {
   Q_UNUSED(bootstrap);
   const QJsonObject reverbConfig{
       {QStringLiteral("enabled"), reverbEnabled()},
@@ -1636,7 +1687,7 @@ QJsonObject WebAudioEffectsController::audioConfiguration(bool bootstrap) const 
   const auto rounded = [](double value) { return QString::number(value, 'f', 2).toDouble(); };
   QJsonArray bands;
   for (double value : equalizerBands_) bands.append(value);
-  return {{"enabled", enabled_}, {"forceRefresh", forceFullReapply_},
+  QJsonObject config{{"enabled", enabled_}, {"forceRefresh", forceFullReapply_},
     {"outputPreampDb", rounded(preampDb_)}, {"bands", bands}, {"eqActive", isEqualizerActive()},
     {"bassDb", rounded(bassDb_)}, {"midDb", rounded(midDb_)}, {"trebleDb", rounded(trebleDb_)},
     {"toneActive", isToneActive()}, {"stereoExpanderPercent", rounded(stereoExpanderPercent_)},
@@ -1646,12 +1697,28 @@ QJsonObject WebAudioEffectsController::audioConfiguration(bool bootstrap) const 
     {"exciter", exciterConfig}, {"levelling", levellingConfig},
     {"night", nightConfig}, {"dialogue", dialogueConfig},
     {"policyMode", policyModeStr}, {"panelVisible", panelVisible_}, {"activeSubpanel", activeSubpanelId_}};
+  // A site profile decides levelling and dialogue clarity, or switches every
+  // effect off there. It never switches the master on or edits a setting.
+  const QString profile = siteProfile(dalinira::audio::audioSiteId(pageUrl));
+  if (profile == QLatin1String("off")) {
+    config.insert(QStringLiteral("enabled"), false);
+  } else if (profile != QLatin1String("general")) {
+    const auto force = [&config](const QString &module, bool on) {
+      QJsonObject object = config.value(module).toObject();
+      object.insert(QStringLiteral("enabled"), on);
+      config.insert(module, object);
+    };
+    force(QStringLiteral("levelling"), profile != QLatin1String("film"));
+    force(QStringLiteral("dialogue"), profile != QLatin1String("music"));
+  }
+  return config;
 }
 
-QString WebAudioEffectsController::parameterUpdateScript() const {
-  const QString enabledJson = enabled_ ? QStringLiteral("true") : QStringLiteral("false");
+QString WebAudioEffectsController::parameterUpdateScript(const QUrl &pageUrl) const {
   const QString forceRefreshJson = forceFullReapply_ ? QStringLiteral("true") : QStringLiteral("false");
-  const QJsonObject config = audioConfiguration(false);
+  const QJsonObject config = audioConfiguration(false, pageUrl);
+  const QString enabledJson = config.value(QStringLiteral("enabled")).toBool()
+      ? QStringLiteral("true") : QStringLiteral("false");
   const QString reverbConfigJson = QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("reverb")).toObject()).toJson(QJsonDocument::Compact));
   const QString compressorConfigJson = QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("compressor")).toObject()).toJson(QJsonDocument::Compact));
   const QString limiterConfigJson = QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("limiter")).toObject()).toJson(QJsonDocument::Compact));
@@ -1769,10 +1836,10 @@ QString WebAudioEffectsController::equalizerBandUpdateScript(int index) const {
       .arg(QString::number(equalizerBands_[index], 'f', 2));
 }
 
-QString WebAudioEffectsController::injectionScript(const QUrl &localPlayer) const {
-  const QString key = parameterUpdateScript();
+QString WebAudioEffectsController::injectionScript(const QUrl &localPlayer, const QUrl &pageUrl) const {
+  const QString key = parameterUpdateScript(pageUrl);
   if (injectionScriptCache_.isEmpty() || key != injectionScriptKey_) {
-    injectionScriptCache_ = buildInjectionScript();
+    injectionScriptCache_ = buildInjectionScript(pageUrl);
     injectionScriptKey_ = key;
   }
   if (localPlayer.isEmpty()) return injectionScriptCache_;
@@ -1782,7 +1849,7 @@ QString WebAudioEffectsController::injectionScript(const QUrl &localPlayer) cons
   return script;
 }
 
-QString WebAudioEffectsController::buildInjectionScript() const {
+QString WebAudioEffectsController::buildInjectionScript(const QUrl &pageUrl) const {
   ++diagnostics_.injectionBuilds;
   const QString outputModuleSource = daliModuleSource();
   const QString eqModuleSource = daliEqModuleSource();
@@ -1796,8 +1863,9 @@ QString WebAudioEffectsController::buildInjectionScript() const {
   const QString limiterModuleJson = jsonLiteral(limiterModuleSource);
   const QString bassEnhancerModuleJson = jsonLiteral(bassEnhancerModuleSource);
   const QString autoGainModuleJson = jsonLiteral(autoGainModuleSource);
-  const QString enabledJson = enabled_ ? QStringLiteral("true") : QStringLiteral("false");
-  const QJsonObject config = audioConfiguration(true);
+  const QJsonObject config = audioConfiguration(true, pageUrl);
+  const QString enabledJson = config.value(QStringLiteral("enabled")).toBool()
+      ? QStringLiteral("true") : QStringLiteral("false");
   const QString reverbConfigJson = QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("reverb")).toObject()).toJson(QJsonDocument::Compact));
   const QString compressorConfigJson = QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("compressor")).toObject()).toJson(QJsonDocument::Compact));
   const QString limiterConfigJson = QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("limiter")).toObject()).toJson(QJsonDocument::Compact));
@@ -2005,13 +2073,17 @@ void WebAudioEffectsController::applyToPage(const Page &page) {
   }
   const QPointer<WebAudioEffectsController> guardedController(this);
   const QPointer<QObject> guardedView(object);
-  runInPage(page, dalinira::engine::AudioOperation::Parameters, audioConfiguration(), parameterUpdateScript(), [guardedController, guardedView](const QVariant &result) {
+  // An "off" site is still told to bypass, but does not report status.
+  const bool off = siteProfile(dalinira::audio::audioSiteId(url)) == QLatin1String("off");
+  runInPage(page, dalinira::engine::AudioOperation::Parameters, audioConfiguration(false, url), parameterUpdateScript(url),
+            [guardedController, guardedView, off](const QVariant &result) {
     if (!guardedController) return;
     // Engines answer pending scripts with an invalid result when their page
     // is destroyed (e.g. closing a discarded tab), possibly from inside the
     // view's destructor, so the view must not be touched then.
     if (!result.isValid()) return;
     markGraphState(guardedView, result);
+    if (off) return;
     guardedController->updateStatusFromResult(result);
     if (qEnvironmentVariableIsSet("DALINIRA_AUDIO_EFFECTS_TRACE")) {
       const QVariantMap map = result.toMap();
@@ -2039,7 +2111,7 @@ void WebAudioEffectsController::applyEqualizerBandToPage(const Page &page, int i
 
 void WebAudioEffectsController::updateAudioPolicyForPage(const Page &page, const QUrl &url) {
   if (!pageAlive(page)) return;
-  if (page.engine) page.engine->configureAudioBootstrap(audioConfiguration(true), authorizedLocalPlayer(page.object, url));
+  if (page.engine) page.engine->configureAudioBootstrap(audioConfiguration(true, url), authorizedLocalPlayer(page.object, url));
   page.object->setProperty("dalinira-audio-page-url", url);
   if (!isAudioEligibleView(page.object, url)) {
     bootstrapPages_.remove(page.object);
@@ -2050,6 +2122,7 @@ void WebAudioEffectsController::updateAudioPolicyForPage(const Page &page, const
 void WebAudioEffectsController::bootstrapPage(const Page &page) {
   if (!pageAlive(page) || bootstrapPages_.contains(page.object)) return;
   if (!isAudioEligibleView(page.object, pageUrl(page))) return;
+  if (siteProfile(dalinira::audio::audioSiteId(pageUrl(page))) == QLatin1String("off")) return;
   // Output and EQ make the graph; the other modules are optional and a page
   // simply lacks the one that is unavailable.
   if (moduleSource(OutputModule).isEmpty() || moduleSource(EqModule).isEmpty()) {
@@ -2071,8 +2144,9 @@ void WebAudioEffectsController::bootstrapPage(const Page &page) {
   // The runtime is an async function (a Promise, which the page operation
   // does not return to the browser); its state is reported by the next
   // parameter update.
-  const QString bootstrap = injectionScript(authorizedLocalPlayer(page.object, pageUrl(page))) + QStringLiteral(";\nundefined;");
-  runInPage(page, dalinira::engine::AudioOperation::Bootstrap, audioConfiguration(true), bootstrap, [guardedController, guardedView, key](const QVariant &result) {
+  const QString bootstrap = injectionScript(authorizedLocalPlayer(page.object, pageUrl(page)), pageUrl(page))
+      + QStringLiteral(";\nundefined;");
+  runInPage(page, dalinira::engine::AudioOperation::Bootstrap, audioConfiguration(true, pageUrl(page)), bootstrap, [guardedController, guardedView, key](const QVariant &result) {
     if (!guardedController) return;
     guardedController->bootstrapPages_.remove(key);
     if (!result.isValid() || result.toMap().isEmpty()) return;  // destroyed page, or no report

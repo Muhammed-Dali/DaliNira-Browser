@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <iostream>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDial>
 #include <QElapsedTimer>
 #include <QFile>
@@ -596,7 +597,11 @@ int main(int argc, char *argv[]) {
         || bassEnhancerToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-bass-enhancer-header")
         || autoGainToggle->text() != QStringLiteral("Etkinleştir")
         || autoGainToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-auto-gain-header")
-        || stack->count() != 11 || navigation->count() != 11) return 1;
+        || stack->count() != 12 || navigation->count() != 12) return 1;
+    auto *youtubeProfile = page.findChild<QComboBox *>(QStringLiteral("audio-effects-site-profile-youtube"));
+    auto *tiktokProfile = page.findChild<QComboBox *>(QStringLiteral("audio-effects-site-profile-tiktok"));
+    if (!youtubeProfile || !tiktokProfile || youtubeProfile->count() != 5
+        || youtubeProfile->currentData().toString() != QStringLiteral("general")) return 1;
     auto *dialogueToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-dialogue-toggle"));
     const QList<QDial *> dialogueDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-dialogue-dial"));
     if (!dialogueToggle || dialogueToggle->isChecked() || dialogueDials.size() != 1
@@ -904,6 +909,23 @@ int main(int argc, char *argv[]) {
     dialogueReset->click();
     if (!controller.dialogueEnabled() || controller.dialogueStrengthPercent() != 50.0) return 1;
     controller.setDialogueEnabled(false);
+
+    // Site profiles page: each list drives its own site; one button resets all.
+    navigation->setCurrentRow(11);
+    youtubeProfile->setCurrentIndex(youtubeProfile->findData(QStringLiteral("film")));
+    tiktokProfile->setCurrentIndex(tiktokProfile->findData(QStringLiteral("off")));
+    if (stack->currentIndex() != 11 || controller.siteProfile(QStringLiteral("youtube")) != QStringLiteral("film")
+        || controller.siteProfile(QStringLiteral("tiktok")) != QStringLiteral("off")) return 1;
+    auto *profilesReset = stack->widget(11)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    if (!profilesReset) return 1;
+    profilesReset->click();
+    // The page refreshes from the controller after a short coalescing delay.
+    QElapsedTimer sync;
+    sync.start();
+    while (youtubeProfile->currentData().toString() != QStringLiteral("general") && sync.elapsed() < 2000)
+      QApplication::processEvents(QEventLoop::AllEvents, 10);
+    if (controller.siteProfile(QStringLiteral("youtube")) != QStringLiteral("general")
+        || youtubeProfile->currentData().toString() != QStringLiteral("general")) return 1;
   }
   {
     // EQ preset browsing is transactional: live preview cannot leak into the

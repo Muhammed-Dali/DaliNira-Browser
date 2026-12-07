@@ -16,6 +16,7 @@
 #include <QTemporaryDir>
 #include <iostream>
 
+#include "audio/audio_platform_policy.h"
 #include "audio/web_audio_effects_controller.h"
 #include "engine/engine_view.h"
 
@@ -48,9 +49,10 @@ class FakeEngineView final : public dalinira::engine::EngineView {
     EngineView::requestAudioOperation(operation, arguments, referenceScript, std::move(callback));
   }
   void configureAudioBootstrap(const QJsonObject &config, const QUrl &localPlayer) override {
-    Q_UNUSED(config);
+    bootstrapConfig = config;
     bootstrapLocalPlayer = localPlayer;
   }
+  QJsonObject bootstrapConfig;
   QList<QPair<dalinira::engine::AudioOperation, QJsonObject>> operations;
   QUrl bootstrapLocalPlayer;
   void refreshDocumentScripts() override { ++refreshes; }
@@ -517,6 +519,103 @@ int main(int argc, char *argv[]) {
       CHECK(foreign.bootstrapLocalPlayer.isEmpty() && foreign.scripts.isEmpty());
     }
     std::cout << "[PASS] exact native local-player grant; other loopback documents refused (no playback)" << std::endl;
+  }
+
+  {
+    // Site profiles: which sites exist, what each profile sends, and that a
+    // page always receives the profile of the address it shows.
+    using dalinira::audio::audioSiteId;
+    CHECK(audioSiteId(kMediaPage) == QStringLiteral("youtube"));
+    CHECK(audioSiteId(QUrl(QStringLiteral("https://youtu.be/abc"))) == QStringLiteral("youtube"));
+    CHECK(audioSiteId(QUrl(QStringLiteral("https://twitter.com/a"))) == QStringLiteral("x"));
+    CHECK(audioSiteId(QUrl(QStringLiteral("https://old.reddit.com/"))) == QStringLiteral("reddit"));
+    CHECK(audioSiteId(QUrl(QStringLiteral("https://notyoutube.com/"))).isEmpty());
+    CHECK(audioSiteId(QUrl(QStringLiteral("ftp://youtube.com/"))).isEmpty());
+    CHECK(audioSiteId(kOtherPage).isEmpty());
+
+    const QUrl reddit(QStringLiteral("https://www.reddit.com/r/fixture"));
+    const auto on = [](const QJsonObject &config, const char *module) {
+      return config.value(QLatin1String(module)).toObject().value(QStringLiteral("enabled")).toBool();
+    };
+    {
+      WebAudioEffectsController controller;
+      controller.setEnabled(true);
+      controller.setNightEnabled(true);
+      controller.setLevellingEnabled(true);
+      CHECK(controller.siteProfile(QStringLiteral("youtube")) == QStringLiteral("general"));
+      CHECK(controller.audioConfiguration(false, kMediaPage) == controller.audioConfiguration(false));
+      controller.setSiteProfile(QStringLiteral("youtube"), QStringLiteral("film"));
+      QJsonObject config = controller.audioConfiguration(false, kMediaPage);
+      CHECK(config.value("enabled").toBool() && !on(config, "levelling") && on(config, "dialogue") && on(config, "night"));
+      CHECK(on(controller.audioConfiguration(false, reddit), "levelling"));
+      CHECK(!on(controller.audioConfiguration(false, reddit), "dialogue"));
+      CHECK(controller.levellingEnabled() && !controller.dialogueEnabled());  // user settings untouched
+      controller.setSiteProfile(QStringLiteral("youtube"), QStringLiteral("music"));
+      config = controller.audioConfiguration(false, kMediaPage);
+      CHECK(on(config, "levelling") && !on(config, "dialogue"));
+      controller.setSiteProfile(QStringLiteral("youtube"), QStringLiteral("speech"));
+      config = controller.audioConfiguration(false, kMediaPage);
+      CHECK(on(config, "levelling") && on(config, "dialogue"));
+      controller.setSiteProfile(QStringLiteral("youtube"), QStringLiteral("off"));
+      CHECK(!controller.audioConfiguration(false, kMediaPage).value("enabled").toBool());
+      CHECK(controller.audioConfiguration(false, reddit).value("enabled").toBool());
+      CHECK(controller.parameterUpdateScript(kMediaPage).contains(QStringLiteral("const enabled = false;")));
+      controller.setSiteProfile(QStringLiteral("youtube"), QStringLiteral("loud"));
+      controller.setSiteProfile(QStringLiteral("example"), QStringLiteral("off"));
+      CHECK(controller.siteProfile(QStringLiteral("youtube")) == QStringLiteral("off"));
+      CHECK(controller.siteProfile(QStringLiteral("example")) == QStringLiteral("general"));
+      controller.setSiteProfile(QStringLiteral("reddit"), QStringLiteral("speech"));
+      controller.setEnabled(false);  // a profile never switches effects on
+      CHECK(!controller.audioConfiguration(false, reddit).value("enabled").toBool());
+    }
+    {
+      WebAudioEffectsController restored;
+      CHECK(restored.siteProfile(QStringLiteral("youtube")) == QStringLiteral("off"));
+      CHECK(restored.siteProfile(QStringLiteral("reddit")) == QStringLiteral("speech"));
+      restored.resetSiteProfiles();
+      CHECK(restored.siteProfile(QStringLiteral("youtube")) == QStringLiteral("general"));
+      CHECK(restored.siteProfile(QStringLiteral("reddit")) == QStringLiteral("general"));
+    }
+    QSettings settings;
+    settings.setValue(QStringLiteral("audioEffects/web/siteProfiles/youtube"), QStringLiteral("garbage"));
+    settings.sync();
+    WebAudioEffectsController damaged(nullptr, false);
+    CHECK(damaged.siteProfile(QStringLiteral("youtube")) == QStringLiteral("general"));
+    settings.clear();
+    settings.sync();
+
+    WebAudioEffectsController controller(nullptr, false);
+    controller.setSiteProfile(QStringLiteral("youtube"), QStringLiteral("off"));
+    controller.setSiteProfile(QStringLiteral("reddit"), QStringLiteral("film"));
+    FakeEngineView youtube(kMediaPage);
+    FakeEngineView forum(reddit);
+    controller.registerEngineView(&youtube, kMediaPage);
+    controller.registerEngineView(&forum, reddit);
+    controller.setEnabled(true);
+    CHECK(youtube.runtimeDeliveries() == 0 && !youtube.bootstrapConfig.value("enabled").toBool());
+    CHECK(forum.runtimeDeliveries() == 1 && forum.bootstrapConfig.value("enabled").toBool());
+    CHECK(on(forum.bootstrapConfig, "dialogue"));
+    // A document may have started with another site's settings: loading an
+    // "off" site sends the bypass even though no graph was ever reported.
+    youtube.operations.clear();
+    emit youtube.loadFinished(true);
+    CHECK(youtube.operations.size() == 1 && youtube.operations.first().first == dalinira::engine::AudioOperation::Parameters);
+    CHECK(!youtube.operations.first().second.value("enabled").toBool());
+    // Navigation hands the next document the new site's profile.
+    emit forum.urlChanged(kMediaPage);
+    CHECK(!forum.bootstrapConfig.value("enabled").toBool());
+    emit forum.urlChanged(reddit);
+    CHECK(forum.bootstrapConfig.value("enabled").toBool() && on(forum.bootstrapConfig, "dialogue"));
+    // Choosing a profile reaches open pages at once.
+    youtube.operations.clear();
+    controller.setSiteProfile(QStringLiteral("youtube"), QStringLiteral("general"));
+    CHECK(youtube.bootstrapConfig.value("enabled").toBool());
+    bool enabledUpdate = false;
+    for (const auto &operation : std::as_const(youtube.operations))
+      enabledUpdate = enabledUpdate || operation.second.value("enabled").toBool();
+    CHECK(enabledUpdate);
+    controller.setEnabled(false);
+    std::cout << "[PASS] site profiles: mapping, delivery per page address, navigation, off and persistence" << std::endl;
   }
 
   std::cout << "=== ALL WEB AUDIO EFFECTS ENGINE UNIT TESTS PASSED ===" << std::endl;

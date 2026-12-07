@@ -42,4 +42,28 @@ bool isSupportedAudioPlatform(const QUrl &url) {
   return false;
 }
 
+const QStringList &audioSiteIds() {
+  static const QStringList ids{
+      QStringLiteral("youtube"), QStringLiteral("reddit"), QStringLiteral("x"),
+      QStringLiteral("facebook"), QStringLiteral("instagram"), QStringLiteral("tiktok"),
+  };
+  return ids;
+}
+
+QString audioSiteId(const QUrl &url) {
+  const QString scheme = url.scheme().toLower();
+  if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) return {};
+  static const struct { const char *domain; const char *id; } sites[] = {
+      {"youtube.com", "youtube"}, {"youtu.be", "youtube"},   {"reddit.com", "reddit"},
+      {"x.com", "x"},             {"twitter.com", "x"},      {"facebook.com", "facebook"},
+      {"instagram.com", "instagram"}, {"tiktok.com", "tiktok"},
+  };
+  const QString host = url.host().toLower();
+  for (const auto &site : sites) {
+    const QString domain = QLatin1String(site.domain);
+    if (host == domain || host.endsWith(QLatin1Char('.') + domain)) return QLatin1String(site.id);
+  }
+  return {};
+}
+
 }  // namespace dalinira::audio

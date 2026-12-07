@@ -66,13 +66,13 @@ QString nameArg(const char *nameOrKey) {
   const QString value = QString::fromUtf8(nameOrKey);
   return value.startsWith(QLatin1String("audio.")) ? QLatin1Char('@') + value : value;
 }
-constexpr std::array<ModuleDefinition, 11> kModules = {{
+constexpr std::array<ModuleDefinition, 12> kModules = {{
     {"output", "audio.module_output"}, {"eq32", "audio.module_eq32"},
     {"reverb", "audio.reverb_heading"}, {"compressor", "audio.module_compressor"},
     {"limiter", "audio.limiter"}, {"bassboost", "audio.module_bass_booster"},
     {"autogain", "audio.auto_gain"}, {"crossfeed", "audio.module_crossfeed"},
     {"exciter", "audio.module_exciter"}, {"levelling", "audio.module_levelling_night"},
-    {"dialogue", "audio.module_dialogue"}
+    {"dialogue", "audio.module_dialogue"}, {"siteprofiles", "audio.module_site_profiles"}
 }};
 
 QIcon moduleIcon(const char *id) {
@@ -343,6 +343,7 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
   createExciterPage();
   createLevellingPage();
   createDialoguePage();
+  createSiteProfilesPage();
   bodyLayout->addWidget(navigation_);
   bodyLayout->addWidget(pages_, 1);
   root->addWidget(body, 1);
@@ -412,7 +413,7 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QWidget#audio-effects-limiter-content, QWidget#audio-effects-limiter-controls,
     QWidget#audio-effects-bass-enhancer-content, QWidget#audio-effects-bass-enhancer-controls,
     QWidget#audio-effects-auto-gain-content, QWidget#audio-effects-auto-gain-controls,
-    QWidget#audio-effects-crossfeed-content, QWidget#audio-effects-crossfeed-controls, QWidget#audio-effects-exciter-content, QWidget#audio-effects-levelling-content, QWidget#audio-effects-dialogue-content, QWidget#audio-effects-night-content, QWidget#audio-effects-exciter-controls, QWidget#audio-effects-levelling-controls, QWidget#audio-effects-dialogue-controls, QWidget#audio-effects-night-controls { background: #050708; }
+    QWidget#audio-effects-crossfeed-content, QWidget#audio-effects-crossfeed-controls, QWidget#audio-effects-exciter-content, QWidget#audio-effects-levelling-content, QWidget#audio-effects-siteprofiles-content, QWidget#audio-effects-dialogue-content, QWidget#audio-effects-night-content, QWidget#audio-effects-exciter-controls, QWidget#audio-effects-levelling-controls, QWidget#audio-effects-siteprofiles-controls, QWidget#audio-effects-dialogue-controls, QWidget#audio-effects-night-controls { background: #050708; }
     QFrame#audio-effects-card { background: #0e151a; border: 1px solid #1b5362; border-radius: 12px; }
     QLabel#audio-effects-title { font-size: 24px; font-weight: 700; color: #f3f5f7; }
     QLabel#audio-effects-subtitle, QLabel#audio-effects-detail { color: #9caab4; font-size: 12px; }
@@ -475,14 +476,14 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QPushButton#audio-effects-bass-enhancer-deep { color: #d8e1ec; background: #111b20; border: 1px solid #245b69; border-radius: 8px; padding: 8px 16px; font-weight: 650; }
     QPushButton#audio-effects-bass-enhancer-deep:hover { background: #15303a; border-color: #39bada; }
     QPushButton#audio-effects-bass-enhancer-deep[active="true"] { color: #ecfbff; background: #0d5367; border-color: #32cbed; }
-    QFrame#audio-effects-auto-gain-header, QFrame#audio-effects-crossfeed-header, QFrame#audio-effects-exciter-header, QFrame#audio-effects-levelling-header, QFrame#audio-effects-dialogue-header, QFrame#audio-effects-night-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
-    QFrame#audio-effects-auto-gain-icon, QFrame#audio-effects-crossfeed-icon, QFrame#audio-effects-exciter-icon, QFrame#audio-effects-levelling-icon, QFrame#audio-effects-dialogue-icon, QFrame#audio-effects-night-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
-    QLabel#audio-effects-auto-gain-icon-glyph, QLabel#audio-effects-crossfeed-icon-glyph, QLabel#audio-effects-exciter-icon-glyph, QLabel#audio-effects-levelling-icon-glyph, QLabel#audio-effects-dialogue-icon-glyph, QLabel#audio-effects-night-icon-glyph { color: #ffffff; font-size: 24px; font-weight: 700; }
-    QLabel#audio-effects-auto-gain-title, QLabel#audio-effects-crossfeed-title, QLabel#audio-effects-exciter-title, QLabel#audio-effects-levelling-title, QLabel#audio-effects-dialogue-title, QLabel#audio-effects-night-title { font-size: 24px; font-weight: 700; color: #f4f7fa; }
-    QLabel#audio-effects-auto-gain-subtitle, QLabel#audio-effects-crossfeed-subtitle, QLabel#audio-effects-exciter-subtitle, QLabel#audio-effects-levelling-subtitle, QLabel#audio-effects-dialogue-subtitle, QLabel#audio-effects-night-subtitle { color: #aab7c1; font-size: 12px; }
-    QDial#audio-effects-auto-gain-dial, QDial#audio-effects-crossfeed-dial, QDial#audio-effects-exciter-dial, QDial#audio-effects-levelling-dial, QDial#audio-effects-dialogue-dial, QDial#audio-effects-night-dial { background: #272727; border: 5px solid #333333; border-radius: 64px; }
-    QLabel#audio-effects-auto-gain-value, QLabel#audio-effects-crossfeed-value, QLabel#audio-effects-exciter-value, QLabel#audio-effects-levelling-value, QLabel#audio-effects-dialogue-value, QLabel#audio-effects-night-value { color: #f3f6f8; font-size: 15px; font-weight: 700; }
-    QLabel#audio-effects-auto-gain-label, QLabel#audio-effects-crossfeed-label, QLabel#audio-effects-exciter-label, QLabel#audio-effects-levelling-label, QLabel#audio-effects-dialogue-label, QLabel#audio-effects-night-label { color: #9ba7af; font-size: 11px; }
+    QFrame#audio-effects-auto-gain-header, QFrame#audio-effects-crossfeed-header, QFrame#audio-effects-exciter-header, QFrame#audio-effects-levelling-header, QFrame#audio-effects-siteprofiles-header, QFrame#audio-effects-dialogue-header, QFrame#audio-effects-night-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
+    QFrame#audio-effects-auto-gain-icon, QFrame#audio-effects-crossfeed-icon, QFrame#audio-effects-exciter-icon, QFrame#audio-effects-levelling-icon, QFrame#audio-effects-siteprofiles-icon, QFrame#audio-effects-dialogue-icon, QFrame#audio-effects-night-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
+    QLabel#audio-effects-auto-gain-icon-glyph, QLabel#audio-effects-crossfeed-icon-glyph, QLabel#audio-effects-exciter-icon-glyph, QLabel#audio-effects-levelling-icon-glyph, QLabel#audio-effects-siteprofiles-icon-glyph, QLabel#audio-effects-dialogue-icon-glyph, QLabel#audio-effects-night-icon-glyph { color: #ffffff; font-size: 24px; font-weight: 700; }
+    QLabel#audio-effects-auto-gain-title, QLabel#audio-effects-crossfeed-title, QLabel#audio-effects-exciter-title, QLabel#audio-effects-levelling-title, QLabel#audio-effects-siteprofiles-title, QLabel#audio-effects-dialogue-title, QLabel#audio-effects-night-title { font-size: 24px; font-weight: 700; color: #f4f7fa; }
+    QLabel#audio-effects-auto-gain-subtitle, QLabel#audio-effects-crossfeed-subtitle, QLabel#audio-effects-exciter-subtitle, QLabel#audio-effects-levelling-subtitle, QLabel#audio-effects-siteprofiles-subtitle, QLabel#audio-effects-dialogue-subtitle, QLabel#audio-effects-night-subtitle { color: #aab7c1; font-size: 12px; }
+    QDial#audio-effects-auto-gain-dial, QDial#audio-effects-crossfeed-dial, QDial#audio-effects-exciter-dial, QDial#audio-effects-levelling-dial, QDial#audio-effects-siteprofiles-dial, QDial#audio-effects-dialogue-dial, QDial#audio-effects-night-dial { background: #272727; border: 5px solid #333333; border-radius: 64px; }
+    QLabel#audio-effects-auto-gain-value, QLabel#audio-effects-crossfeed-value, QLabel#audio-effects-exciter-value, QLabel#audio-effects-levelling-value, QLabel#audio-effects-siteprofiles-value, QLabel#audio-effects-dialogue-value, QLabel#audio-effects-night-value { color: #f3f6f8; font-size: 15px; font-weight: 700; }
+    QLabel#audio-effects-auto-gain-label, QLabel#audio-effects-crossfeed-label, QLabel#audio-effects-exciter-label, QLabel#audio-effects-levelling-label, QLabel#audio-effects-siteprofiles-label, QLabel#audio-effects-dialogue-label, QLabel#audio-effects-night-label { color: #9ba7af; font-size: 11px; }
     QFrame#audio-effects-auto-gain-presets { background: #0b0e10; border: 1px solid #12181c; border-radius: 12px; }
     QLabel#audio-effects-auto-gain-presets-title { color: #d8e0e5; font-size: 13px; font-weight: 700; }
     QPushButton#audio-effects-auto-gain-preset { color: #d8e1ec; background: #202838; border: 1px solid #4b5970; border-radius: 8px; padding: 9px 16px; font-weight: 600; }
@@ -1936,6 +1937,10 @@ void AudioEffectsPage::createLevellingPage() {
                      QStringLiteral("audio-effects-levelling-label"));
   note->setWordWrap(true);
   controlsLayout->addWidget(note);
+  auto *profileNote = label(I18n::text(QStringLiteral("audio.site_profile_note")), controls,
+                            QStringLiteral("audio-effects-levelling-label"));
+  profileNote->setWordWrap(true);
+  controlsLayout->addWidget(profileNote);
 
   auto *reset = new QPushButton(I18n::text(QStringLiteral("common.reset")), controls);
   reset->setObjectName(QStringLiteral("audio-effects-reset"));
@@ -2080,6 +2085,10 @@ void AudioEffectsPage::createDialoguePage() {
   controlsLayout->addWidget(dial, 0, Qt::AlignHCenter);
   controlsLayout->addWidget(dialogueValue_);
   controlsLayout->addWidget(title);
+  auto *profileNote = label(I18n::text(QStringLiteral("audio.site_profile_note")), controls,
+                            QStringLiteral("audio-effects-dialogue-label"));
+  profileNote->setWordWrap(true);
+  controlsLayout->addWidget(profileNote);
   controlsLayout->addWidget(reset, 0, Qt::AlignLeft);
   controlsLayout->addStretch();
   layout->addWidget(controls, 1);
@@ -2094,6 +2103,90 @@ void AudioEffectsPage::createDialoguePage() {
   });
   connect(reset, &QPushButton::clicked, this, [this] {
     if (controller_) controller_->resetDialogue();
+  });
+}
+
+void AudioEffectsPage::createSiteProfilesPage() {
+  auto *scroll = new QScrollArea(pages_);
+  scroll->setObjectName(QStringLiteral("audio-effects-content-scroll"));
+  scroll->setWidgetResizable(true);
+  auto *content = new QWidget(scroll);
+  content->setObjectName(QStringLiteral("audio-effects-siteprofiles-content"));
+  content->setMinimumWidth(660);
+  auto *layout = new QVBoxLayout(content);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
+
+  auto *header = new QFrame(content);
+  header->setObjectName(QStringLiteral("audio-effects-siteprofiles-header"));
+  auto *headerLayout = new QHBoxLayout(header);
+  headerLayout->setContentsMargins(20, 15, 20, 15);
+  headerLayout->setSpacing(10);
+  auto *icon = new QFrame(header);
+  icon->setObjectName(QStringLiteral("audio-effects-siteprofiles-icon"));
+  icon->setFixedSize(54, 54);
+  auto *iconLayout = new QVBoxLayout(icon);
+  iconLayout->setContentsMargins(0, 0, 0, 0);
+  auto *glyph = label({}, icon, QStringLiteral("audio-effects-siteprofiles-icon-glyph"));
+  glyph->setPixmap(moduleIcon("siteprofiles").pixmap(30, 30));
+  glyph->setAlignment(Qt::AlignCenter);
+  iconLayout->addWidget(glyph);
+  auto *heading = new QVBoxLayout;
+  heading->setSpacing(4);
+  heading->addWidget(label(I18n::text(QStringLiteral("audio.module_site_profiles")), header,
+                           QStringLiteral("audio-effects-siteprofiles-title")));
+  auto *subtitle = label(I18n::text(QStringLiteral("audio.site_profiles_desc")), header,
+                         QStringLiteral("audio-effects-siteprofiles-subtitle"));
+  subtitle->setWordWrap(true);
+  heading->addWidget(subtitle);
+  headerLayout->addWidget(icon);
+  headerLayout->addLayout(heading, 1);
+  layout->addWidget(header);
+
+  auto *controls = new QWidget(content);
+  controls->setObjectName(QStringLiteral("audio-effects-siteprofiles-controls"));
+  auto *grid = new QGridLayout(controls);
+  grid->setContentsMargins(20, 24, 20, 24);
+  grid->setHorizontalSpacing(24);
+  grid->setVerticalSpacing(12);
+  // Brand names are the same in every language.
+  const struct { const char *id; const char *name; } sites[] = {
+      {"youtube", "YouTube"}, {"reddit", "Reddit"},       {"x", "X"},
+      {"facebook", "Facebook"}, {"instagram", "Instagram"}, {"tiktok", "TikTok"},
+  };
+  const struct { const char *id; const char *key; } profiles[] = {
+      {"general", "audio.site_profile_general"}, {"music", "audio.site_profile_music"},
+      {"film", "audio.site_profile_film"},       {"speech", "audio.site_profile_speech"},
+      {"off", "audio.site_profile_off"},
+  };
+  int row = 0;
+  for (const auto &site : sites) {
+    const QString id = QString::fromLatin1(site.id);
+    const QString name = QString::fromLatin1(site.name);
+    auto *combo = new QComboBox(controls);
+    combo->setObjectName(QStringLiteral("audio-effects-site-profile-") + id);
+    combo->setAccessibleName(name);
+    for (const auto &profile : profiles)
+      combo->addItem(I18n::text(QString::fromLatin1(profile.key)), QString::fromLatin1(profile.id));
+    grid->addWidget(label(name, controls, QStringLiteral("audio-effects-siteprofiles-value")), row, 0);
+    grid->addWidget(combo, row, 1);
+    siteProfileCombos_.insert(id, combo);
+    connect(combo, &QComboBox::currentIndexChanged, this, [this, id, combo] {
+      if (controller_) controller_->setSiteProfile(id, combo->currentData().toString());
+    });
+    ++row;
+  }
+  auto *reset = new QPushButton(I18n::text(QStringLiteral("audio.site_profiles_reset")), controls);
+  reset->setObjectName(QStringLiteral("audio-effects-reset"));
+  grid->addWidget(reset, row, 0, 1, 2, Qt::AlignLeft);
+  grid->setRowStretch(row + 1, 1);
+  grid->setColumnStretch(2, 1);
+  layout->addWidget(controls, 1);
+  scroll->setWidget(content);
+  pages_->addWidget(scroll);
+
+  connect(reset, &QPushButton::clicked, this, [this] {
+    if (controller_) controller_->resetSiteProfiles();
   });
 }
 
@@ -2299,6 +2392,10 @@ void AudioEffectsPage::updateFromController() {
     dialogueDial_->setValue(qRound(controller_->dialogueStrengthPercent()));
     if (auto *effectDial = dynamic_cast<EffectDial *>(dialogueDial_)) effectDial->refreshColor();
     dialogueValue_->setText(QStringLiteral("%1%").arg(controller_->dialogueStrengthPercent(), 0, 'f', 0));
+  }
+  for (auto combo = siteProfileCombos_.cbegin(); combo != siteProfileCombos_.cend(); ++combo) {
+    const QSignalBlocker block(combo.value());
+    combo.value()->setCurrentIndex(combo.value()->findData(controller_->siteProfile(combo.key())));
   }
   const struct { int position; QString text; } exciterState[] = {
       {qRound(controller_->exciterAmountPercent()),
