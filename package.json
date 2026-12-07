@@ -1,6 +1,6 @@
 {
   "name": "dalinira-browser",
-  "version": "9.0.2",
+  "version": "9.1.0",
   "description": "DaliNira Browser - Modern Qt/C++ desktop browser with integrated privacy, advanced download manager, and audiophile sound engine",
   "private": true,
   "scripts": {

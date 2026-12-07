@@ -10,7 +10,7 @@
 # tree against packaging/gecko-release.json via tools/check_gecko_release.py.
 
 pkgname=dalinira-browser
-pkgver=9.0.2
+pkgver=9.1.0
 pkgrel=1
 pkgdesc="Native Qt/C++ desktop browser powered by Mozilla Gecko, with integrated privacy and media tools"
 arch=('x86_64')

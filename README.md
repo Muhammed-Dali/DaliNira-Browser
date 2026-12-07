@@ -429,6 +429,8 @@ application.
 
 DaliNira Browser is licensed under the [GNU General Public License v3.0](LICENSE).
 
+Use of the DaliNira name and logo is described in [TRADEMARK.md](TRADEMARK.md).
+
 The dedicated Gecko runtime contains Mozilla and third-party components with
 their own licenses and source notices. Keep the corresponding runtime source,
 patches, licenses and notices with any distribution.

@@ -2,6 +2,25 @@
 
 All notable release-facing changes to DaliNira Browser are documented here.
 
+## [9.1.0] - 2026-12-08
+
+### Added
+
+- Web sound effects: 6-band Parametric EQ, Crossfeed, Exciter, Dialogue Clarity, Volume Levelling, Night Mode and Quiet Listening (bass and treble follow the page volume). All are off by default.
+- Per-site sound profiles (general, music, film, speech, off), with your own sites and their icons from the local cache.
+- Icons on the buttons that set several dials at once.
+
+### Changed
+
+- Compressor and Limiter meters are green segments; Reset buttons are no longer red.
+- Levelling, Night Mode and Quiet Listening sit side by side; switches show a focus ring only for keyboard use.
+
+### Fixed
+
+- The stereo stage no longer drops the right channel of mono sound or the centre of surround sound.
+- The leave-page prompt on closing and quitting is translated.
+- The AutoEq presets ship with their MIT licence text.
+
 ## [9.0.2] - 2026-12-07
 
 ### Changed
