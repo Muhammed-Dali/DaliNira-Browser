@@ -156,6 +156,8 @@ class AudioEffectsPage final : public QWidget {
   std::array<QLabel *, 2> levellingValues_{};
   QDial *nightDial_ = nullptr;
   QLabel *nightValue_ = nullptr;
+  QDial *loudnessDial_ = nullptr;
+  QLabel *loudnessValue_ = nullptr;
   QDial *dialogueDial_ = nullptr;
   QLabel *dialogueValue_ = nullptr;
   QHash<QString, QComboBox *> siteProfileCombos_;

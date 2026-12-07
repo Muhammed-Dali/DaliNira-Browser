@@ -629,6 +629,16 @@ int main(int argc, char *argv[]) {
         || nightToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-night-header")
         || stack->widget(9)->findChild<QCheckBox *>(QStringLiteral("audio-effects-night-toggle")) != nightToggle)
       return 1;
+    auto *loudnessToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-loudness-toggle"));
+    auto *loudnessDial = page.findChild<QDial *>(QStringLiteral("audio-effects-loudness-dial"));
+    if (!loudnessToggle || loudnessToggle->isChecked() || !loudnessDial || loudnessDial->value() != 50
+        || stack->widget(9)->findChild<QCheckBox *>(QStringLiteral("audio-effects-loudness-toggle")) != loudnessToggle)
+      return 1;
+    loudnessDial->setValue(80);
+    loudnessToggle->setChecked(true);
+    if (!controller.loudnessEnabled() || controller.loudnessStrengthPercent() != 80.0) return 1;
+    loudnessToggle->setChecked(false);
+    controller.resetLoudness();
     auto *crossfeedToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-crossfeed-toggle"));
     const QList<QDial *> crossfeedDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-crossfeed-dial"));
     if (!crossfeedToggle || crossfeedToggle->isChecked() || crossfeedDials.size() != 3
@@ -896,7 +906,7 @@ int main(int argc, char *argv[]) {
     nightDials[0]->setValue(80);  // strength, percent
     if (!controller.nightEnabled() || controller.levellingEnabled() || controller.nightStrengthPercent() != 80.0) return 1;
     const QList<QPushButton *> resets = stack->widget(9)->findChildren<QPushButton *>(QStringLiteral("audio-effects-reset"));
-    if (resets.size() != 2) return 1;
+    if (resets.size() != 3) return 1;  // levelling, night, quiet listening
     resets[1]->click();
     if (!controller.nightEnabled() || controller.nightStrengthPercent() != 50.0) return 1;
     controller.setNightEnabled(false);

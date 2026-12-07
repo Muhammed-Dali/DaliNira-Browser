@@ -129,6 +129,8 @@ class WebAudioEffectsController final : public QObject {
   double levellingMaxGainDb() const { return levellingMaxGainDb_; }
   bool nightEnabled() const;
   double nightStrengthPercent() const { return nightStrengthPercent_; }
+  bool loudnessEnabled() const;
+  double loudnessStrengthPercent() const { return loudnessStrengthPercent_; }
   bool dialogueEnabled() const;
   double dialogueStrengthPercent() const { return dialogueStrengthPercent_; }
   dalinira::PerformancePolicyMode performancePolicyMode() const { return policyMode_; }
@@ -230,6 +232,9 @@ class WebAudioEffectsController final : public QObject {
   void setNightEnabled(bool enabled);
   void setNightStrengthPercent(double value);
   void resetNight();
+  void setLoudnessEnabled(bool enabled);
+  void setLoudnessStrengthPercent(double value);
+  void resetLoudness();
   void setDialogueEnabled(bool enabled);
   void setDialogueStrengthPercent(double value);
   void resetDialogue();
@@ -359,6 +364,7 @@ class WebAudioEffectsController final : public QObject {
   double levellingTargetDb_ = -16.0;
   double levellingMaxGainDb_ = 12.0;
   double nightStrengthPercent_ = 50.0;
+  double loudnessStrengthPercent_ = 50.0;
   double dialogueStrengthPercent_ = 50.0;
   QHash<QString, QString> siteProfiles_;  // only non-general
   QStringList customSites_;

@@ -416,7 +416,7 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QWidget#audio-effects-limiter-content, QWidget#audio-effects-limiter-controls,
     QWidget#audio-effects-bass-enhancer-content, QWidget#audio-effects-bass-enhancer-controls,
     QWidget#audio-effects-auto-gain-content, QWidget#audio-effects-auto-gain-controls,
-    QWidget#audio-effects-crossfeed-content, QWidget#audio-effects-crossfeed-controls, QWidget#audio-effects-exciter-content, QWidget#audio-effects-levelling-content, QWidget#audio-effects-siteprofiles-content, QWidget#audio-effects-dialogue-content, QWidget#audio-effects-night-content, QWidget#audio-effects-exciter-controls, QWidget#audio-effects-levelling-controls, QWidget#audio-effects-siteprofiles-controls, QWidget#audio-effects-dialogue-controls, QWidget#audio-effects-night-controls { background: #050708; }
+    QWidget#audio-effects-crossfeed-content, QWidget#audio-effects-crossfeed-controls, QWidget#audio-effects-exciter-content, QWidget#audio-effects-levelling-content, QWidget#audio-effects-siteprofiles-content, QWidget#audio-effects-dialogue-content, QWidget#audio-effects-night-content, QWidget#audio-effects-loudness-content, QWidget#audio-effects-exciter-controls, QWidget#audio-effects-levelling-controls, QWidget#audio-effects-siteprofiles-controls, QWidget#audio-effects-dialogue-controls, QWidget#audio-effects-night-controls, QWidget#audio-effects-loudness-controls { background: #050708; }
     QFrame#audio-effects-card { background: #0e151a; border: 1px solid #1b5362; border-radius: 12px; }
     QLabel#audio-effects-title { font-size: 24px; font-weight: 700; color: #f3f5f7; }
     QLabel#audio-effects-subtitle, QLabel#audio-effects-detail { color: #9caab4; font-size: 12px; }
@@ -479,14 +479,14 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QPushButton#audio-effects-bass-enhancer-deep { color: #d8e1ec; background: #111b20; border: 1px solid #245b69; border-radius: 8px; padding: 8px 16px; font-weight: 650; }
     QPushButton#audio-effects-bass-enhancer-deep:hover { background: #15303a; border-color: #39bada; }
     QPushButton#audio-effects-bass-enhancer-deep[active="true"] { color: #ecfbff; background: #0d5367; border-color: #32cbed; }
-    QFrame#audio-effects-auto-gain-header, QFrame#audio-effects-crossfeed-header, QFrame#audio-effects-exciter-header, QFrame#audio-effects-levelling-header, QFrame#audio-effects-siteprofiles-header, QFrame#audio-effects-dialogue-header, QFrame#audio-effects-night-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
-    QFrame#audio-effects-auto-gain-icon, QFrame#audio-effects-crossfeed-icon, QFrame#audio-effects-exciter-icon, QFrame#audio-effects-levelling-icon, QFrame#audio-effects-siteprofiles-icon, QFrame#audio-effects-dialogue-icon, QFrame#audio-effects-night-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
-    QLabel#audio-effects-auto-gain-icon-glyph, QLabel#audio-effects-crossfeed-icon-glyph, QLabel#audio-effects-exciter-icon-glyph, QLabel#audio-effects-levelling-icon-glyph, QLabel#audio-effects-siteprofiles-icon-glyph, QLabel#audio-effects-dialogue-icon-glyph, QLabel#audio-effects-night-icon-glyph { color: #ffffff; font-size: 24px; font-weight: 700; }
-    QLabel#audio-effects-auto-gain-title, QLabel#audio-effects-crossfeed-title, QLabel#audio-effects-exciter-title, QLabel#audio-effects-levelling-title, QLabel#audio-effects-siteprofiles-title, QLabel#audio-effects-dialogue-title, QLabel#audio-effects-night-title { font-size: 24px; font-weight: 700; color: #f4f7fa; }
-    QLabel#audio-effects-auto-gain-subtitle, QLabel#audio-effects-crossfeed-subtitle, QLabel#audio-effects-exciter-subtitle, QLabel#audio-effects-levelling-subtitle, QLabel#audio-effects-siteprofiles-subtitle, QLabel#audio-effects-dialogue-subtitle, QLabel#audio-effects-night-subtitle { color: #aab7c1; font-size: 12px; }
-    QDial#audio-effects-auto-gain-dial, QDial#audio-effects-crossfeed-dial, QDial#audio-effects-exciter-dial, QDial#audio-effects-levelling-dial, QDial#audio-effects-siteprofiles-dial, QDial#audio-effects-dialogue-dial, QDial#audio-effects-night-dial { background: #272727; border: 5px solid #333333; border-radius: 64px; }
-    QLabel#audio-effects-auto-gain-value, QLabel#audio-effects-crossfeed-value, QLabel#audio-effects-exciter-value, QLabel#audio-effects-levelling-value, QLabel#audio-effects-siteprofiles-value, QLabel#audio-effects-dialogue-value, QLabel#audio-effects-night-value { color: #f3f6f8; font-size: 15px; font-weight: 700; }
-    QLabel#audio-effects-auto-gain-label, QLabel#audio-effects-crossfeed-label, QLabel#audio-effects-exciter-label, QLabel#audio-effects-levelling-label, QLabel#audio-effects-siteprofiles-label, QLabel#audio-effects-dialogue-label, QLabel#audio-effects-night-label { color: #9ba7af; font-size: 11px; }
+    QFrame#audio-effects-auto-gain-header, QFrame#audio-effects-crossfeed-header, QFrame#audio-effects-exciter-header, QFrame#audio-effects-levelling-header, QFrame#audio-effects-siteprofiles-header, QFrame#audio-effects-dialogue-header, QFrame#audio-effects-night-header, QFrame#audio-effects-loudness-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
+    QFrame#audio-effects-auto-gain-icon, QFrame#audio-effects-crossfeed-icon, QFrame#audio-effects-exciter-icon, QFrame#audio-effects-levelling-icon, QFrame#audio-effects-siteprofiles-icon, QFrame#audio-effects-dialogue-icon, QFrame#audio-effects-night-icon, QFrame#audio-effects-loudness-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
+    QLabel#audio-effects-auto-gain-icon-glyph, QLabel#audio-effects-crossfeed-icon-glyph, QLabel#audio-effects-exciter-icon-glyph, QLabel#audio-effects-levelling-icon-glyph, QLabel#audio-effects-siteprofiles-icon-glyph, QLabel#audio-effects-dialogue-icon-glyph, QLabel#audio-effects-night-icon-glyph, QLabel#audio-effects-loudness-icon-glyph { color: #ffffff; font-size: 24px; font-weight: 700; }
+    QLabel#audio-effects-auto-gain-title, QLabel#audio-effects-crossfeed-title, QLabel#audio-effects-exciter-title, QLabel#audio-effects-levelling-title, QLabel#audio-effects-siteprofiles-title, QLabel#audio-effects-dialogue-title, QLabel#audio-effects-night-title, QLabel#audio-effects-loudness-title { font-size: 24px; font-weight: 700; color: #f4f7fa; }
+    QLabel#audio-effects-auto-gain-subtitle, QLabel#audio-effects-crossfeed-subtitle, QLabel#audio-effects-exciter-subtitle, QLabel#audio-effects-levelling-subtitle, QLabel#audio-effects-siteprofiles-subtitle, QLabel#audio-effects-dialogue-subtitle, QLabel#audio-effects-night-subtitle, QLabel#audio-effects-loudness-subtitle { color: #aab7c1; font-size: 12px; }
+    QDial#audio-effects-auto-gain-dial, QDial#audio-effects-crossfeed-dial, QDial#audio-effects-exciter-dial, QDial#audio-effects-levelling-dial, QDial#audio-effects-siteprofiles-dial, QDial#audio-effects-dialogue-dial, QDial#audio-effects-night-dial, QDial#audio-effects-loudness-dial { background: #272727; border: 5px solid #333333; border-radius: 64px; }
+    QLabel#audio-effects-auto-gain-value, QLabel#audio-effects-crossfeed-value, QLabel#audio-effects-exciter-value, QLabel#audio-effects-levelling-value, QLabel#audio-effects-siteprofiles-value, QLabel#audio-effects-dialogue-value, QLabel#audio-effects-night-value, QLabel#audio-effects-loudness-value { color: #f3f6f8; font-size: 15px; font-weight: 700; }
+    QLabel#audio-effects-auto-gain-label, QLabel#audio-effects-crossfeed-label, QLabel#audio-effects-exciter-label, QLabel#audio-effects-levelling-label, QLabel#audio-effects-siteprofiles-label, QLabel#audio-effects-dialogue-label, QLabel#audio-effects-night-label, QLabel#audio-effects-loudness-label { color: #9ba7af; font-size: 11px; }
     QFrame#audio-effects-auto-gain-presets { background: #0b0e10; border: 1px solid #12181c; border-radius: 12px; }
     QLabel#audio-effects-auto-gain-presets-title { color: #d8e0e5; font-size: 13px; font-weight: 700; }
     QPushButton#audio-effects-auto-gain-preset { color: #d8e1ec; background: #202838; border: 1px solid #4b5970; border-radius: 8px; padding: 9px 16px; font-weight: 600; }
@@ -2001,10 +2001,67 @@ void AudioEffectsPage::createLevellingPage() {
   nightLayout->addWidget(nightTitle);
   nightLayout->addWidget(nightReset, 0, Qt::AlignLeft);
   nightLayout->addStretch();
-  layout->addWidget(nightControls, 1);
+  layout->addWidget(nightControls);
+  auto *loudnessHeader = new QFrame(content);
+  loudnessHeader->setObjectName(QStringLiteral("audio-effects-loudness-header"));
+  auto *loudnessHeaderLayout = new QHBoxLayout(loudnessHeader);
+  loudnessHeaderLayout->setContentsMargins(20, 15, 20, 15);
+  auto *loudnessHeading = new QVBoxLayout;
+  loudnessHeading->setSpacing(4);
+  loudnessHeading->addWidget(label(I18n::text(QStringLiteral("audio.module_loudness")), loudnessHeader,
+                                QStringLiteral("audio-effects-loudness-title")));
+  auto *loudnessNote = label(I18n::text(QStringLiteral("audio.loudness_desc")), loudnessHeader,
+                             QStringLiteral("audio-effects-loudness-subtitle"));
+  loudnessNote->setWordWrap(true);
+  loudnessHeading->addWidget(loudnessNote);
+  auto *loudnessToggle = new GlowToggleSwitch(I18n::text(QStringLiteral("common.enable")), loudnessHeader);
+  loudnessToggle->setObjectName(QStringLiteral("audio-effects-loudness-toggle"));
+  loudnessToggle->setAccessibleName(I18n::text(QStringLiteral("audio.loudness_enable")));
+  moduleToggles_.insert(QStringLiteral("loudness"), loudnessToggle);
+  loudnessHeaderLayout->addLayout(loudnessHeading, 1);
+  loudnessHeaderLayout->addWidget(loudnessToggle, 0, Qt::AlignTop | Qt::AlignRight);
+  layout->addWidget(loudnessHeader);
+
+  auto *loudnessControls = new QWidget(content);
+  loudnessControls->setObjectName(QStringLiteral("audio-effects-loudness-controls"));
+  auto *loudnessLayout = new QVBoxLayout(loudnessControls);
+  loudnessLayout->setContentsMargins(20, 28, 20, 24);
+  loudnessLayout->setSpacing(6);
+  const QString loudnessStrength = I18n::text(QStringLiteral("audio.param_loudness_strength"));
+  auto *loudnessDial = new EffectDial(EffectDial::Style::Reverb, loudnessControls);
+  loudnessDial->setObjectName(QStringLiteral("audio-effects-loudness-dial"));
+  loudnessDial->setRange(0, 100);
+  loudnessDial->setSingleStep(5);
+  loudnessDial->setPageStep(10);
+  loudnessDial->setFixedSize(124, 124);
+  loudnessDial->setAccessibleName(loudnessStrength);
+  loudnessDial->refreshColor();
+  loudnessDial_ = loudnessDial;
+  loudnessValue_ = label({}, loudnessControls, QStringLiteral("audio-effects-loudness-value"));
+  loudnessValue_->setAlignment(Qt::AlignCenter);
+  auto *loudnessTitle = label(loudnessStrength, loudnessControls, QStringLiteral("audio-effects-loudness-label"));
+  loudnessTitle->setAlignment(Qt::AlignCenter);
+  auto *loudnessReset = new QPushButton(I18n::text(QStringLiteral("common.reset")), loudnessControls);
+  loudnessReset->setObjectName(QStringLiteral("audio-effects-reset"));
+  loudnessReset->setAccessibleName(I18n::text(QStringLiteral("audio.loudness_reset")));
+  loudnessLayout->addWidget(loudnessDial, 0, Qt::AlignHCenter);
+  loudnessLayout->addWidget(loudnessValue_);
+  loudnessLayout->addWidget(loudnessTitle);
+  loudnessLayout->addWidget(loudnessReset, 0, Qt::AlignLeft);
+  loudnessLayout->addStretch();
+  layout->addWidget(loudnessControls, 1);
   scroll->setWidget(content);
   pages_->addWidget(scroll);
 
+  connect(loudnessToggle, &QCheckBox::toggled, this, [this](bool checked) {
+    if (controller_) controller_->setLoudnessEnabled(checked);
+  });
+  connect(loudnessDial, &QDial::valueChanged, this, [this](int value) {
+    if (controller_) controller_->setLoudnessStrengthPercent(value);
+  });
+  connect(loudnessReset, &QPushButton::clicked, this, [this] {
+    if (controller_) controller_->resetLoudness();
+  });
   connect(nightToggle, &QCheckBox::toggled, this, [this](bool checked) {
     if (controller_) controller_->setNightEnabled(checked);
   });
@@ -2515,6 +2572,12 @@ void AudioEffectsPage::updateFromController() {
     nightDial_->setValue(qRound(controller_->nightStrengthPercent()));
     if (auto *effectDial = dynamic_cast<EffectDial *>(nightDial_)) effectDial->refreshColor();
     nightValue_->setText(QStringLiteral("%1%").arg(controller_->nightStrengthPercent(), 0, 'f', 0));
+  }
+  if (loudnessDial_ && loudnessValue_) {
+    const QSignalBlocker block(loudnessDial_);
+    loudnessDial_->setValue(qRound(controller_->loudnessStrengthPercent()));
+    if (auto *effectDial = dynamic_cast<EffectDial *>(loudnessDial_)) effectDial->refreshColor();
+    loudnessValue_->setText(QStringLiteral("%1%").arg(controller_->loudnessStrengthPercent(), 0, 'f', 0));
   }
   if (dialogueDial_ && dialogueValue_) {
     const QSignalBlocker block(dialogueDial_);

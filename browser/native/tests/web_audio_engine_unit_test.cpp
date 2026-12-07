@@ -314,6 +314,39 @@ int main(int argc, char *argv[]) {
     settings.sync();
     std::cout << "[PASS] night mode defaults, bounds, persistence, reset and delivery" << std::endl;
   }
+  {
+    // Quiet-volume compensation: off by default, bounded, persisted, and a
+    // site profile leaves it to the general setting.
+    {
+      WebAudioEffectsController controller;
+      CHECK(!controller.loudnessEnabled() && controller.loudnessStrengthPercent() == 50.0);
+      controller.setLoudnessStrengthPercent(150.0);
+      CHECK(controller.loudnessStrengthPercent() == 100.0);
+      controller.setLoudnessStrengthPercent(60.0);
+      controller.setLoudnessEnabled(true);
+      const QJsonObject config = controller.audioConfiguration().value("loudness").toObject();
+      CHECK(config.size() == 2 && config.value("enabled").toBool() && config.value("strengthPercent").toDouble() == 60.0);
+      CHECK(controller.parameterUpdateScript().contains(QStringLiteral("\"strengthPercent\":60")));
+      CHECK(controller.injectionScript().contains(QStringLiteral("\"strengthPercent\":60")));
+      controller.setSiteProfile(QStringLiteral("youtube"), QStringLiteral("music"));
+      CHECK(controller.audioConfiguration(false, QUrl(QStringLiteral("https://www.youtube.com/")))
+                .value("loudness").toObject() == config);
+    }
+    {
+      WebAudioEffectsController restored;
+      CHECK(restored.loudnessEnabled() && restored.loudnessStrengthPercent() == 60.0);
+      restored.resetLoudness();
+      CHECK(restored.loudnessEnabled() && restored.loudnessStrengthPercent() == 50.0);
+    }
+    QSettings settings;
+    settings.setValue(QStringLiteral("audioEffects/web/loudness/strengthPercent"), QStringLiteral("nan"));
+    settings.sync();
+    WebAudioEffectsController damaged(nullptr, false);
+    CHECK(damaged.loudnessStrengthPercent() == 50.0);
+    settings.clear();
+    settings.sync();
+    std::cout << "[PASS] quiet-volume compensation defaults, bounds, persistence, reset and delivery" << std::endl;
+  }
 
   {
     // Dialogue clarity: off by default, bounded, persisted and delivered.

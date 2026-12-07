@@ -50,6 +50,7 @@ const config={enabled:true,forceRefresh:true,outputPreampDb:-24,bands:Array(32).
   exciter:{enabled:false,amountPercent:40,frequencyHz:3000,mixPercent:30},
   levelling:{enabled:false,targetDb:-16,maxGainDb:12},
   night:{enabled:false,strengthPercent:50},
+  loudness:{enabled:false,strengthPercent:50},
   dialogue:{enabled:false,strengthPercent:50},
   policyMode:'balanced',panelVisible:false,activeSubpanel:'',allowedHost:''};
 assert.equal(context.api.newTabAudioBootstrap,null);
@@ -88,7 +89,7 @@ console.log('PASS: crossfeed schema is bounded and closed');
 // builds nothing while it is off (fake Web Audio).
 const template=readFileSync(new URL('../audio/resources/audio_effects_runtime.js.in',import.meta.url),'utf8');
 const body=template.replace(/'%(23|25)'/g,'%$1').replace(/%26/g,'').replace(/%([1-9][0-9]*)/g,(_,n)=>'slot['+n+']');
-async function runtimeWith(crossfeedConfig,exciterConfig={enabled:false},levellingConfig={enabled:false},autoGainConfig={enabled:false},nightConfig={enabled:false},dialogueConfig={enabled:false}){
+async function runtimeWith(crossfeedConfig,exciterConfig={enabled:false},levellingConfig={enabled:false},autoGainConfig={enabled:false},nightConfig={enabled:false},dialogueConfig={enabled:false},loudnessConfig={enabled:false}){
   const edges=[],created=[];
   class Param{constructor(v=0){this.value=v;}cancelScheduledValues(){}setValueAtTime(v){this.value=v;}
     setTargetAtTime(v){this.value=v;}linearRampToValueAtTime(v){this.value=v;}}
@@ -109,7 +110,7 @@ async function runtimeWith(crossfeedConfig,exciterConfig={enabled:false},levelli
     autoGainTemplate:{fftSize:2048,detectorSmoothing:0.22,controlIntervalMs:60}};
   const slot={1:'',2:'',3:true,4:0,5:Array(32).fill(0),6:false,7:0,8:0,9:0,10:false,11:100,12:'',13:0,14:false,15:'',
     16:{enabled:false},17:'',18:{enabled:false},19:'',20:{enabled:true,ceilingDb:-1},21:{enabled:false},22:autoGainConfig,
-    23:'balanced',24:false,25:'',27:['youtube.com'],28:null,29:crossfeedConfig,30:exciterConfig,31:levellingConfig,32:nightConfig,33:dialogueConfig};
+    23:'balanced',24:false,25:'',27:['youtube.com'],28:null,29:crossfeedConfig,30:exciterConfig,31:levellingConfig,32:nightConfig,33:dialogueConfig,34:loudnessConfig};
   const sandbox=vm.createContext({window:{__DALINIRA_WEB_DALI_OUTPUT__:root,AudioContext:FakeContext},slot,URL,console,WeakMap,Set,
     location:{protocol:'https:',hostname:'www.youtube.com',href:'https://www.youtube.com/',origin:'https://www.youtube.com'},
     document:{documentElement:{contains:()=>true},querySelectorAll:()=>[element],addEventListener(){}},
@@ -412,3 +413,43 @@ for(const bad of ['localhost','127.0.0.1','a..example','Dizi.example','dizi.exam
   assert.deepEqual([...runtimes.at(-1)],['youtube.com']);
 }
 console.log('PASS: a user-added site is granted per document by its exact hostname');
+
+const loudness={enabled:true,strengthPercent:100};
+const withLoudness=value=>({...config,loudness:value});
+assert.equal(validator(withLoudness(loudness),true),true);
+for(const bad of [{...loudness,strengthPercent:101},{...loudness,strengthPercent:-1},{...loudness,enabled:1},
+  {...loudness,source:'x'},{enabled:true},undefined])
+  assert.equal(validator(withLoudness(bad),true),false,JSON.stringify(bad)||'missing');
+console.log('PASS: quiet-volume compensation schema is bounded and closed');
+{
+  const off=await runtimeWith({enabled:false});
+  assert.equal(off.graph.loudnessLow,null);
+  assert.equal(off.root.needsGraphRebuild(off.graph,{...off.root.currentConfig,loudness}),true);
+  const {root,edges,element,graph}=await runtimeWith({enabled:false},{enabled:false},{enabled:false},{enabled:false},
+    {enabled:true,strengthPercent:50},{enabled:false},loudness);
+  const low=graph.loudnessLow,high=graph.loudnessHigh;
+  assert.deepEqual([low.type,low.options.frequency,high.type,high.options.frequency],['lowshelf',120,'highshelf',7000]);
+  // After night mode, before the user's limiter.
+  const into=node=>edges.filter(edge=>edge.to===node).map(edge=>edge.from);
+  assert.deepEqual([into(low).includes(graph.nightTrim),into(high).includes(low)],[true,true]);
+  assert.ok(edges.some(edge=>edge.from===high&&edge.to.kind==='gain'));
+  const near=(value,expected)=>assert.ok(Math.abs(value-expected)<0.05,value+' != '+expected);
+  const at=(volume,strengthPercent=100)=>root.computeLoudnessParams({strengthPercent},volume);
+  near(at(1).bassDb,0);near(at(1).trebleDb,0);
+  near(at(0.5).bassDb,2.41);near(at(0.5).trebleDb,1.08);near(at(0.5,50).bassDb,1.2);
+  near(at(0.2).bassDb,5.59);near(at(0.2).trebleDb,2.52);
+  near(at(0.01).bassDb,9);near(at(0.01).trebleDb,4);
+  near(at(0).bassDb,0);  // muted or silent
+  for(let volume=0.005;volume<=1;volume+=0.005){
+    const attenuation=-20*Math.log10(volume),params=at(volume);
+    assert.ok(params.bassDb<=attenuation+1e-9&&params.trebleDb<=attenuation+1e-9,'boost above attenuation at '+volume);
+  }
+  // The page's volume control moves the compensation, mute removes it.
+  near(low.gain.value,0);
+  element.volume=0.2;root.applyEqParams(graph,root.currentConfig);
+  near(low.gain.value,5.59);near(high.gain.value,2.52);
+  element.muted=true;root.applyEqParams(graph,root.currentConfig);
+  near(low.gain.value,0);near(high.gain.value,0);
+  assert.equal(root.needsGraphRebuild(graph,{...root.currentConfig,loudness:{...loudness,enabled:false}}),true);
+}
+console.log('PASS: quiet-volume compensation levels, placement, volume following and bounded boost (fake Web Audio)');
