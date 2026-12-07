@@ -116,6 +116,19 @@ class WebAudioEffectsController final : public QObject {
   double autoGainMaxGainDb() const { return autoGainMaxGainDb_; }
   QString autoGainSpeed() const { return autoGainSpeed_; }
   QString autoGainPreset() const { return autoGainPreset_; }
+  bool crossfeedEnabled() const;
+  double crossfeedLevelPercent() const { return crossfeedLevelPercent_; }
+  double crossfeedDelayMs() const { return crossfeedDelayMs_; }
+  double crossfeedCutoffHz() const { return crossfeedCutoffHz_; }
+  bool exciterEnabled() const;
+  double exciterAmountPercent() const { return exciterAmountPercent_; }
+  double exciterFrequencyHz() const { return exciterFrequencyHz_; }
+  double exciterMixPercent() const { return exciterMixPercent_; }
+  bool levellingEnabled() const;
+  double levellingTargetDb() const { return levellingTargetDb_; }
+  double levellingMaxGainDb() const { return levellingMaxGainDb_; }
+  bool nightEnabled() const;
+  double nightStrengthPercent() const { return nightStrengthPercent_; }
   dalinira::PerformancePolicyMode performancePolicyMode() const { return policyMode_; }
   bool isPanelVisible() const { return panelVisible_; }
   QString activeSubpanelId() const { return activeSubpanelId_; }
@@ -192,6 +205,23 @@ class WebAudioEffectsController final : public QObject {
   void setAutoGainMaxGainDb(double value);
   void applyAutoGainPreset(const QString &presetId);
   void resetAutoGain();
+  void setCrossfeedEnabled(bool enabled);
+  void setCrossfeedLevelPercent(double value);
+  void setCrossfeedDelayMs(double value);
+  void setCrossfeedCutoffHz(double value);
+  void resetCrossfeed();
+  void setExciterEnabled(bool enabled);
+  void setExciterAmountPercent(double value);
+  void setExciterFrequencyHz(double value);
+  void setExciterMixPercent(double value);
+  void resetExciter();
+  void setLevellingEnabled(bool enabled);
+  void setLevellingTargetDb(double value);
+  void setLevellingMaxGainDb(double value);
+  void resetLevelling();
+  void setNightEnabled(bool enabled);
+  void setNightStrengthPercent(double value);
+  void resetNight();
   void setPerformancePolicyMode(dalinira::PerformancePolicyMode mode);
   void setPanelVisible(bool visible, const QString &activeSubpanelId = QString());
   void applyToAllWebViews();
@@ -249,6 +279,9 @@ class WebAudioEffectsController final : public QObject {
   void scheduleLimiterStateChange(bool clearPreset);
   void scheduleBassEnhancerStateChange(bool clearDeep);
   void scheduleAutoGainStateChange();
+  void scheduleCrossfeedStateChange();
+  void scheduleExciterStateChange();
+  void scheduleLevellingStateChange();
 
   QVector<Page> pages_;
   QSet<const QObject *> bootstrapPages_;
@@ -297,6 +330,15 @@ class WebAudioEffectsController final : public QObject {
   double autoGainMaxGainDb_ = 12.0;
   QString autoGainSpeed_ = QStringLiteral("medium");
   QString autoGainPreset_ = QStringLiteral("balanced");
+  double crossfeedLevelPercent_ = 30.0;
+  double crossfeedDelayMs_ = 0.3;
+  double crossfeedCutoffHz_ = 700.0;
+  double exciterAmountPercent_ = 40.0;
+  double exciterFrequencyHz_ = 3000.0;
+  double exciterMixPercent_ = 30.0;
+  double levellingTargetDb_ = -16.0;
+  double levellingMaxGainDb_ = 12.0;
+  double nightStrengthPercent_ = 50.0;
   dalinira::PerformancePolicyMode policyMode_ = dalinira::PerformancePolicyMode::Balanced;
   bool panelVisible_ = false;
   QString activeSubpanelId_;

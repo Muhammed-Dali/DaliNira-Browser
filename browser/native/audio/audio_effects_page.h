@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <QHash>
 #include <QWidget>
 #include <QTimer>
@@ -43,6 +44,9 @@ class AudioEffectsPage final : public QWidget {
   void createLimiterPage();
   void createBassEnhancerPage();
   void createAutoGainPage();
+  void createCrossfeedPage();
+  void createExciterPage();
+  void createLevellingPage();
   void updateFromController();
   void scheduleControllerSync();
   void updateCompressorMeterPolling();
@@ -130,6 +134,16 @@ class AudioEffectsPage final : public QWidget {
   QDial *autoGainMaxGainDial_ = nullptr;
   QLabel *autoGainTargetValue_ = nullptr;
   QLabel *autoGainMaxGainValue_ = nullptr;
+  // Level (percent), delay (tenths of a millisecond), cutoff (Hz).
+  std::array<QDial *, 3> crossfeedDials_{};
+  std::array<QLabel *, 3> crossfeedValues_{};
+  // Amount (percent), frequency (Hz), mix (percent).
+  std::array<QDial *, 3> exciterDials_{};
+  std::array<QLabel *, 3> exciterValues_{};
+  std::array<QDial *, 2> levellingDials_{};
+  std::array<QLabel *, 2> levellingValues_{};
+  QDial *nightDial_ = nullptr;
+  QLabel *nightValue_ = nullptr;
   QTimer controllerSyncTimer_;
   QTimer compressorMeterTimer_;
   QTimer limiterMeterTimer_;

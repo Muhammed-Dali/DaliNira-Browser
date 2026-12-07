@@ -66,11 +66,12 @@ QString nameArg(const char *nameOrKey) {
   const QString value = QString::fromUtf8(nameOrKey);
   return value.startsWith(QLatin1String("audio.")) ? QLatin1Char('@') + value : value;
 }
-constexpr std::array<ModuleDefinition, 7> kModules = {{
+constexpr std::array<ModuleDefinition, 10> kModules = {{
     {"output", "audio.module_output"}, {"eq32", "audio.module_eq32"},
     {"reverb", "audio.reverb_heading"}, {"compressor", "audio.module_compressor"},
     {"limiter", "audio.limiter"}, {"bassboost", "audio.module_bass_booster"},
-    {"autogain", "audio.auto_gain"}
+    {"autogain", "audio.auto_gain"}, {"crossfeed", "audio.module_crossfeed"},
+    {"exciter", "audio.module_exciter"}, {"levelling", "audio.module_levelling_night"}
 }};
 
 QIcon moduleIcon(const char *id) {
@@ -337,6 +338,9 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
   createLimiterPage();
   createBassEnhancerPage();
   createAutoGainPage();
+  createCrossfeedPage();
+  createExciterPage();
+  createLevellingPage();
   bodyLayout->addWidget(navigation_);
   bodyLayout->addWidget(pages_, 1);
   root->addWidget(body, 1);
@@ -405,7 +409,8 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QWidget#audio-effects-compressor-content, QWidget#audio-effects-compressor-controls,
     QWidget#audio-effects-limiter-content, QWidget#audio-effects-limiter-controls,
     QWidget#audio-effects-bass-enhancer-content, QWidget#audio-effects-bass-enhancer-controls,
-    QWidget#audio-effects-auto-gain-content, QWidget#audio-effects-auto-gain-controls { background: #050708; }
+    QWidget#audio-effects-auto-gain-content, QWidget#audio-effects-auto-gain-controls,
+    QWidget#audio-effects-crossfeed-content, QWidget#audio-effects-crossfeed-controls, QWidget#audio-effects-exciter-content, QWidget#audio-effects-levelling-content, QWidget#audio-effects-night-content, QWidget#audio-effects-exciter-controls, QWidget#audio-effects-levelling-controls, QWidget#audio-effects-night-controls { background: #050708; }
     QFrame#audio-effects-card { background: #0e151a; border: 1px solid #1b5362; border-radius: 12px; }
     QLabel#audio-effects-title { font-size: 24px; font-weight: 700; color: #f3f5f7; }
     QLabel#audio-effects-subtitle, QLabel#audio-effects-detail { color: #9caab4; font-size: 12px; }
@@ -468,14 +473,14 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QPushButton#audio-effects-bass-enhancer-deep { color: #d8e1ec; background: #111b20; border: 1px solid #245b69; border-radius: 8px; padding: 8px 16px; font-weight: 650; }
     QPushButton#audio-effects-bass-enhancer-deep:hover { background: #15303a; border-color: #39bada; }
     QPushButton#audio-effects-bass-enhancer-deep[active="true"] { color: #ecfbff; background: #0d5367; border-color: #32cbed; }
-    QFrame#audio-effects-auto-gain-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
-    QFrame#audio-effects-auto-gain-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
-    QLabel#audio-effects-auto-gain-icon-glyph { color: #ffffff; font-size: 24px; font-weight: 700; }
-    QLabel#audio-effects-auto-gain-title { font-size: 24px; font-weight: 700; color: #f4f7fa; }
-    QLabel#audio-effects-auto-gain-subtitle { color: #aab7c1; font-size: 12px; }
-    QDial#audio-effects-auto-gain-dial { background: #272727; border: 5px solid #333333; border-radius: 64px; }
-    QLabel#audio-effects-auto-gain-value { color: #f3f6f8; font-size: 15px; font-weight: 700; }
-    QLabel#audio-effects-auto-gain-label { color: #9ba7af; font-size: 11px; }
+    QFrame#audio-effects-auto-gain-header, QFrame#audio-effects-crossfeed-header, QFrame#audio-effects-exciter-header, QFrame#audio-effects-levelling-header, QFrame#audio-effects-night-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
+    QFrame#audio-effects-auto-gain-icon, QFrame#audio-effects-crossfeed-icon, QFrame#audio-effects-exciter-icon, QFrame#audio-effects-levelling-icon, QFrame#audio-effects-night-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
+    QLabel#audio-effects-auto-gain-icon-glyph, QLabel#audio-effects-crossfeed-icon-glyph, QLabel#audio-effects-exciter-icon-glyph, QLabel#audio-effects-levelling-icon-glyph, QLabel#audio-effects-night-icon-glyph { color: #ffffff; font-size: 24px; font-weight: 700; }
+    QLabel#audio-effects-auto-gain-title, QLabel#audio-effects-crossfeed-title, QLabel#audio-effects-exciter-title, QLabel#audio-effects-levelling-title, QLabel#audio-effects-night-title { font-size: 24px; font-weight: 700; color: #f4f7fa; }
+    QLabel#audio-effects-auto-gain-subtitle, QLabel#audio-effects-crossfeed-subtitle, QLabel#audio-effects-exciter-subtitle, QLabel#audio-effects-levelling-subtitle, QLabel#audio-effects-night-subtitle { color: #aab7c1; font-size: 12px; }
+    QDial#audio-effects-auto-gain-dial, QDial#audio-effects-crossfeed-dial, QDial#audio-effects-exciter-dial, QDial#audio-effects-levelling-dial, QDial#audio-effects-night-dial { background: #272727; border: 5px solid #333333; border-radius: 64px; }
+    QLabel#audio-effects-auto-gain-value, QLabel#audio-effects-crossfeed-value, QLabel#audio-effects-exciter-value, QLabel#audio-effects-levelling-value, QLabel#audio-effects-night-value { color: #f3f6f8; font-size: 15px; font-weight: 700; }
+    QLabel#audio-effects-auto-gain-label, QLabel#audio-effects-crossfeed-label, QLabel#audio-effects-exciter-label, QLabel#audio-effects-levelling-label, QLabel#audio-effects-night-label { color: #9ba7af; font-size: 11px; }
     QFrame#audio-effects-auto-gain-presets { background: #0b0e10; border: 1px solid #12181c; border-radius: 12px; }
     QLabel#audio-effects-auto-gain-presets-title { color: #d8e0e5; font-size: 13px; font-weight: 700; }
     QPushButton#audio-effects-auto-gain-preset { color: #d8e1ec; background: #202838; border: 1px solid #4b5970; border-radius: 8px; padding: 9px 16px; font-weight: 600; }
@@ -1638,6 +1643,376 @@ void AudioEffectsPage::createAutoGainPage() {
   });
 }
 
+void AudioEffectsPage::createCrossfeedPage() {
+  auto *scroll = new QScrollArea(pages_);
+  scroll->setObjectName(QStringLiteral("audio-effects-content-scroll"));
+  scroll->setWidgetResizable(true);
+  auto *content = new QWidget(scroll);
+  content->setObjectName(QStringLiteral("audio-effects-crossfeed-content"));
+  content->setMinimumWidth(660);
+  auto *layout = new QVBoxLayout(content);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
+
+  auto *header = new QFrame(content);
+  header->setObjectName(QStringLiteral("audio-effects-crossfeed-header"));
+  auto *headerLayout = new QHBoxLayout(header);
+  headerLayout->setContentsMargins(20, 15, 20, 15);
+  headerLayout->setSpacing(10);
+  auto *icon = new QFrame(header);
+  icon->setObjectName(QStringLiteral("audio-effects-crossfeed-icon"));
+  icon->setFixedSize(54, 54);
+  auto *iconLayout = new QVBoxLayout(icon);
+  iconLayout->setContentsMargins(0, 0, 0, 0);
+  auto *glyph = label({}, icon, QStringLiteral("audio-effects-crossfeed-icon-glyph"));
+  glyph->setPixmap(moduleIcon("crossfeed").pixmap(30, 30));
+  glyph->setAlignment(Qt::AlignCenter);
+  iconLayout->addWidget(glyph);
+  auto *heading = new QVBoxLayout;
+  heading->setSpacing(4);
+  heading->addWidget(label(I18n::text(QStringLiteral("audio.module_crossfeed")), header,
+                           QStringLiteral("audio-effects-crossfeed-title")));
+  heading->addWidget(label(I18n::text(QStringLiteral("audio.crossfeed_desc")), header,
+                           QStringLiteral("audio-effects-crossfeed-subtitle")));
+  auto *toggle = new GlowToggleSwitch(I18n::text(QStringLiteral("common.enable")), header);
+  toggle->setObjectName(QStringLiteral("audio-effects-crossfeed-toggle"));
+  toggle->setAccessibleName(I18n::text(QStringLiteral("audio.crossfeed_enable")));
+  moduleToggles_.insert(QStringLiteral("crossfeed"), toggle);
+  headerLayout->addWidget(icon);
+  headerLayout->addLayout(heading, 1);
+  headerLayout->addWidget(toggle, 0, Qt::AlignTop | Qt::AlignRight);
+  layout->addWidget(header);
+
+  auto *controls = new QWidget(content);
+  controls->setObjectName(QStringLiteral("audio-effects-crossfeed-controls"));
+  auto *controlsLayout = new QVBoxLayout(controls);
+  controlsLayout->setContentsMargins(20, 28, 20, 24);
+  controlsLayout->setSpacing(18);
+
+  auto *knobRow = new QHBoxLayout;
+  knobRow->setContentsMargins(40, 0, 40, 0);
+  knobRow->setSpacing(40);
+  const struct { const char *caption; int minimum; int maximum; int step; } dials[] = {
+      {"audio.param_crossfeed_level", 0, 100, 5},
+      {"audio.param_crossfeed_delay", 1, 20, 1},
+      {"audio.param_crossfeed_cutoff", 300, 2000, 50},
+  };
+  for (int index = 0; index < 3; ++index) {
+    const QString caption = I18n::text(QString::fromLatin1(dials[index].caption));
+    auto *column = new QVBoxLayout;
+    column->setSpacing(6);
+    auto *dial = new EffectDial(EffectDial::Style::Reverb, controls);
+    dial->setObjectName(QStringLiteral("audio-effects-crossfeed-dial"));
+    dial->setRange(dials[index].minimum, dials[index].maximum);
+    dial->setSingleStep(dials[index].step);
+    dial->setPageStep(dials[index].step * 2);
+    dial->setFixedSize(124, 124);
+    dial->setAccessibleName(caption);
+    dial->refreshColor();
+    auto *value = label({}, controls, QStringLiteral("audio-effects-crossfeed-value"));
+    value->setAlignment(Qt::AlignCenter);
+    auto *title = label(caption, controls, QStringLiteral("audio-effects-crossfeed-label"));
+    title->setAlignment(Qt::AlignCenter);
+    column->addWidget(dial, 0, Qt::AlignHCenter);
+    column->addWidget(value);
+    column->addWidget(title);
+    knobRow->addLayout(column, 1);
+    crossfeedDials_[index] = dial;
+    crossfeedValues_[index] = value;
+  }
+  controlsLayout->addLayout(knobRow);
+
+  auto *reset = new QPushButton(I18n::text(QStringLiteral("common.reset")), controls);
+  reset->setObjectName(QStringLiteral("audio-effects-reset"));
+  reset->setAccessibleName(I18n::text(QStringLiteral("audio.crossfeed_reset")));
+  controlsLayout->addWidget(reset, 0, Qt::AlignLeft);
+  controlsLayout->addStretch();
+  layout->addWidget(controls, 1);
+  scroll->setWidget(content);
+  pages_->addWidget(scroll);
+
+  connect(toggle, &QCheckBox::toggled, this, [this](bool checked) {
+    if (controller_) controller_->setCrossfeedEnabled(checked);
+  });
+  connect(crossfeedDials_[0], &QDial::valueChanged, this, [this](int value) {
+    if (controller_) controller_->setCrossfeedLevelPercent(value);
+  });
+  connect(crossfeedDials_[1], &QDial::valueChanged, this, [this](int value) {
+    if (controller_) controller_->setCrossfeedDelayMs(value / 10.0);
+  });
+  connect(crossfeedDials_[2], &QDial::valueChanged, this, [this](int value) {
+    if (controller_) controller_->setCrossfeedCutoffHz(value);
+  });
+  connect(reset, &QPushButton::clicked, this, [this] {
+    if (controller_) controller_->resetCrossfeed();
+  });
+}
+
+void AudioEffectsPage::createExciterPage() {
+  auto *scroll = new QScrollArea(pages_);
+  scroll->setObjectName(QStringLiteral("audio-effects-content-scroll"));
+  scroll->setWidgetResizable(true);
+  auto *content = new QWidget(scroll);
+  content->setObjectName(QStringLiteral("audio-effects-exciter-content"));
+  content->setMinimumWidth(660);
+  auto *layout = new QVBoxLayout(content);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
+
+  auto *header = new QFrame(content);
+  header->setObjectName(QStringLiteral("audio-effects-exciter-header"));
+  auto *headerLayout = new QHBoxLayout(header);
+  headerLayout->setContentsMargins(20, 15, 20, 15);
+  headerLayout->setSpacing(10);
+  auto *icon = new QFrame(header);
+  icon->setObjectName(QStringLiteral("audio-effects-exciter-icon"));
+  icon->setFixedSize(54, 54);
+  auto *iconLayout = new QVBoxLayout(icon);
+  iconLayout->setContentsMargins(0, 0, 0, 0);
+  auto *glyph = label({}, icon, QStringLiteral("audio-effects-exciter-icon-glyph"));
+  glyph->setPixmap(moduleIcon("exciter").pixmap(30, 30));
+  glyph->setAlignment(Qt::AlignCenter);
+  iconLayout->addWidget(glyph);
+  auto *heading = new QVBoxLayout;
+  heading->setSpacing(4);
+  heading->addWidget(label(I18n::text(QStringLiteral("audio.module_exciter")), header,
+                           QStringLiteral("audio-effects-exciter-title")));
+  heading->addWidget(label(I18n::text(QStringLiteral("audio.exciter_desc")), header,
+                           QStringLiteral("audio-effects-exciter-subtitle")));
+  auto *toggle = new GlowToggleSwitch(I18n::text(QStringLiteral("common.enable")), header);
+  toggle->setObjectName(QStringLiteral("audio-effects-exciter-toggle"));
+  toggle->setAccessibleName(I18n::text(QStringLiteral("audio.exciter_enable")));
+  moduleToggles_.insert(QStringLiteral("exciter"), toggle);
+  headerLayout->addWidget(icon);
+  headerLayout->addLayout(heading, 1);
+  headerLayout->addWidget(toggle, 0, Qt::AlignTop | Qt::AlignRight);
+  layout->addWidget(header);
+
+  auto *controls = new QWidget(content);
+  controls->setObjectName(QStringLiteral("audio-effects-exciter-controls"));
+  auto *controlsLayout = new QVBoxLayout(controls);
+  controlsLayout->setContentsMargins(20, 28, 20, 24);
+  controlsLayout->setSpacing(18);
+
+  auto *knobRow = new QHBoxLayout;
+  knobRow->setContentsMargins(40, 0, 40, 0);
+  knobRow->setSpacing(40);
+  const struct { const char *caption; int minimum; int maximum; int step; } dials[] = {
+      {"audio.param_exciter_amount", 0, 100, 5},
+      {"audio.param_exciter_frequency", 1000, 8000, 100},
+      {"audio.param_exciter_mix", 0, 100, 5},
+  };
+  for (int index = 0; index < 3; ++index) {
+    const QString caption = I18n::text(QString::fromLatin1(dials[index].caption));
+    auto *column = new QVBoxLayout;
+    column->setSpacing(6);
+    auto *dial = new EffectDial(EffectDial::Style::Reverb, controls);
+    dial->setObjectName(QStringLiteral("audio-effects-exciter-dial"));
+    dial->setRange(dials[index].minimum, dials[index].maximum);
+    dial->setSingleStep(dials[index].step);
+    dial->setPageStep(dials[index].step * 2);
+    dial->setFixedSize(124, 124);
+    dial->setAccessibleName(caption);
+    dial->refreshColor();
+    auto *value = label({}, controls, QStringLiteral("audio-effects-exciter-value"));
+    value->setAlignment(Qt::AlignCenter);
+    auto *title = label(caption, controls, QStringLiteral("audio-effects-exciter-label"));
+    title->setAlignment(Qt::AlignCenter);
+    column->addWidget(dial, 0, Qt::AlignHCenter);
+    column->addWidget(value);
+    column->addWidget(title);
+    knobRow->addLayout(column, 1);
+    exciterDials_[index] = dial;
+    exciterValues_[index] = value;
+  }
+  controlsLayout->addLayout(knobRow);
+
+  auto *reset = new QPushButton(I18n::text(QStringLiteral("common.reset")), controls);
+  reset->setObjectName(QStringLiteral("audio-effects-reset"));
+  reset->setAccessibleName(I18n::text(QStringLiteral("audio.exciter_reset")));
+  controlsLayout->addWidget(reset, 0, Qt::AlignLeft);
+  controlsLayout->addStretch();
+  layout->addWidget(controls, 1);
+  scroll->setWidget(content);
+  pages_->addWidget(scroll);
+
+  connect(toggle, &QCheckBox::toggled, this, [this](bool checked) {
+    if (controller_) controller_->setExciterEnabled(checked);
+  });
+  connect(exciterDials_[0], &QDial::valueChanged, this, [this](int value) {
+    if (controller_) controller_->setExciterAmountPercent(value);
+  });
+  connect(exciterDials_[1], &QDial::valueChanged, this, [this](int value) {
+    if (controller_) controller_->setExciterFrequencyHz(value);
+  });
+  connect(exciterDials_[2], &QDial::valueChanged, this, [this](int value) {
+    if (controller_) controller_->setExciterMixPercent(value);
+  });
+  connect(reset, &QPushButton::clicked, this, [this] {
+    if (controller_) controller_->resetExciter();
+  });
+}
+
+void AudioEffectsPage::createLevellingPage() {
+  auto *scroll = new QScrollArea(pages_);
+  scroll->setObjectName(QStringLiteral("audio-effects-content-scroll"));
+  scroll->setWidgetResizable(true);
+  auto *content = new QWidget(scroll);
+  content->setObjectName(QStringLiteral("audio-effects-levelling-content"));
+  content->setMinimumWidth(660);
+  auto *layout = new QVBoxLayout(content);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
+
+  auto *header = new QFrame(content);
+  header->setObjectName(QStringLiteral("audio-effects-levelling-header"));
+  auto *headerLayout = new QHBoxLayout(header);
+  headerLayout->setContentsMargins(20, 15, 20, 15);
+  headerLayout->setSpacing(10);
+  auto *icon = new QFrame(header);
+  icon->setObjectName(QStringLiteral("audio-effects-levelling-icon"));
+  icon->setFixedSize(54, 54);
+  auto *iconLayout = new QVBoxLayout(icon);
+  iconLayout->setContentsMargins(0, 0, 0, 0);
+  auto *glyph = label({}, icon, QStringLiteral("audio-effects-levelling-icon-glyph"));
+  glyph->setPixmap(moduleIcon("levelling").pixmap(30, 30));
+  glyph->setAlignment(Qt::AlignCenter);
+  iconLayout->addWidget(glyph);
+  auto *heading = new QVBoxLayout;
+  heading->setSpacing(4);
+  heading->addWidget(label(I18n::text(QStringLiteral("audio.module_levelling")), header,
+                           QStringLiteral("audio-effects-levelling-title")));
+  heading->addWidget(label(I18n::text(QStringLiteral("audio.levelling_desc")), header,
+                           QStringLiteral("audio-effects-levelling-subtitle")));
+  auto *toggle = new GlowToggleSwitch(I18n::text(QStringLiteral("common.enable")), header);
+  toggle->setObjectName(QStringLiteral("audio-effects-levelling-toggle"));
+  toggle->setAccessibleName(I18n::text(QStringLiteral("audio.levelling_enable")));
+  moduleToggles_.insert(QStringLiteral("levelling"), toggle);
+  headerLayout->addWidget(icon);
+  headerLayout->addLayout(heading, 1);
+  headerLayout->addWidget(toggle, 0, Qt::AlignTop | Qt::AlignRight);
+  layout->addWidget(header);
+
+  auto *controls = new QWidget(content);
+  controls->setObjectName(QStringLiteral("audio-effects-levelling-controls"));
+  auto *controlsLayout = new QVBoxLayout(controls);
+  controlsLayout->setContentsMargins(20, 28, 20, 24);
+  controlsLayout->setSpacing(18);
+
+  auto *knobRow = new QHBoxLayout;
+  knobRow->setContentsMargins(40, 0, 40, 0);
+  knobRow->setSpacing(40);
+  const struct { const char *caption; int minimum; int maximum; int step; } dials[] = {
+      {"audio.param_levelling_target", -24, -12, 1},
+      {"audio.param_levelling_max_gain", 0, 18, 1},
+  };
+  for (int index = 0; index < 2; ++index) {
+    const QString caption = I18n::text(QString::fromLatin1(dials[index].caption));
+    auto *column = new QVBoxLayout;
+    column->setSpacing(6);
+    auto *dial = new EffectDial(EffectDial::Style::Reverb, controls);
+    dial->setObjectName(QStringLiteral("audio-effects-levelling-dial"));
+    dial->setRange(dials[index].minimum, dials[index].maximum);
+    dial->setSingleStep(dials[index].step);
+    dial->setPageStep(dials[index].step * 2);
+    dial->setFixedSize(124, 124);
+    dial->setAccessibleName(caption);
+    dial->refreshColor();
+    auto *value = label({}, controls, QStringLiteral("audio-effects-levelling-value"));
+    value->setAlignment(Qt::AlignCenter);
+    auto *title = label(caption, controls, QStringLiteral("audio-effects-levelling-label"));
+    title->setAlignment(Qt::AlignCenter);
+    column->addWidget(dial, 0, Qt::AlignHCenter);
+    column->addWidget(value);
+    column->addWidget(title);
+    knobRow->addLayout(column, 1);
+    levellingDials_[index] = dial;
+    levellingValues_[index] = value;
+  }
+  controlsLayout->addLayout(knobRow);
+  auto *note = label(I18n::text(QStringLiteral("audio.levelling_note")), controls,
+                     QStringLiteral("audio-effects-levelling-label"));
+  note->setWordWrap(true);
+  controlsLayout->addWidget(note);
+
+  auto *reset = new QPushButton(I18n::text(QStringLiteral("common.reset")), controls);
+  reset->setObjectName(QStringLiteral("audio-effects-reset"));
+  reset->setAccessibleName(I18n::text(QStringLiteral("audio.levelling_reset")));
+  controlsLayout->addWidget(reset, 0, Qt::AlignLeft);
+  layout->addWidget(controls);
+
+  auto *nightHeader = new QFrame(content);
+  nightHeader->setObjectName(QStringLiteral("audio-effects-night-header"));
+  auto *nightHeaderLayout = new QHBoxLayout(nightHeader);
+  nightHeaderLayout->setContentsMargins(20, 15, 20, 15);
+  auto *nightHeading = new QVBoxLayout;
+  nightHeading->setSpacing(4);
+  nightHeading->addWidget(label(I18n::text(QStringLiteral("audio.module_night")), nightHeader,
+                                QStringLiteral("audio-effects-night-title")));
+  nightHeading->addWidget(label(I18n::text(QStringLiteral("audio.night_desc")), nightHeader,
+                                QStringLiteral("audio-effects-night-subtitle")));
+  auto *nightToggle = new GlowToggleSwitch(I18n::text(QStringLiteral("common.enable")), nightHeader);
+  nightToggle->setObjectName(QStringLiteral("audio-effects-night-toggle"));
+  nightToggle->setAccessibleName(I18n::text(QStringLiteral("audio.night_enable")));
+  moduleToggles_.insert(QStringLiteral("night"), nightToggle);
+  nightHeaderLayout->addLayout(nightHeading, 1);
+  nightHeaderLayout->addWidget(nightToggle, 0, Qt::AlignTop | Qt::AlignRight);
+  layout->addWidget(nightHeader);
+
+  auto *nightControls = new QWidget(content);
+  nightControls->setObjectName(QStringLiteral("audio-effects-night-controls"));
+  auto *nightLayout = new QVBoxLayout(nightControls);
+  nightLayout->setContentsMargins(20, 28, 20, 24);
+  nightLayout->setSpacing(6);
+  const QString strength = I18n::text(QStringLiteral("audio.param_night_strength"));
+  auto *nightDial = new EffectDial(EffectDial::Style::Reverb, nightControls);
+  nightDial->setObjectName(QStringLiteral("audio-effects-night-dial"));
+  nightDial->setRange(0, 100);
+  nightDial->setSingleStep(5);
+  nightDial->setPageStep(10);
+  nightDial->setFixedSize(124, 124);
+  nightDial->setAccessibleName(strength);
+  nightDial->refreshColor();
+  nightDial_ = nightDial;
+  nightValue_ = label({}, nightControls, QStringLiteral("audio-effects-night-value"));
+  nightValue_->setAlignment(Qt::AlignCenter);
+  auto *nightTitle = label(strength, nightControls, QStringLiteral("audio-effects-night-label"));
+  nightTitle->setAlignment(Qt::AlignCenter);
+  auto *nightReset = new QPushButton(I18n::text(QStringLiteral("common.reset")), nightControls);
+  nightReset->setObjectName(QStringLiteral("audio-effects-reset"));
+  nightReset->setAccessibleName(I18n::text(QStringLiteral("audio.night_reset")));
+  nightLayout->addWidget(nightDial, 0, Qt::AlignHCenter);
+  nightLayout->addWidget(nightValue_);
+  nightLayout->addWidget(nightTitle);
+  nightLayout->addWidget(nightReset, 0, Qt::AlignLeft);
+  nightLayout->addStretch();
+  layout->addWidget(nightControls, 1);
+  scroll->setWidget(content);
+  pages_->addWidget(scroll);
+
+  connect(nightToggle, &QCheckBox::toggled, this, [this](bool checked) {
+    if (controller_) controller_->setNightEnabled(checked);
+  });
+  connect(nightDial, &QDial::valueChanged, this, [this](int value) {
+    if (controller_) controller_->setNightStrengthPercent(value);
+  });
+  connect(nightReset, &QPushButton::clicked, this, [this] {
+    if (controller_) controller_->resetNight();
+  });
+  connect(toggle, &QCheckBox::toggled, this, [this](bool checked) {
+    if (controller_) controller_->setLevellingEnabled(checked);
+  });
+  connect(levellingDials_[0], &QDial::valueChanged, this, [this](int value) {
+    if (controller_) controller_->setLevellingTargetDb(value);
+  });
+  connect(levellingDials_[1], &QDial::valueChanged, this, [this](int value) {
+    if (controller_) controller_->setLevellingMaxGainDb(value);
+  });
+  connect(reset, &QPushButton::clicked, this, [this] {
+    if (controller_) controller_->resetLevelling();
+  });
+}
+
 void AudioEffectsPage::updateFromController() {
   if (!controller_) return;
   const WebAudioEffectsController::Status status = controller_->status();
@@ -1800,6 +2175,55 @@ void AudioEffectsPage::updateFromController() {
       deep->style()->polish(deep);
       deep->update();
     }
+  }
+  const struct { int position; QString text; } crossfeedState[] = {
+      {qRound(controller_->crossfeedLevelPercent()),
+       QStringLiteral("%1%").arg(controller_->crossfeedLevelPercent(), 0, 'f', 0)},
+      {qRound(controller_->crossfeedDelayMs() * 10.0),
+       QStringLiteral("%1 ms").arg(controller_->crossfeedDelayMs(), 0, 'f', 1)},
+      {qRound(controller_->crossfeedCutoffHz()),
+       QStringLiteral("%1 Hz").arg(controller_->crossfeedCutoffHz(), 0, 'f', 0)},
+  };
+  for (int index = 0; index < 3; ++index) {
+    if (!crossfeedDials_[index] || !crossfeedValues_[index]) continue;
+    const QSignalBlocker block(crossfeedDials_[index]);
+    crossfeedDials_[index]->setValue(crossfeedState[index].position);
+    if (auto *effectDial = dynamic_cast<EffectDial *>(crossfeedDials_[index])) effectDial->refreshColor();
+    crossfeedValues_[index]->setText(crossfeedState[index].text);
+  }
+  const struct { int position; QString text; } levellingState[] = {
+      {qRound(controller_->levellingTargetDb()),
+       QStringLiteral("%1 dB").arg(controller_->levellingTargetDb(), 0, 'f', 0)},
+      {qRound(controller_->levellingMaxGainDb()),
+       QStringLiteral("+%1 dB").arg(controller_->levellingMaxGainDb(), 0, 'f', 0)},
+  };
+  for (int index = 0; index < 2; ++index) {
+    if (!levellingDials_[index] || !levellingValues_[index]) continue;
+    const QSignalBlocker block(levellingDials_[index]);
+    levellingDials_[index]->setValue(levellingState[index].position);
+    if (auto *effectDial = dynamic_cast<EffectDial *>(levellingDials_[index])) effectDial->refreshColor();
+    levellingValues_[index]->setText(levellingState[index].text);
+  }
+  if (nightDial_ && nightValue_) {
+    const QSignalBlocker block(nightDial_);
+    nightDial_->setValue(qRound(controller_->nightStrengthPercent()));
+    if (auto *effectDial = dynamic_cast<EffectDial *>(nightDial_)) effectDial->refreshColor();
+    nightValue_->setText(QStringLiteral("%1%").arg(controller_->nightStrengthPercent(), 0, 'f', 0));
+  }
+  const struct { int position; QString text; } exciterState[] = {
+      {qRound(controller_->exciterAmountPercent()),
+       QStringLiteral("%1%").arg(controller_->exciterAmountPercent(), 0, 'f', 0)},
+      {qRound(controller_->exciterFrequencyHz()),
+       QStringLiteral("%1 Hz").arg(controller_->exciterFrequencyHz(), 0, 'f', 0)},
+      {qRound(controller_->exciterMixPercent()),
+       QStringLiteral("%1%").arg(controller_->exciterMixPercent(), 0, 'f', 0)},
+  };
+  for (int index = 0; index < 3; ++index) {
+    if (!exciterDials_[index] || !exciterValues_[index]) continue;
+    const QSignalBlocker block(exciterDials_[index]);
+    exciterDials_[index]->setValue(exciterState[index].position);
+    if (auto *effectDial = dynamic_cast<EffectDial *>(exciterDials_[index])) effectDial->refreshColor();
+    exciterValues_[index]->setText(exciterState[index].text);
   }
   if (autoGainTargetDial_ && autoGainTargetValue_) {
     const QSignalBlocker block(autoGainTargetDial_);

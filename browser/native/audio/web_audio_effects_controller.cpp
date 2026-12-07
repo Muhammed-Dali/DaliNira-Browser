@@ -97,11 +97,32 @@ constexpr double kMaxAutoGainMaxGainDb = 24.0;
 // control cadence while still feeling immediate in the UI.
 constexpr int kApplyCoalesceMs = 72;
 
+constexpr double kMinCrossfeedLevelPercent = 0.0;
+constexpr double kMaxCrossfeedLevelPercent = 100.0;
+constexpr double kMinCrossfeedDelayMs = 0.1;
+constexpr double kMaxCrossfeedDelayMs = 2.0;
+constexpr double kMinCrossfeedCutoffHz = 300.0;
+constexpr double kMaxCrossfeedCutoffHz = 2000.0;
+
+constexpr double kMinExciterPercent = 0.0;
+constexpr double kMaxExciterPercent = 100.0;
+constexpr double kMinExciterFrequencyHz = 1000.0;
+constexpr double kMaxExciterFrequencyHz = 8000.0;
+
+constexpr double kMinLevellingTargetDb = -24.0;
+constexpr double kMaxLevellingTargetDb = -12.0;
+constexpr double kMinLevellingMaxGainDb = 0.0;
+constexpr double kMaxLevellingMaxGainDb = 18.0;
+
 constexpr auto kReverbModuleId = "reverb";
 constexpr auto kCompressorModuleId = "compressor";
 constexpr auto kLimiterModuleId = "limiter";
 constexpr auto kBassEnhancerModuleId = "bassboost";
 constexpr auto kAutoGainModuleId = "autogain";
+constexpr auto kCrossfeedModuleId = "crossfeed";
+constexpr auto kExciterModuleId = "exciter";
+constexpr auto kLevellingModuleId = "levelling";
+constexpr auto kNightModuleId = "night";
 
 double finiteClamped(double value, double minimum, double maximum, double fallback) {
   return std::clamp(std::isfinite(value) ? value : fallback, minimum, maximum);
@@ -180,7 +201,9 @@ constexpr std::array<AutoGainPresetDefinition, 4> kAutoGainPresets = {{
 const QStringList &moduleEnableIds() {
   static const QStringList ids{
       QStringLiteral("reverb"), QStringLiteral("compressor"), QStringLiteral("limiter"),
-      QStringLiteral("bassboost"), QStringLiteral("autogain"),
+      QStringLiteral("bassboost"), QStringLiteral("autogain"), QStringLiteral("crossfeed"),
+      QStringLiteral("exciter"), QStringLiteral("levelling"),
+      QStringLiteral("night"),
   };
   return ids;
 }
@@ -383,6 +406,33 @@ WebAudioEffectsController::WebAudioEffectsController(QObject *parent, bool persi
   autoGainPreset_ = settings.value(QStringLiteral("audioEffects/web/autoGain/preset"),
                                    QStringLiteral("balanced")).toString().trimmed().toLower();
   if (!autoGainPresetDefinition(autoGainPreset_)) autoGainPreset_ = QStringLiteral("balanced");
+  crossfeedLevelPercent_ = finiteClamped(
+      settings.value(QStringLiteral("audioEffects/web/crossfeed/levelPercent"), 30.0).toDouble(),
+      kMinCrossfeedLevelPercent, kMaxCrossfeedLevelPercent, 30.0);
+  crossfeedDelayMs_ = finiteClamped(
+      settings.value(QStringLiteral("audioEffects/web/crossfeed/delayMs"), 0.3).toDouble(),
+      kMinCrossfeedDelayMs, kMaxCrossfeedDelayMs, 0.3);
+  crossfeedCutoffHz_ = finiteClamped(
+      settings.value(QStringLiteral("audioEffects/web/crossfeed/cutoffHz"), 700.0).toDouble(),
+      kMinCrossfeedCutoffHz, kMaxCrossfeedCutoffHz, 700.0);
+  exciterAmountPercent_ = finiteClamped(
+      settings.value(QStringLiteral("audioEffects/web/exciter/amountPercent"), 40.0).toDouble(),
+      kMinExciterPercent, kMaxExciterPercent, 40.0);
+  exciterFrequencyHz_ = finiteClamped(
+      settings.value(QStringLiteral("audioEffects/web/exciter/frequencyHz"), 3000.0).toDouble(),
+      kMinExciterFrequencyHz, kMaxExciterFrequencyHz, 3000.0);
+  exciterMixPercent_ = finiteClamped(
+      settings.value(QStringLiteral("audioEffects/web/exciter/mixPercent"), 30.0).toDouble(),
+      kMinExciterPercent, kMaxExciterPercent, 30.0);
+  levellingTargetDb_ = finiteClamped(
+      settings.value(QStringLiteral("audioEffects/web/levelling/targetDb"), -16.0).toDouble(),
+      kMinLevellingTargetDb, kMaxLevellingTargetDb, -16.0);
+  levellingMaxGainDb_ = finiteClamped(
+      settings.value(QStringLiteral("audioEffects/web/levelling/maxGainDb"), 12.0).toDouble(),
+      kMinLevellingMaxGainDb, kMaxLevellingMaxGainDb, 12.0);
+  nightStrengthPercent_ = finiteClamped(
+      settings.value(QStringLiteral("audioEffects/web/night/strengthPercent"), 50.0).toDouble(),
+      0.0, 100.0, 50.0);
   status_.enabled = enabled_;
   status_.detail = I18n::text(QStringLiteral("audio.status_waiting_media"));
   status_.detailKey = QStringLiteral("audio.status_waiting_media");
@@ -444,6 +494,22 @@ bool WebAudioEffectsController::bassEnhancerEnabled() const {
 
 bool WebAudioEffectsController::autoGainEnabled() const {
   return moduleEnabled(QLatin1String(kAutoGainModuleId));
+}
+
+bool WebAudioEffectsController::crossfeedEnabled() const {
+  return moduleEnabled(QLatin1String(kCrossfeedModuleId));
+}
+
+bool WebAudioEffectsController::levellingEnabled() const {
+  return moduleEnabled(QLatin1String(kLevellingModuleId));
+}
+
+bool WebAudioEffectsController::nightEnabled() const {
+  return moduleEnabled(QLatin1String(kNightModuleId));
+}
+
+bool WebAudioEffectsController::exciterEnabled() const {
+  return moduleEnabled(QLatin1String(kExciterModuleId));
 }
 
 void WebAudioEffectsController::setPerformancePolicyMode(dalinira::PerformancePolicyMode mode) {
@@ -1208,6 +1274,130 @@ void WebAudioEffectsController::resetAutoGain() {
   scheduleAutoGainStateChange();
 }
 
+void WebAudioEffectsController::setCrossfeedEnabled(bool enabled) {
+  setModuleEnabled(QLatin1String(kCrossfeedModuleId), enabled);
+}
+
+void WebAudioEffectsController::scheduleCrossfeedStateChange() {
+  schedulePersist();
+  scheduleApply();
+  emit stateChanged();
+}
+
+void WebAudioEffectsController::setCrossfeedLevelPercent(double value) {
+  const double next = finiteClamped(value, kMinCrossfeedLevelPercent, kMaxCrossfeedLevelPercent, 30.0);
+  if (qFuzzyCompare(crossfeedLevelPercent_ + 1.0, next + 1.0)) return;
+  crossfeedLevelPercent_ = next;
+  scheduleCrossfeedStateChange();
+}
+
+void WebAudioEffectsController::setCrossfeedDelayMs(double value) {
+  const double next = finiteClamped(value, kMinCrossfeedDelayMs, kMaxCrossfeedDelayMs, 0.3);
+  if (qFuzzyCompare(crossfeedDelayMs_, next)) return;
+  crossfeedDelayMs_ = next;
+  scheduleCrossfeedStateChange();
+}
+
+void WebAudioEffectsController::setCrossfeedCutoffHz(double value) {
+  const double next = finiteClamped(value, kMinCrossfeedCutoffHz, kMaxCrossfeedCutoffHz, 700.0);
+  if (qFuzzyCompare(crossfeedCutoffHz_, next)) return;
+  crossfeedCutoffHz_ = next;
+  scheduleCrossfeedStateChange();
+}
+
+void WebAudioEffectsController::resetCrossfeed() {
+  // Reset owns only the crossfeed values, not whether it is switched on.
+  setCrossfeedLevelPercent(30.0);
+  setCrossfeedDelayMs(0.3);
+  setCrossfeedCutoffHz(700.0);
+}
+
+void WebAudioEffectsController::setLevellingEnabled(bool enabled) {
+  setModuleEnabled(QLatin1String(kLevellingModuleId), enabled);
+}
+
+void WebAudioEffectsController::scheduleLevellingStateChange() {
+  schedulePersist();
+  scheduleApply();
+  emit stateChanged();
+}
+
+void WebAudioEffectsController::setLevellingTargetDb(double value) {
+  const double next = finiteClamped(value, kMinLevellingTargetDb, kMaxLevellingTargetDb, -16.0);
+  if (qFuzzyCompare(levellingTargetDb_, next)) return;
+  levellingTargetDb_ = next;
+  scheduleLevellingStateChange();
+}
+
+void WebAudioEffectsController::setLevellingMaxGainDb(double value) {
+  const double next = finiteClamped(value, kMinLevellingMaxGainDb, kMaxLevellingMaxGainDb, 12.0);
+  if (qFuzzyCompare(levellingMaxGainDb_ + 1.0, next + 1.0)) return;
+  levellingMaxGainDb_ = next;
+  scheduleLevellingStateChange();
+}
+
+void WebAudioEffectsController::resetLevelling() {
+  // Reset owns only the levelling values, not whether it is switched on.
+  setLevellingTargetDb(-16.0);
+  setLevellingMaxGainDb(12.0);
+}
+
+void WebAudioEffectsController::setNightEnabled(bool enabled) {
+  setModuleEnabled(QLatin1String(kNightModuleId), enabled);
+}
+
+void WebAudioEffectsController::setNightStrengthPercent(double value) {
+  const double next = finiteClamped(value, 0.0, 100.0, 50.0);
+  if (qFuzzyCompare(nightStrengthPercent_ + 1.0, next + 1.0)) return;
+  nightStrengthPercent_ = next;
+  schedulePersist();
+  scheduleApply();
+  emit stateChanged();
+}
+
+void WebAudioEffectsController::resetNight() {
+  // Reset owns only the strength, not whether night mode is switched on.
+  setNightStrengthPercent(50.0);
+}
+
+void WebAudioEffectsController::setExciterEnabled(bool enabled) {
+  setModuleEnabled(QLatin1String(kExciterModuleId), enabled);
+}
+
+void WebAudioEffectsController::scheduleExciterStateChange() {
+  schedulePersist();
+  scheduleApply();
+  emit stateChanged();
+}
+
+void WebAudioEffectsController::setExciterAmountPercent(double value) {
+  const double next = finiteClamped(value, kMinExciterPercent, kMaxExciterPercent, 40.0);
+  if (qFuzzyCompare(exciterAmountPercent_ + 1.0, next + 1.0)) return;
+  exciterAmountPercent_ = next;
+  scheduleExciterStateChange();
+}
+
+void WebAudioEffectsController::setExciterFrequencyHz(double value) {
+  const double next = finiteClamped(value, kMinExciterFrequencyHz, kMaxExciterFrequencyHz, 3000.0);
+  if (qFuzzyCompare(exciterFrequencyHz_, next)) return;
+  exciterFrequencyHz_ = next;
+  scheduleExciterStateChange();
+}
+
+void WebAudioEffectsController::setExciterMixPercent(double value) {
+  const double next = finiteClamped(value, kMinExciterPercent, kMaxExciterPercent, 30.0);
+  if (qFuzzyCompare(exciterMixPercent_ + 1.0, next + 1.0)) return;
+  exciterMixPercent_ = next;
+  scheduleExciterStateChange();
+}
+
+void WebAudioEffectsController::resetExciter() {
+  // Reset owns only the exciter values, not whether it is switched on.
+  setExciterAmountPercent(40.0);
+  setExciterFrequencyHz(3000.0);
+  setExciterMixPercent(30.0);
+}
+
 void WebAudioEffectsController::applyToAllWebViews() {
   prunePages();
   for (const Page &page : std::as_const(pages_))
@@ -1268,6 +1458,15 @@ void WebAudioEffectsController::persist() {
   settings.setValue(QStringLiteral("audioEffects/web/autoGain/maxGainDb"), autoGainMaxGainDb_);
   settings.setValue(QStringLiteral("audioEffects/web/autoGain/speed"), autoGainSpeed_);
   settings.setValue(QStringLiteral("audioEffects/web/autoGain/preset"), autoGainPreset_);
+  settings.setValue(QStringLiteral("audioEffects/web/crossfeed/levelPercent"), crossfeedLevelPercent_);
+  settings.setValue(QStringLiteral("audioEffects/web/crossfeed/delayMs"), crossfeedDelayMs_);
+  settings.setValue(QStringLiteral("audioEffects/web/crossfeed/cutoffHz"), crossfeedCutoffHz_);
+  settings.setValue(QStringLiteral("audioEffects/web/exciter/amountPercent"), exciterAmountPercent_);
+  settings.setValue(QStringLiteral("audioEffects/web/exciter/frequencyHz"), exciterFrequencyHz_);
+  settings.setValue(QStringLiteral("audioEffects/web/exciter/mixPercent"), exciterMixPercent_);
+  settings.setValue(QStringLiteral("audioEffects/web/levelling/targetDb"), levellingTargetDb_);
+  settings.setValue(QStringLiteral("audioEffects/web/levelling/maxGainDb"), levellingMaxGainDb_);
+  settings.setValue(QStringLiteral("audioEffects/web/night/strengthPercent"), nightStrengthPercent_);
   settings.sync();
 }
 
@@ -1377,6 +1576,27 @@ QJsonObject WebAudioEffectsController::audioConfiguration(bool bootstrap) const 
       {QStringLiteral("speed"), autoGainSpeed_},
       {QStringLiteral("preset"), autoGainPreset_},
   };
+  const QJsonObject crossfeedConfig{
+      {QStringLiteral("enabled"), crossfeedEnabled()},
+      {QStringLiteral("levelPercent"), crossfeedLevelPercent_},
+      {QStringLiteral("delayMs"), crossfeedDelayMs_},
+      {QStringLiteral("cutoffHz"), crossfeedCutoffHz_},
+  };
+  const QJsonObject exciterConfig{
+      {QStringLiteral("enabled"), exciterEnabled()},
+      {QStringLiteral("amountPercent"), exciterAmountPercent_},
+      {QStringLiteral("frequencyHz"), exciterFrequencyHz_},
+      {QStringLiteral("mixPercent"), exciterMixPercent_},
+  };
+  const QJsonObject levellingConfig{
+      {QStringLiteral("enabled"), levellingEnabled()},
+      {QStringLiteral("targetDb"), levellingTargetDb_},
+      {QStringLiteral("maxGainDb"), levellingMaxGainDb_},
+  };
+  const QJsonObject nightConfig{
+      {QStringLiteral("enabled"), nightEnabled()},
+      {QStringLiteral("strengthPercent"), nightStrengthPercent_},
+  };
   const QString policyModeStr = policyMode_ == dalinira::PerformancePolicyMode::MemorySaver
       ? QStringLiteral("memory_saver")
       : (policyMode_ == dalinira::PerformancePolicyMode::MaximumPerformance
@@ -1391,7 +1611,9 @@ QJsonObject WebAudioEffectsController::audioConfiguration(bool bootstrap) const 
     {"toneActive", isToneActive()}, {"stereoExpanderPercent", rounded(stereoExpanderPercent_)},
     {"balance", rounded(balance_)}, {"spatialActive", isSpatialActive()},
     {"reverb", reverbConfig}, {"compressor", compressorConfig}, {"limiter", limiterConfig},
-    {"bassEnhancer", bassEnhancerConfig}, {"autoGain", autoGainConfig},
+    {"bassEnhancer", bassEnhancerConfig}, {"autoGain", autoGainConfig}, {"crossfeed", crossfeedConfig},
+    {"exciter", exciterConfig}, {"levelling", levellingConfig},
+    {"night", nightConfig},
     {"policyMode", policyModeStr}, {"panelVisible", panelVisible_}, {"activeSubpanel", activeSubpanelId_}};
 }
 
@@ -1429,7 +1651,11 @@ QString WebAudioEffectsController::parameterUpdateScript() const {
       policyMode: '%17',
       panelVisible: %18,
       activeSubpanel: '%19',
-      forceRefresh: %20
+      forceRefresh: %20,
+      crossfeed: %21,
+      exciter: %22,
+      levelling: %23,
+      night: %24
     };
     const root = window.__DALINIRA_WEB_DALI_OUTPUT__;
     if (!root || !root.processMedia) {
@@ -1470,7 +1696,11 @@ QString WebAudioEffectsController::parameterUpdateScript() const {
       .arg(policyModeStr)
       .arg(panelVisible_ ? QStringLiteral("true") : QStringLiteral("false"))
       .arg(activeSubpanelId_)
-      .arg(forceRefreshJson);
+      .arg(forceRefreshJson)
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("crossfeed")).toObject()).toJson(QJsonDocument::Compact)))
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("exciter")).toObject()).toJson(QJsonDocument::Compact)))
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("levelling")).toObject()).toJson(QJsonDocument::Compact)))
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("night")).toObject()).toJson(QJsonDocument::Compact)));
 }
 
 QString WebAudioEffectsController::equalizerBandUpdateScript(int index) const {
@@ -1573,7 +1803,11 @@ QString WebAudioEffectsController::buildInjectionScript() const {
       .arg(activeSubpanelId_)
       .arg(outputModuleSource)
       .arg(supportedDomainsJson)
-      .arg(QStringLiteral("null"));
+      .arg(QStringLiteral("null"))
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("crossfeed")).toObject()).toJson(QJsonDocument::Compact)))
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("exciter")).toObject()).toJson(QJsonDocument::Compact)))
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("levelling")).toObject()).toJson(QJsonDocument::Compact)))
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("night")).toObject()).toJson(QJsonDocument::Compact)));
 }
 
 namespace {

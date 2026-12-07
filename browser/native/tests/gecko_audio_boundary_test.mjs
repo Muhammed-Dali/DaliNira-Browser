@@ -46,6 +46,10 @@ const config={enabled:true,forceRefresh:true,outputPreampDb:-24,bands:Array(32).
   limiter:{enabled:false,ceilingDb:0,releaseMs:100,lookaheadMs:0,gainDb:0},
   bassEnhancer:{enabled:false,frequencyHz:80,gainDb:0,harmonicsPercent:0,width:1,mixPercent:0,deep:false},
   autoGain:{enabled:false,targetDbfs:-12,maxGainDb:0,speed:'medium',preset:''},
+  crossfeed:{enabled:false,levelPercent:30,delayMs:0.3,cutoffHz:700},
+  exciter:{enabled:false,amountPercent:40,frequencyHz:3000,mixPercent:30},
+  levelling:{enabled:false,targetDb:-16,maxGainDb:12},
+  night:{enabled:false,strengthPercent:50},
   policyMode:'balanced',panelVisible:false,activeSubpanel:''};
 assert.equal(context.api.newTabAudioBootstrap,null);
 browser.browsingContext.id=123;
@@ -65,3 +69,241 @@ assert.equal(context.api.newTabAudioBootstrap.config.enabled,false);
 context.api.negotiate(['page-operations-v1']);
 assert.equal(context.api.newTabAudioBootstrap,null);
 console.log('PASS: validated pre-load settings, capability-free new-tab inheritance, stale-context cleanup and feature-off refusal');
+
+// Crossfeed at the host boundary: bounded values, nothing else.
+const crossfeed={enabled:true,levelPercent:30,delayMs:0.3,cutoffHz:700};
+const withCrossfeed=value=>({...config,crossfeed:value});
+assert.equal(validator(withCrossfeed(crossfeed),true),true);
+for(const bad of [{...crossfeed,levelPercent:101},{...crossfeed,delayMs:0},{...crossfeed,cutoffHz:2001},
+  {...crossfeed,enabled:1},{...crossfeed,source:'x'},{enabled:true},undefined])
+  assert.equal(validator(withCrossfeed(bad),true),false,JSON.stringify(bad));
+console.log('PASS: crossfeed schema is bounded and closed');
+
+// The page runtime builds the crossfeed circuit before the user limiter and
+// builds nothing while it is off (fake Web Audio).
+const template=readFileSync(new URL('../audio/resources/audio_effects_runtime.js.in',import.meta.url),'utf8');
+const body=template.replace(/'%(23|25)'/g,'%$1').replace(/%26/g,'').replace(/%([1-9][0-9]*)/g,(_,n)=>'slot['+n+']');
+async function runtimeWith(crossfeedConfig,exciterConfig={enabled:false},levellingConfig={enabled:false},autoGainConfig={enabled:false},nightConfig={enabled:false}){
+  const edges=[],created=[];
+  class Param{constructor(v=0){this.value=v;}cancelScheduledValues(){}setValueAtTime(v){this.value=v;}
+    setTargetAtTime(v){this.value=v;}linearRampToValueAtTime(v){this.value=v;}}
+  class FakeNode{constructor(kind,options={}){this.kind=kind;this.type=options.type;this.options=options;created.push(this);
+    for(const key of ['gain','frequency','Q','threshold','ratio','attack','release','knee','delayTime'])this[key]=new Param(options[key]??0);}
+    connect(to,output=0,input=0){edges.push({from:this,to,output,input});return to;}
+    disconnect(){for(let i=edges.length-1;i>=0;--i)if(edges[i].from===this)edges.splice(i,1);}}
+  const nodeClass=kind=>class extends FakeNode{constructor(ctx,options){super(kind,options);}};
+  const element={paused:false,ended:false,muted:false,volume:1,isConnected:true,currentSrc:'https://www.youtube.com/v.mp4',
+    matches:()=>true,pause(){},addEventListener(){}};
+  // The analyser returns a square wave of the node's current amplitude.
+  class FakeAnalyser extends FakeNode{constructor(ctx,options={}){super('analyser',options);this.fftSize=options.fftSize;this.amplitude=0;}
+    getFloatTimeDomainData(out){for(let i=0;i<out.length;++i)out[i]=i%2?this.amplitude:-this.amplitude;}}
+  class FakeContext{constructor(){this.state='running';this.currentTime=0;this.sampleRate=48000;this.destination=new FakeNode('destination');}
+    createMediaElementSource(){return new FakeNode('source');}addEventListener(){}resume(){}suspend(){}}
+  const root={buildOutputGraph:(ctx,source,input)=>{source.connect(input);return {disconnect(){}};},
+    eqTemplate:{preampGain:1,bands:[],limiter:{}},userLimiterTemplate:{threshold:-1,ratio:20,knee:0},
+    autoGainTemplate:{fftSize:2048,detectorSmoothing:0.22,controlIntervalMs:60}};
+  const slot={1:'',2:'',3:true,4:0,5:Array(32).fill(0),6:false,7:0,8:0,9:0,10:false,11:100,12:'',13:0,14:false,15:'',
+    16:{enabled:false},17:'',18:{enabled:false},19:'',20:{enabled:true,ceilingDb:-1},21:{enabled:false},22:autoGainConfig,
+    23:'balanced',24:false,25:'',27:['youtube.com'],28:null,29:crossfeedConfig,30:exciterConfig,31:levellingConfig,32:nightConfig};
+  const sandbox=vm.createContext({window:{__DALINIRA_WEB_DALI_OUTPUT__:root,AudioContext:FakeContext},slot,URL,console,WeakMap,Set,
+    location:{protocol:'https:',hostname:'www.youtube.com',href:'https://www.youtube.com/',origin:'https://www.youtube.com'},
+    document:{documentElement:{contains:()=>true},querySelectorAll:()=>[element],addEventListener(){}},
+    Node:{ELEMENT_NODE:1},MutationObserver:class{observe(){}},queueMicrotask,setTimeout:()=>0,clearTimeout(){},
+    setInterval:()=>1,clearInterval(){},AnalyserNode:FakeAnalyser,GainNode:nodeClass('gain'),BiquadFilterNode:nodeClass('biquad'),
+    DynamicsCompressorNode:nodeClass('compressor'),DelayNode:nodeClass('delay'),
+    ChannelSplitterNode:nodeClass('splitter'),ChannelMergerNode:nodeClass('merger'),WaveShaperNode:nodeClass('shaper')});
+  const result=await vm.runInContext(body,sandbox);
+  assert.equal(result.error,'');assert.equal(result.mediaCount,1);
+  return {root,edges,created,element,graph:[...root.graphList][0]};
+}
+{
+  const off=await runtimeWith({...crossfeed,enabled:false});
+  assert.equal(off.created.filter(node=>['delay','splitter','merger'].includes(node.kind)).length,0);
+  assert.equal(off.root.needsGraphRebuild(off.graph,off.root.currentConfig),false);
+  assert.equal(off.root.needsGraphRebuild(off.graph,{...off.root.currentConfig,crossfeed}),true);
+}
+{
+  const {root,edges,created,graph}=await runtimeWith(crossfeed);
+  const from=node=>edges.filter(edge=>edge.from===node);
+  const only=kind=>created.filter(node=>node.kind===kind);
+  const [split]=only('splitter'),[merge]=only('merger'),delays=only('delay');
+  assert.equal(delays.length,2);
+  const input=edges.find(edge=>edge.to===split).from;
+  assert.equal(input.options.channelCount,2);
+  assert.equal(input.options.channelCountMode,'explicit');
+  assert.equal(input.options.channelInterpretation,'speakers');
+  const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-4,actual+' != '+expected);
+  for(const [source,opposite] of [[0,1],[1,0]]){
+    const dry=from(split).find(edge=>edge.output===source&&edge.to.kind==='gain').to;
+    close(dry.gain.value,0.8696);
+    assert.equal(from(dry)[0].to,merge);assert.equal(from(dry)[0].input,source);
+    const delay=from(split).find(edge=>edge.output===source&&edge.to.kind==='delay').to;
+    close(delay.delayTime.value,0.0003);
+    const lowpass=from(delay)[0].to,cross=from(lowpass)[0].to;
+    assert.equal(lowpass.type,'lowpass');assert.equal(lowpass.frequency.value,700);
+    close(cross.gain.value,0.1304);
+    assert.equal(from(cross)[0].to,merge);assert.equal(from(cross)[0].input,opposite);
+  }
+  assert.equal(from(merge)[0].to,graph.userLimiterInputGain);
+  assert.equal(root.needsGraphRebuild(graph,root.currentConfig),false);
+  assert.equal(root.needsGraphRebuild(graph,{...root.currentConfig,crossfeed:{...crossfeed,enabled:false}}),true);
+  // A live change updates the running nodes without a rebuild.
+  root.applyEqParams(graph,{...root.currentConfig,crossfeed:{enabled:true,levelPercent:100,delayMs:1,cutoffHz:900}});
+  close(graph.crossfeedDry[0].gain.value,1/1.5);close(graph.crossfeedCross[1].gain.value,0.5/1.5);
+  close(graph.crossfeedDelays[0].delayTime.value,0.001);assert.equal(graph.crossfeedLowpasses[1].frequency.value,900);
+}
+console.log('PASS: crossfeed circuit, channel handling, levels, placement and live update (fake Web Audio)');
+
+// Exciter: bounded schema, then the parallel high-frequency path.
+const exciter={enabled:true,amountPercent:40,frequencyHz:3000,mixPercent:30};
+const withExciter=value=>({...config,exciter:value});
+assert.equal(validator(withExciter(exciter),true),true);
+for(const bad of [{...exciter,amountPercent:101},{...exciter,frequencyHz:999},{...exciter,frequencyHz:8001},
+  {...exciter,mixPercent:-1},{...exciter,enabled:'yes'},{...exciter,curve:[]},{enabled:true},undefined])
+  assert.equal(validator(withExciter(bad),true),false,JSON.stringify(bad));
+console.log('PASS: exciter schema is bounded and closed');
+{
+  const off=await runtimeWith({enabled:false},{...exciter,enabled:false});
+  assert.equal(off.created.filter(node=>node.kind==='shaper').length,0);
+  assert.equal(off.root.needsGraphRebuild(off.graph,{...off.root.currentConfig,exciter}),true);
+}
+{
+  const {root,edges,created,graph}=await runtimeWith({enabled:false},exciter);
+  const from=node=>edges.filter(edge=>edge.from===node).map(edge=>edge.to);
+  const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-4,actual+' != '+expected);
+  const [shaper]=created.filter(node=>node.kind==='shaper');
+  const drive=edges.find(edge=>edge.to===shaper).from;
+  const low=edges.find(edge=>edge.to===drive).from,high=from(shaper)[0],wet=from(high)[0],sum=from(wet)[0];
+  const input=edges.find(edge=>edge.to===low).from,dry=from(input).find(node=>node!==low);
+  assert.equal(low.type,'highpass');assert.equal(high.type,'highpass');
+  assert.equal(low.frequency.value,3000);assert.equal(high.frequency.value,3000);
+  assert.equal(shaper.options.oversample,'4x');
+  assert.deepEqual(from(dry),[sum]);
+  close(dry.gain.value,0.94);
+  // Net transfer of the side path is wet * tanh(kx) / tanh(k), k = 2.2.
+  close(drive.gain.value,2.2/4);close(wet.gain.value,0.15/Math.tanh(2.2));
+  const curve=shaper.options.curve;
+  for(let i=0;i<curve.length;++i){
+    assert.ok(Math.abs(curve[i])<=1);close(curve[i],-curve[curve.length-1-i]);
+  }
+  assert.deepEqual(from(sum),[graph.userLimiterInputGain]);
+  assert.equal(root.needsGraphRebuild(graph,root.currentConfig),false);
+  assert.equal(root.needsGraphRebuild(graph,{...root.currentConfig,exciter:{...exciter,enabled:false}}),true);
+  // Live changes move gains and corner frequencies; the curve is never reassigned.
+  root.applyEqParams(graph,{...root.currentConfig,exciter:{enabled:true,amountPercent:100,frequencyHz:5000,mixPercent:100}});
+  close(drive.gain.value,1);close(wet.gain.value,0.5/Math.tanh(4));close(dry.gain.value,0.8);
+  assert.equal(low.frequency.value,5000);assert.equal(high.frequency.value,5000);
+}
+console.log('PASS: exciter circuit, levels, symmetric bounded curve, placement and live update (fake Web Audio)');
+
+// Levelling: bounded schema, the pure decision step, then the circuit.
+const levelling={enabled:true,targetDb:-16,maxGainDb:12};
+const withLevelling=value=>({...config,levelling:value});
+assert.equal(validator(withLevelling(levelling),true),true);
+for(const bad of [{...levelling,targetDb:-25},{...levelling,targetDb:-11},{...levelling,maxGainDb:19},
+  {...levelling,maxGainDb:-1},{...levelling,enabled:1},{...levelling,source:'x'},{enabled:true},undefined])
+  assert.equal(validator(withLevelling(bad),true),false,JSON.stringify(bad));
+console.log('PASS: levelling schema is bounded and closed');
+{
+  const {root}=await runtimeWith({enabled:false});
+  const amplitude=db=>Math.pow(10,db/20);
+  const fresh=()=>root.createLevellingState(levelling);
+  const run=(state,db,steps,peakDb=db)=>{
+    for(let i=0;i<steps;++i)root.computeLevellingStep(state,db===null?0:amplitude(db)**2,
+      db===null?0:amplitude(peakDb),100);
+    return state.gainDb;
+  };
+  const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<0.1,actual+' != '+expected);
+  const quiet=fresh();
+  assert.equal(run(quiet,null,100),0);
+  close(run(quiet,-26,200),10);
+  close(run(quiet,null,300),10);
+  close(run(quiet,-60,300),10);
+  close(run(fresh(),-8,200),-8);
+  close(run(fresh(),-45,300),12);
+  // Slow up (1.5 dB/s), faster down (8 dB/s).
+  const rate=fresh();
+  assert.ok(run(rate,-26,1)<=0.1501);
+  assert.ok(run(rate,-26,10)<=1.651);
+  const falling=fresh();falling.gainDb=10;
+  close(run(falling,-8,1,-30),9.2);
+  // A peak that would clip pulls the gain down at once.
+  const peaking=fresh();peaking.gainDb=10;
+  assert.ok(run(peaking,-26,1,-3)<=2.0001);
+  assert.ok(run(peaking,-26,5,-30)<=2.8);
+}
+console.log('PASS: levelling gates silence, rises slowly, falls fast and guards peaks');
+{
+  const autoGain={enabled:true,targetDbfs:-14,maxGainDb:12,speed:'medium',preset:'balanced'};
+  const off=await runtimeWith({enabled:false},{enabled:false},{...levelling,enabled:false});
+  assert.equal(off.created.filter(node=>node.kind==='analyser').length,0);
+  assert.equal(off.root.needsGraphRebuild(off.graph,{...off.root.currentConfig,levelling}),true);
+  const {root,edges,created,element,graph}=await runtimeWith({enabled:false},{enabled:false},levelling,autoGain);
+  assert.equal(graph.autoGainNode,null);
+  assert.equal(root.needsGraphRebuild(graph,root.currentConfig),false);
+  assert.equal(root.needsGraphRebuild(graph,{...root.currentConfig,levelling:{...levelling,enabled:false}}),true);
+  const from=node=>edges.filter(edge=>edge.from===node).map(edge=>edge.to);
+  const node=graph.levellingNode,input=edges.find(edge=>edge.to===node).from;
+  const high=from(input).find(next=>next.type==='highpass'),shelf=from(high)[0],loudness=from(shelf)[0];
+  assert.equal(high.frequency.value,38);
+  assert.equal(shelf.type,'highshelf');assert.equal(shelf.frequency.value,1681);assert.equal(shelf.gain.value,4);
+  assert.equal(loudness.kind,'analyser');
+  const peaks=from(input).find(next=>next.kind==='analyser');
+  assert.ok(peaks&&peaks!==loudness);
+  assert.deepEqual(from(node),[graph.userLimiterInputGain]);
+  assert.equal(created.filter(next=>next.kind==='analyser').length,2);
+  const db=()=>20*Math.log10(node.gain.value);
+  const play=(level,volume)=>{
+    element.volume=volume;
+    loudness.amplitude=peaks.amplitude=Math.pow(10,level/20)*volume;
+    for(let i=0;i<200;++i)root.runLevellingStep(graph);
+  };
+  play(-26,1);assert.ok(Math.abs(db()-10)<0.1,String(db()));
+  // Turning the page volume down must not be undone by levelling.
+  play(-26,0.25);assert.ok(Math.abs(db()-10)<0.1,String(db()));
+  element.muted=true;loudness.amplitude=peaks.amplitude=0;root.runLevellingStep(graph);
+  assert.ok(Math.abs(db()-10)<0.1);element.muted=false;
+  root.applyEqParams(graph,{...root.currentConfig,levelling:{...levelling,maxGainDb:6}});
+  play(-26,1);assert.ok(Math.abs(db()-6)<0.1,String(db()));
+  // A failed detector read leaves the sound unchanged and is reported.
+  peaks.getFloatTimeDomainData=()=>{throw new Error('boom');};
+  root.runLevellingStep(graph);
+  assert.equal(node.gain.value,1);
+  assert.match(root.lastRuntimeError,/Levelling/);
+}
+console.log('PASS: levelling circuit replaces auto gain, ignores page volume and fails safe (fake Web Audio)');
+
+// Night mode: bounded schema, then bass cut, compression and a never-louder trim.
+const night={enabled:true,strengthPercent:50};
+const withNight=value=>({...config,night:value});
+assert.equal(validator(withNight(night),true),true);
+for(const bad of [{...night,strengthPercent:101},{...night,strengthPercent:-1},{...night,enabled:1},
+  {...night,source:'x'},{enabled:true},undefined])
+  assert.equal(validator(withNight(bad),true),false,JSON.stringify(bad));
+console.log('PASS: night mode schema is bounded and closed');
+{
+  const off=await runtimeWith({enabled:false});
+  assert.equal(off.created.filter(node=>node.type==='lowshelf'&&node.frequency.value===120).length,0);
+  assert.equal(off.root.needsGraphRebuild(off.graph,{...off.root.currentConfig,night}),true);
+  const {root,edges,graph}=await runtimeWith({enabled:false},{enabled:false},levelling,{enabled:false},night);
+  const from=node=>edges.filter(edge=>edge.from===node).map(edge=>edge.to);
+  const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-4,actual+' != '+expected);
+  const shelf=graph.nightShelf,compressor=graph.nightCompressor,trim=graph.nightTrim;
+  assert.ok(from(graph.levellingNode).includes(shelf));
+  assert.deepEqual(from(shelf),[compressor]);assert.deepEqual(from(compressor),[trim]);
+  assert.deepEqual(from(trim),[graph.userLimiterInputGain]);
+  assert.equal(shelf.type,'lowshelf');assert.equal(shelf.frequency.value,120);close(shelf.gain.value,-3);
+  assert.equal(compressor.threshold.value,-24);close(compressor.ratio.value,4);close(compressor.attack.value,0.01);
+  close(compressor.release.value,0.25);assert.equal(compressor.knee.value,6);
+  close(20*Math.log10(trim.gain.value),-12.3);
+  assert.equal(root.needsGraphRebuild(graph,root.currentConfig),false);
+  assert.equal(root.needsGraphRebuild(graph,{...root.currentConfig,night:{...night,enabled:false}}),true);
+  root.applyEqParams(graph,{...root.currentConfig,night:{enabled:true,strengthPercent:100}});
+  close(shelf.gain.value,-6);close(compressor.ratio.value,6);close(20*Math.log10(trim.gain.value),-15);
+  // Quiet sound is never raised at any strength.
+  for(let strength=0;strength<=100;strength+=5){
+    const params=root.computeNightParams({strengthPercent:strength});
+    assert.ok(0.6*24*(1-1/params.ratio)+20*Math.log10(params.trim)<=1e-9);
+  }
+}
+console.log('PASS: night mode circuit, levels, placement, live update and no boost (fake Web Audio)');

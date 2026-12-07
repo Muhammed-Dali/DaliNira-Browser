@@ -49,6 +49,10 @@
     const policyMode = '%23';
     const panelVisible = %24;
     const activeSubpanel = '%25';
+    const crossfeed = %29;
+    const exciter = %30;
+    const levelling = %31;
+    const night = %32;
 
     const root = window.__DALINIRA_WEB_DALI_OUTPUT__ = window.__DALINIRA_WEB_DALI_OUTPUT__ || {};
     root.graphs = root.graphs || new WeakMap();
@@ -212,6 +216,10 @@
         try { clearInterval(graph.autoGainTimer); } catch (_) {}
         graph.autoGainTimer = null;
       }
+      if (graph.levellingTimer) {
+        try { clearInterval(graph.levellingTimer); } catch (_) {}
+        graph.levellingTimer = null;
+      }
       try { if (graph.outputGraph && typeof graph.outputGraph.disconnect === 'function') graph.outputGraph.disconnect(); } catch (_) {}
       const nodes = graph.eqNodes || [];
       for (const node of nodes) { try { node.disconnect(); } catch (_) {} }
@@ -258,6 +266,26 @@
       graph.stereoSideWidth = null;
       graph.balanceGainL = null;
       graph.balanceGainR = null;
+      graph.crossfeedDry = null;
+      graph.crossfeedCross = null;
+      graph.crossfeedDelays = null;
+      graph.crossfeedLowpasses = null;
+      graph.crossfeedEnabled = false;
+      graph.exciterDry = null;
+      graph.exciterDrive = null;
+      graph.exciterWet = null;
+      graph.exciterHighpasses = null;
+      graph.exciterEnabled = false;
+      graph.levellingNode = null;
+      graph.levellingAnalyser = null;
+      graph.levellingPeakAnalyser = null;
+      graph.levellingBuffer = null;
+      graph.levellingState = null;
+      graph.levellingEnabled = false;
+      graph.nightShelf = null;
+      graph.nightCompressor = null;
+      graph.nightTrim = null;
+      graph.nightEnabled = false;
       graph.moduleNodes = {};
     };
 
@@ -282,8 +310,21 @@
       const reverbActive = !!(cfg && cfg.reverb && cfg.reverb.enabled);
       if (reverbActive !== !!graph.reverbEnabled) return true;
 
-      const autoGainActive = !!(cfg && cfg.autoGain && cfg.autoGain.enabled);
+      const levellingActive = !!(cfg && cfg.levelling && cfg.levelling.enabled);
+      if (levellingActive !== !!graph.levellingEnabled) return true;
+
+      // Levelling takes auto gain's place while it is on.
+      const autoGainActive = !levellingActive && !!(cfg && cfg.autoGain && cfg.autoGain.enabled);
       if (autoGainActive !== !!graph.autoGainEnabled) return true;
+
+      const crossfeedActive = !!(cfg && cfg.crossfeed && cfg.crossfeed.enabled);
+      if (crossfeedActive !== !!graph.crossfeedEnabled) return true;
+
+      const exciterActive = !!(cfg && cfg.exciter && cfg.exciter.enabled);
+      if (exciterActive !== !!graph.exciterEnabled) return true;
+
+      const nightActive = !!(cfg && cfg.night && cfg.night.enabled);
+      if (nightActive !== !!graph.nightEnabled) return true;
 
       const bassDb = Number(cfg && cfg.bassDb) || 0;
       const midDb = Number(cfg && cfg.midDb) || 0;
@@ -355,6 +396,155 @@
       if (Math.abs(state.currentGainDb - state.lastAppliedGainDb) > 0.04) {
         root.smoothParam(graph.autoGainNode.gain, root.dbToGain(state.currentGainDb), graph.ctx, 0.016);
         state.lastAppliedGainDb = state.currentGainDb;
+      }
+    };
+
+    // Levelling: one slow gain toward a target loudness. Silence holds the
+    // gain, it rises slower than it falls and never pushes a peak into -1 dBFS.
+    root.createLevellingState = root.createLevellingState || function(input) {
+      const state = { avgMeanSquare: null, gainDb: 0, recentPeakDb: -120, lastAppliedGainDb: 0 };
+      root.setLevellingTargets(state, input);
+      return state;
+    };
+    root.setLevellingTargets = root.setLevellingTargets || function(state, input) {
+      const clamp = function(value, minimum, maximum, fallback) {
+        const numeric = Number(value);
+        return Math.max(minimum, Math.min(maximum, Number.isFinite(numeric) ? numeric : fallback));
+      };
+      state.targetDb = clamp(input && input.targetDb, -24, -12, -16);
+      state.maxGainDb = clamp(input && input.maxGainDb, 0, 18, 12);
+    };
+    root.computeLevellingStep = root.computeLevellingStep || function(state, meanSquare, peak, stepMs) {
+      const seconds = stepMs / 1000;
+      const peakDb = 20 * Math.log10(Math.max(1e-6, Number(peak) || 0));
+      state.recentPeakDb = Math.max(peakDb, state.recentPeakDb - seconds);
+      let gain = Math.min(state.gainDb, state.maxGainDb);
+      if (10 * Math.log10(Math.max(1e-12, Number(meanSquare) || 0)) >= -50) {
+        state.avgMeanSquare = state.avgMeanSquare === null ? meanSquare
+            : state.avgMeanSquare + (meanSquare - state.avgMeanSquare) * (1 - Math.exp(-seconds / 3));
+        const wanted = Math.max(-12, Math.min(state.maxGainDb,
+            state.targetDb - 10 * Math.log10(state.avgMeanSquare)));
+        gain = wanted > gain ? Math.min(wanted, gain + 1.5 * seconds) : Math.max(wanted, gain - 8 * seconds);
+      }
+      state.gainDb = Math.max(-12, Math.min(gain, -1 - state.recentPeakDb));
+      return state.gainDb;
+    };
+    root.runLevellingStep = root.runLevellingStep || function(graph) {
+      const state = graph && graph.levellingState;
+      if (!state || state.failed || graph.bypass || !graph.levellingNode) return;
+      let meanSquare = 0;
+      let peak = 0;
+      try {
+        const buffer = graph.levellingBuffer;
+        graph.levellingAnalyser.getFloatTimeDomainData(buffer);
+        for (let index = 0; index < buffer.length; index += 1) meanSquare += buffer[index] * buffer[index];
+        meanSquare /= buffer.length;
+        graph.levellingPeakAnalyser.getFloatTimeDomainData(buffer);
+        for (let index = 0; index < buffer.length; index += 1) peak = Math.max(peak, Math.abs(buffer[index]));
+      } catch (error) {
+        root.lastRuntimeError = 'Levelling detector read failed: ' + String(error && error.message ? error.message : error);
+        console.error('[DaliNira DSP] ' + root.lastRuntimeError);
+        state.failed = true;
+        root.smoothParam(graph.levellingNode.gain, 1, graph.ctx, 0.05);
+        return;
+      }
+      // Judge the content, not the page's volume control, which must keep
+      // working; the peak guard uses what is really being played.
+      const volume = root.elementGain(graph.element);
+      root.computeLevellingStep(state, volume > 0.001 ? meanSquare / (volume * volume) : 0, peak, 100);
+      if (Math.abs(state.gainDb - state.lastAppliedGainDb) > 0.04) {
+        root.smoothParam(graph.levellingNode.gain, root.dbToGain(state.gainDb), graph.ctx, 0.05);
+        state.lastAppliedGainDb = state.gainDb;
+      }
+    };
+    root.applyLevellingParams = root.applyLevellingParams || function(graph, cfg) {
+      if (!graph || graph.bypass || !graph.levellingState) return;
+      root.setLevellingTargets(graph.levellingState, cfg && cfg.levelling);
+    };
+
+    // Night mode: less bass, compressed loud parts, and never louder. The
+    // trim removes the compressor's automatic make-up gain and a little more.
+    root.computeNightParams = root.computeNightParams || function(input) {
+      const raw = Number(input && input.strengthPercent);
+      const strength = Math.max(0, Math.min(100, Number.isFinite(raw) ? raw : 50)) / 100;
+      const ratio = 2 + 4 * strength;
+      return { bassDb: -6 * strength, ratio: ratio,
+               trim: root.dbToGain(-0.6 * 24 * (1 - 1 / ratio) - 3 * strength) };
+    };
+    root.applyNightParams = root.applyNightParams || function(graph, cfg, force) {
+      if (!graph || graph.bypass || !graph.nightCompressor) return;
+      const params = root.computeNightParams(cfg && cfg.night);
+      const key = [params.bassDb, params.ratio, params.trim].join();
+      if (!force && graph._daliniraNight === key) return;
+      graph._daliniraNight = key;
+      root.smoothParam(graph.nightShelf.gain, params.bassDb, graph.ctx, 0.05);
+      root.smoothParam(graph.nightCompressor.ratio, params.ratio, graph.ctx, 0.05);
+      root.smoothParam(graph.nightTrim.gain, params.trim, graph.ctx, 0.05);
+    };
+
+    // Headphone crossfeed levels: a mono signal keeps its low-frequency level.
+    root.computeCrossfeedParams = root.computeCrossfeedParams || function(input) {
+      const clamp = function(value, minimum, maximum, fallback) {
+        const numeric = Number(value);
+        return Math.max(minimum, Math.min(maximum, Number.isFinite(numeric) ? numeric : fallback));
+      };
+      const level = clamp(input && input.levelPercent, 0, 100, 30) / 100 * 0.5;
+      return {
+        dry: 1 / (1 + level),
+        cross: level / (1 + level),
+        delaySeconds: clamp(input && input.delayMs, 0.1, 2, 0.3) / 1000,
+        cutoffHz: clamp(input && input.cutoffHz, 300, 2000, 700)
+      };
+    };
+
+    root.applyCrossfeedParams = root.applyCrossfeedParams || function(graph, cfg, force) {
+      if (!graph || graph.bypass || !graph.crossfeedDry) return;
+      const params = root.computeCrossfeedParams(cfg && cfg.crossfeed);
+      const key = [params.dry, params.cross, params.delaySeconds, params.cutoffHz].join();
+      if (!force && graph._daliniraCrossfeed === key) return;
+      graph._daliniraCrossfeed = key;
+      for (const side of [0, 1]) {
+        root.smoothParam(graph.crossfeedDry[side].gain, params.dry, graph.ctx, 0.014);
+        root.smoothParam(graph.crossfeedCross[side].gain, params.cross, graph.ctx, 0.014);
+        root.smoothParam(graph.crossfeedDelays[side].delayTime, params.delaySeconds, graph.ctx, 0.014);
+        root.smoothParam(graph.crossfeedLowpasses[side].frequency, params.cutoffHz, graph.ctx, 0.016);
+      }
+    };
+
+    // Exciter: the side path is wet * tanh(kx) / tanh(k). The curve is fixed
+    // (a WaveShaper curve is set once); k lives in the gain before it.
+    root.computeExciterParams = root.computeExciterParams || function(input) {
+      const clamp = function(value, minimum, maximum, fallback) {
+        const numeric = Number(value);
+        return Math.max(minimum, Math.min(maximum, Number.isFinite(numeric) ? numeric : fallback));
+      };
+      const k = 1 + clamp(input && input.amountPercent, 0, 100, 40) / 100 * 3;
+      const wet = clamp(input && input.mixPercent, 0, 100, 30) / 100 * 0.5;
+      return {
+        drive: k / 4,
+        wet: wet / Math.tanh(k),
+        dry: 1 - 0.4 * wet,
+        frequencyHz: clamp(input && input.frequencyHz, 1000, 8000, 3000)
+      };
+    };
+
+    root.makeExciterCurve = root.makeExciterCurve || function() {
+      const curve = new Float32Array(2049);
+      for (let index = 0; index < curve.length; index += 1) curve[index] = Math.tanh(4 * (index / 1024 - 1));
+      return curve;
+    };
+
+    root.applyExciterParams = root.applyExciterParams || function(graph, cfg, force) {
+      if (!graph || graph.bypass || !graph.exciterDrive) return;
+      const params = root.computeExciterParams(cfg && cfg.exciter);
+      const key = [params.drive, params.wet, params.dry, params.frequencyHz].join();
+      if (!force && graph._daliniraExciter === key) return;
+      graph._daliniraExciter = key;
+      root.smoothParam(graph.exciterDry.gain, params.dry, graph.ctx, 0.014);
+      root.smoothParam(graph.exciterDrive.gain, params.drive, graph.ctx, 0.014);
+      root.smoothParam(graph.exciterWet.gain, params.wet, graph.ctx, 0.014);
+      for (const highpass of graph.exciterHighpasses) {
+        root.smoothParam(highpass.frequency, params.frequencyHz, graph.ctx, 0.016);
       }
     };
 
@@ -504,6 +694,34 @@
         graph.bassEnhancerEnabled = false;
       }
 
+      // 5b. Exciter - Lazy allocation
+      const exciterCfg = cfg && cfg.exciter;
+      if (exciterCfg && exciterCfg.enabled) {
+        const params = root.computeExciterParams(exciterCfg);
+        const input = new GainNode(ctx, { gain: 1 });
+        const dry = new GainNode(ctx, { gain: params.dry });
+        // Q is in dB for a highpass: -3.01 dB gives a flat (Butterworth) corner.
+        const lowCut = new BiquadFilterNode(ctx, { type: 'highpass', frequency: params.frequencyHz, Q: -3.01 });
+        const drive = new GainNode(ctx, { gain: params.drive });
+        const shaper = new WaveShaperNode(ctx, { curve: root.makeExciterCurve(), oversample: '4x' });
+        const cleanup = new BiquadFilterNode(ctx, { type: 'highpass', frequency: params.frequencyHz, Q: -3.01 });
+        const wet = new GainNode(ctx, { gain: params.wet });
+        const sum = new GainNode(ctx, { gain: 1 });
+        nodes.push(input, dry, lowCut, drive, shaper, cleanup, wet, sum);
+        previous.connect(input);
+        input.connect(dry); dry.connect(sum);
+        input.connect(lowCut); lowCut.connect(drive); drive.connect(shaper);
+        shaper.connect(cleanup); cleanup.connect(wet); wet.connect(sum);
+        previous = sum;
+        graph.exciterDry = dry; graph.exciterDrive = drive; graph.exciterWet = wet;
+        graph.exciterHighpasses = [lowCut, cleanup];
+        graph.exciterEnabled = true;
+      } else {
+        graph.exciterDry = null; graph.exciterDrive = null; graph.exciterWet = null;
+        graph.exciterHighpasses = null; graph.exciterEnabled = false;
+      }
+      graph._daliniraExciter = '';
+
       // 6. Reverb - Lazy allocation
       const reverbCfg = cfg && cfg.reverb;
       if (reverbCfg && reverbCfg.enabled) {
@@ -582,9 +800,68 @@
         graph.stereoSideWidth = null; graph.balanceGainL = null; graph.balanceGainR = null;
       }
 
+      // 7b. Headphone Crossfeed - Lazy allocation
+      const crossfeedCfg = cfg && cfg.crossfeed;
+      if (crossfeedCfg && crossfeedCfg.enabled) {
+        const params = root.computeCrossfeedParams(crossfeedCfg);
+        // Mono reaches both ears and surround keeps its centre before the split.
+        const input = new GainNode(ctx, { channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers' });
+        const split = new ChannelSplitterNode(ctx, { numberOfOutputs: 2 });
+        const merge = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
+        nodes.push(input, split, merge);
+        previous.connect(input);
+        input.connect(split);
+        graph.crossfeedDry = []; graph.crossfeedCross = []; graph.crossfeedDelays = []; graph.crossfeedLowpasses = [];
+        for (const side of [0, 1]) {
+          const dry = new GainNode(ctx, { gain: params.dry });
+          const delay = new DelayNode(ctx, { maxDelayTime: 0.01, delayTime: params.delaySeconds });
+          // Q is in dB for a lowpass: -3.01 dB gives a flat (Butterworth) corner.
+          const lowpass = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: params.cutoffHz, Q: -3.01 });
+          const cross = new GainNode(ctx, { gain: params.cross });
+          nodes.push(dry, delay, lowpass, cross);
+          split.connect(dry, side); dry.connect(merge, 0, side);
+          split.connect(delay, side); delay.connect(lowpass); lowpass.connect(cross); cross.connect(merge, 0, 1 - side);
+          graph.crossfeedDry.push(dry); graph.crossfeedCross.push(cross);
+          graph.crossfeedDelays.push(delay); graph.crossfeedLowpasses.push(lowpass);
+        }
+        previous = merge;
+        graph.crossfeedEnabled = true;
+      } else {
+        graph.crossfeedDry = null; graph.crossfeedCross = null; graph.crossfeedDelays = null;
+        graph.crossfeedLowpasses = null; graph.crossfeedEnabled = false;
+      }
+      graph._daliniraCrossfeed = '';
+
+      // 7c. Loudness Levelling - Lazy allocation. The loudness meter hears a
+      // K-weighted copy (BS.1770 shape); the peak meter hears the signal itself.
+      const levellingCfg = cfg && cfg.levelling;
+      if (levellingCfg && levellingCfg.enabled) {
+        const rumble = new BiquadFilterNode(ctx, { type: 'highpass', frequency: 38, Q: -6 });
+        const shelf = new BiquadFilterNode(ctx, { type: 'highshelf', frequency: 1681, gain: 4 });
+        const loudness = new AnalyserNode(ctx, { fftSize: 4096 });
+        const peaks = new AnalyserNode(ctx, { fftSize: 4096 });
+        const gain = new GainNode(ctx, { gain: 1 });
+        nodes.push(rumble, shelf, loudness, peaks, gain);
+        previous.connect(rumble); rumble.connect(shelf); shelf.connect(loudness);
+        previous.connect(peaks);
+        previous.connect(gain);
+        previous = gain;
+        graph.levellingNode = gain;
+        graph.levellingAnalyser = loudness;
+        graph.levellingPeakAnalyser = peaks;
+        graph.levellingBuffer = new Float32Array(4096);
+        graph.levellingState = root.createLevellingState(levellingCfg);
+        graph.levellingEnabled = true;
+        graph.levellingTimer = setInterval(function() { root.runLevellingStep(graph); }, 100);
+      } else {
+        graph.levellingNode = null; graph.levellingAnalyser = null; graph.levellingPeakAnalyser = null;
+        graph.levellingBuffer = null; graph.levellingState = null; graph.levellingEnabled = false;
+        graph.levellingTimer = null;
+      }
+
       // 8. Auto Gain - Lazy allocation & Timer Gating
       const autoGainCfg = cfg && cfg.autoGain;
-      if (autoGainCfg && autoGainCfg.enabled && root.autoGainTemplate) {
+      if (!graph.levellingEnabled && autoGainCfg && autoGainCfg.enabled && root.autoGainTemplate) {
         const autoGainTemplate = root.autoGainTemplate;
         const autoGainAnalyser = new AnalyserNode(ctx, {
           fftSize: autoGainTemplate.fftSize,
@@ -620,6 +897,25 @@
         graph.autoGainEnabled = false;
         graph.autoGainTimer = null;
       }
+
+      // 8b. Night Mode - Lazy allocation, after levelling and auto gain
+      const nightCfg = cfg && cfg.night;
+      if (nightCfg && nightCfg.enabled) {
+        const params = root.computeNightParams(nightCfg);
+        const shelf = new BiquadFilterNode(ctx, { type: 'lowshelf', frequency: 120, gain: params.bassDb });
+        const compressor = new DynamicsCompressorNode(ctx, {
+          threshold: -24, ratio: params.ratio, attack: 0.01, release: 0.25, knee: 6 });
+        const trim = new GainNode(ctx, { gain: params.trim });
+        nodes.push(shelf, compressor, trim);
+        previous.connect(shelf); shelf.connect(compressor); compressor.connect(trim);
+        previous = trim;
+        graph.nightShelf = shelf; graph.nightCompressor = compressor; graph.nightTrim = trim;
+        graph.nightEnabled = true;
+      } else {
+        graph.nightShelf = null; graph.nightCompressor = null; graph.nightTrim = null;
+        graph.nightEnabled = false;
+      }
+      graph._daliniraNight = '';
 
       // 9. User Limiter - Lazy allocation
       const limiterCfg = cfg && cfg.limiter;
@@ -928,6 +1224,10 @@
       root.applyCompressorParams(graph, cfg, force);
       root.applyBassEnhancerParams(graph, cfg, force);
       root.applyReverbParams(graph, cfg, force);
+      root.applyExciterParams(graph, cfg, force);
+      root.applyCrossfeedParams(graph, cfg, force);
+      root.applyLevellingParams(graph, cfg);
+      root.applyNightParams(graph, cfg, force);
       root.applyAutoGainParams(graph, cfg, force);
       root.applyUserLimiterParams(graph, cfg, force);
     };
@@ -1027,6 +1327,14 @@
     };
     root.setAutoGainTimers = root.setAutoGainTimers || function(active) {
       for (const graph of root.graphList) {
+        if (graph && graph.levellingEnabled) {
+          if (active && !graph.levellingTimer) {
+            graph.levellingTimer = setInterval(function() { root.runLevellingStep(graph); }, 100);
+          } else if (!active && graph.levellingTimer) {
+            try { clearInterval(graph.levellingTimer); } catch (_) {}
+            graph.levellingTimer = null;
+          }
+        }
         if (!graph || !graph.autoGainEnabled || !graph.autoGainState) continue;
         if (active && !graph.autoGainTimer) {
           graph.autoGainTimer = setInterval(function() { root.runAutoGainStep(graph); },
@@ -1358,7 +1666,7 @@
       bassDb: bassDb, midDb: midDb, trebleDb: trebleDb, toneActive: toneActive,
       stereoExpanderPercent: stereoExpanderPercent, balance: balance, spatialActive: spatialActive,
       reverb: reverb, compressor: compressor, limiter: limiter, bassEnhancer: bassEnhancer,
-      autoGain: autoGain, policyMode: policyMode, panelVisible: panelVisible, activeSubpanel: activeSubpanel
+      autoGain: autoGain, crossfeed: crossfeed, exciter: exciter, levelling: levelling, night: night, policyMode: policyMode, panelVisible: panelVisible, activeSubpanel: activeSubpanel
     });
   } catch (error) {
     return { ok: false, enabled: %3, mediaCount: 0, sampleRates: [], error: String(error && error.message ? error.message : error) };

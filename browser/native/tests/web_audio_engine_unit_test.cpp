@@ -158,6 +158,162 @@ int main(int argc, char *argv[]) {
   }
 
   {
+    // Crossfeed: off by default, bounded, persisted, and part of every update.
+    {
+      WebAudioEffectsController controller;
+      CHECK(!controller.crossfeedEnabled() && controller.crossfeedLevelPercent() == 30.0
+            && controller.crossfeedDelayMs() == 0.3 && controller.crossfeedCutoffHz() == 700.0);
+      controller.setCrossfeedLevelPercent(150.0);
+      controller.setCrossfeedDelayMs(0.0);
+      controller.setCrossfeedCutoffHz(50.0);
+      CHECK(controller.crossfeedLevelPercent() == 100.0 && controller.crossfeedDelayMs() == 0.1
+            && controller.crossfeedCutoffHz() == 300.0);
+      controller.setCrossfeedLevelPercent(45.0);
+      controller.setCrossfeedDelayMs(0.5);
+      controller.setCrossfeedCutoffHz(900.0);
+      controller.setCrossfeedEnabled(true);
+      const QJsonObject config = controller.audioConfiguration().value("crossfeed").toObject();
+      CHECK(config.size() == 4 && config.value("enabled").toBool() && config.value("levelPercent").toDouble() == 45.0
+            && config.value("delayMs").toDouble() == 0.5 && config.value("cutoffHz").toDouble() == 900.0);
+      CHECK(controller.parameterUpdateScript().contains(QStringLiteral("\"cutoffHz\":900")));
+      CHECK(controller.injectionScript().contains(QStringLiteral("\"cutoffHz\":900")));
+    }
+    {
+      WebAudioEffectsController restored;
+      CHECK(restored.crossfeedEnabled() && restored.crossfeedLevelPercent() == 45.0
+            && restored.crossfeedDelayMs() == 0.5 && restored.crossfeedCutoffHz() == 900.0);
+      restored.resetCrossfeed();
+      CHECK(restored.crossfeedEnabled() && restored.crossfeedLevelPercent() == 30.0
+            && restored.crossfeedDelayMs() == 0.3 && restored.crossfeedCutoffHz() == 700.0);
+    }
+    QSettings settings;
+    settings.setValue(QStringLiteral("audioEffects/web/crossfeed/levelPercent"), QStringLiteral("nan"));
+    settings.setValue(QStringLiteral("audioEffects/web/crossfeed/delayMs"), 99.0);
+    settings.sync();
+    WebAudioEffectsController damaged(nullptr, false);
+    CHECK(damaged.crossfeedLevelPercent() == 30.0 && damaged.crossfeedDelayMs() == 2.0);
+    settings.clear();
+    settings.sync();
+    std::cout << "[PASS] crossfeed defaults, bounds, persistence, reset and delivery" << std::endl;
+  }
+
+  {
+    // Exciter: off by default, bounded, persisted, and part of every update.
+    {
+      WebAudioEffectsController controller;
+      CHECK(!controller.exciterEnabled() && controller.exciterAmountPercent() == 40.0
+            && controller.exciterFrequencyHz() == 3000.0 && controller.exciterMixPercent() == 30.0);
+      controller.setExciterAmountPercent(150.0);
+      controller.setExciterFrequencyHz(10.0);
+      controller.setExciterMixPercent(-5.0);
+      CHECK(controller.exciterAmountPercent() == 100.0 && controller.exciterFrequencyHz() == 1000.0
+            && controller.exciterMixPercent() == 0.0);
+      controller.setExciterAmountPercent(55.0);
+      controller.setExciterFrequencyHz(4200.0);
+      controller.setExciterMixPercent(45.0);
+      controller.setExciterEnabled(true);
+      const QJsonObject config = controller.audioConfiguration().value("exciter").toObject();
+      CHECK(config.size() == 4 && config.value("enabled").toBool() && config.value("amountPercent").toDouble() == 55.0
+            && config.value("frequencyHz").toDouble() == 4200.0 && config.value("mixPercent").toDouble() == 45.0);
+      CHECK(controller.parameterUpdateScript().contains(QStringLiteral("\"frequencyHz\":4200")));
+      CHECK(controller.injectionScript().contains(QStringLiteral("\"frequencyHz\":4200")));
+    }
+    {
+      WebAudioEffectsController restored;
+      CHECK(restored.exciterEnabled() && restored.exciterAmountPercent() == 55.0
+            && restored.exciterFrequencyHz() == 4200.0 && restored.exciterMixPercent() == 45.0);
+      restored.resetExciter();
+      CHECK(restored.exciterEnabled() && restored.exciterAmountPercent() == 40.0
+            && restored.exciterFrequencyHz() == 3000.0 && restored.exciterMixPercent() == 30.0);
+    }
+    QSettings settings;
+    settings.setValue(QStringLiteral("audioEffects/web/exciter/mixPercent"), QStringLiteral("nan"));
+    settings.setValue(QStringLiteral("audioEffects/web/exciter/frequencyHz"), 99999.0);
+    settings.sync();
+    WebAudioEffectsController damaged(nullptr, false);
+    CHECK(damaged.exciterMixPercent() == 30.0 && damaged.exciterFrequencyHz() == 8000.0);
+    settings.clear();
+    settings.sync();
+    std::cout << "[PASS] exciter defaults, bounds, persistence, reset and delivery" << std::endl;
+  }
+
+  {
+    // Levelling: off by default, bounded, persisted, and part of every update.
+    {
+      WebAudioEffectsController controller;
+      CHECK(!controller.levellingEnabled() && controller.levellingTargetDb() == -16.0
+            && controller.levellingMaxGainDb() == 12.0);
+      controller.setLevellingTargetDb(-60.0);
+      controller.setLevellingMaxGainDb(40.0);
+      CHECK(controller.levellingTargetDb() == -24.0 && controller.levellingMaxGainDb() == 18.0);
+      controller.setLevellingTargetDb(-18.0);
+      controller.setLevellingMaxGainDb(9.0);
+      controller.setAutoGainEnabled(true);
+      controller.setLevellingEnabled(true);
+      const QJsonObject config = controller.audioConfiguration().value("levelling").toObject();
+      CHECK(config.size() == 3 && config.value("enabled").toBool() && config.value("targetDb").toDouble() == -18.0
+            && config.value("maxGainDb").toDouble() == 9.0);
+      // Levelling takes auto gain's place in the page but keeps its setting.
+      CHECK(controller.autoGainEnabled() && controller.audioConfiguration().value("autoGain").toObject()
+            .value("enabled").toBool());
+      CHECK(controller.parameterUpdateScript().contains(QStringLiteral("\"targetDb\":-18")));
+      CHECK(controller.injectionScript().contains(QStringLiteral("\"targetDb\":-18")));
+      controller.setAutoGainEnabled(false);
+    }
+    {
+      WebAudioEffectsController restored;
+      CHECK(restored.levellingEnabled() && restored.levellingTargetDb() == -18.0
+            && restored.levellingMaxGainDb() == 9.0);
+      restored.resetLevelling();
+      CHECK(restored.levellingEnabled() && restored.levellingTargetDb() == -16.0
+            && restored.levellingMaxGainDb() == 12.0);
+    }
+    QSettings settings;
+    settings.setValue(QStringLiteral("audioEffects/web/levelling/targetDb"), QStringLiteral("nan"));
+    settings.setValue(QStringLiteral("audioEffects/web/levelling/maxGainDb"), 99.0);
+    settings.sync();
+    WebAudioEffectsController damaged(nullptr, false);
+    CHECK(damaged.levellingTargetDb() == -16.0 && damaged.levellingMaxGainDb() == 18.0);
+    settings.clear();
+    settings.sync();
+    std::cout << "[PASS] levelling defaults, bounds, persistence, reset and delivery" << std::endl;
+  }
+
+  {
+    // Night mode: off by default, bounded, persisted, and it leaves the
+    // user's compressor and limiter alone.
+    {
+      WebAudioEffectsController controller;
+      CHECK(!controller.nightEnabled() && controller.nightStrengthPercent() == 50.0);
+      controller.setNightStrengthPercent(150.0);
+      CHECK(controller.nightStrengthPercent() == 100.0);
+      controller.setNightStrengthPercent(70.0);
+      const QJsonObject before = controller.audioConfiguration();
+      controller.setNightEnabled(true);
+      const QJsonObject after = controller.audioConfiguration();
+      const QJsonObject config = after.value("night").toObject();
+      CHECK(config.size() == 2 && config.value("enabled").toBool() && config.value("strengthPercent").toDouble() == 70.0);
+      CHECK(after.value("compressor") == before.value("compressor") && after.value("limiter") == before.value("limiter"));
+      CHECK(controller.parameterUpdateScript().contains(QStringLiteral("\"strengthPercent\":70")));
+      CHECK(controller.injectionScript().contains(QStringLiteral("\"strengthPercent\":70")));
+    }
+    {
+      WebAudioEffectsController restored;
+      CHECK(restored.nightEnabled() && restored.nightStrengthPercent() == 70.0);
+      restored.resetNight();
+      CHECK(restored.nightEnabled() && restored.nightStrengthPercent() == 50.0);
+    }
+    QSettings settings;
+    settings.setValue(QStringLiteral("audioEffects/web/night/strengthPercent"), QStringLiteral("nan"));
+    settings.sync();
+    WebAudioEffectsController damaged(nullptr, false);
+    CHECK(damaged.nightStrengthPercent() == 50.0);
+    settings.clear();
+    settings.sync();
+    std::cout << "[PASS] night mode defaults, bounds, persistence, reset and delivery" << std::endl;
+  }
+
+  {
     // Effects off (the default): pages receive nothing at all.
     WebAudioEffectsController controller(nullptr, false);
     CHECK(!controller.enabled());

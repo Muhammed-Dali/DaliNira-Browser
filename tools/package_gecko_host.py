@@ -37,7 +37,7 @@ audio_slots = {1:'modules.outputSource',2:'modules.eqSource',3:'config.enabled',
  12:'modules.compressorSource',13:'config.balance',14:'config.spatialActive',15:'modules.limiterSource',16:'config.reverb',
  17:'modules.bassEnhancerSource',18:'config.compressor',19:'modules.autoGainSource',20:'config.limiter',21:'config.bassEnhancer',
  22:'config.autoGain',23:'config.policyMode',24:'config.panelVisible',25:'config.activeSubpanel',
- 26:'Object.assign(module.exports, modules.output);',27:'policyDomains',28:'authorizedLocalPlayer'}
+ 26:'Object.assign(module.exports, modules.output);',27:'policyDomains',28:'authorizedLocalPlayer',29:'config.crossfeed',30:'config.exciter',31:'config.levelling',32:'config.night'}
 if {int(x) for x in re.findall(r'%([1-9][0-9]*)',audio_template)} != set(audio_slots):
  raise ValueError('audio runtime template slots changed')
 audio_template = audio_template.replace("'%23'", '%23').replace("'%25'", '%25')

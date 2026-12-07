@@ -61,6 +61,12 @@ export function configuration(value, bootstrap) {
       harmonicsPercent: number(0, 100), width: number(0.5, 3), mixPercent: number(0, 100), deep: bool }),
     autoGain: v => record(v, { enabled: bool, targetDbfs: number(-24, 0), maxGainDb: number(0, 24),
       speed: v => ["fast", "medium", "slow"].includes(v), preset: shortString }),
+    crossfeed: v => record(v, { enabled: bool, levelPercent: number(0, 100), delayMs: number(0.1, 2),
+      cutoffHz: number(300, 2000) }),
+    exciter: v => record(v, { enabled: bool, amountPercent: number(0, 100), frequencyHz: number(1000, 8000),
+      mixPercent: number(0, 100) }),
+    levelling: v => record(v, { enabled: bool, targetDb: number(-24, -12), maxGainDb: number(0, 18) }),
+    night: v => record(v, { enabled: bool, strengthPercent: number(0, 100) }),
     policyMode: v => ["memory_saver", "balanced", "maximum_performance"].includes(v), panelVisible: bool, activeSubpanel: shortString
   });
 }

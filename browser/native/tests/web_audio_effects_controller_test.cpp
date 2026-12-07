@@ -596,7 +596,31 @@ int main(int argc, char *argv[]) {
         || bassEnhancerToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-bass-enhancer-header")
         || autoGainToggle->text() != QStringLiteral("Etkinleştir")
         || autoGainToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-auto-gain-header")
-        || stack->count() != 7 || navigation->count() != 7) return 1;
+        || stack->count() != 10 || navigation->count() != 10) return 1;
+    auto *levellingToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-levelling-toggle"));
+    const QList<QDial *> levellingDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-levelling-dial"));
+    if (!levellingToggle || levellingToggle->isChecked() || levellingDials.size() != 2
+        || levellingToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-levelling-header")
+        || stack->widget(9)->findChild<QCheckBox *>(QStringLiteral("audio-effects-levelling-toggle")) != levellingToggle)
+      return 1;
+    auto *exciterToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-exciter-toggle"));
+    const QList<QDial *> exciterDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-exciter-dial"));
+    if (!exciterToggle || exciterToggle->isChecked() || exciterDials.size() != 3
+        || exciterToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-exciter-header")
+        || stack->widget(8)->findChild<QCheckBox *>(QStringLiteral("audio-effects-exciter-toggle")) != exciterToggle)
+      return 1;
+    auto *nightToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-night-toggle"));
+    const QList<QDial *> nightDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-night-dial"));
+    if (!nightToggle || nightToggle->isChecked() || nightDials.size() != 1
+        || nightToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-night-header")
+        || stack->widget(9)->findChild<QCheckBox *>(QStringLiteral("audio-effects-night-toggle")) != nightToggle)
+      return 1;
+    auto *crossfeedToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-crossfeed-toggle"));
+    const QList<QDial *> crossfeedDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-crossfeed-dial"));
+    if (!crossfeedToggle || crossfeedToggle->isChecked() || crossfeedDials.size() != 3
+        || crossfeedToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-crossfeed-header")
+        || stack->widget(7)->findChild<QCheckBox *>(QStringLiteral("audio-effects-crossfeed-toggle")) != crossfeedToggle)
+      return 1;
     if (stack->widget(0)->findChild<QCheckBox *>() || stack->widget(1)->findChild<QCheckBox *>()) return 1;
     if (stack->widget(2)->findChild<QCheckBox *>(QStringLiteral("audio-effects-reverb-toggle")) != reverbToggle) return 1;
     if (stack->widget(3)->findChild<QCheckBox *>(QStringLiteral("audio-effects-compressor-toggle")) != compressorToggle) return 1;
@@ -808,6 +832,60 @@ int main(int argc, char *argv[]) {
     if (stack->currentIndex() != 6 || !controller.autoGainEnabled() || !autoGainToggle->isChecked()
         || controller.autoGainTargetDbfs() != -14.0 || controller.autoGainMaxGainDb() != 12.0
         || controller.autoGainPreset() != QStringLiteral("balanced")) return 1;
+
+    // Crossfeed page: the switch and the three dials drive the controller.
+    navigation->setCurrentRow(7);
+    crossfeedToggle->click();
+    crossfeedDials[0]->setValue(60);    // level, percent
+    crossfeedDials[1]->setValue(8);     // delay, tenths of a millisecond
+    crossfeedDials[2]->setValue(1200);  // cutoff, Hz
+    if (stack->currentIndex() != 7 || !controller.crossfeedEnabled() || controller.crossfeedLevelPercent() != 60.0
+        || controller.crossfeedDelayMs() != 0.8 || controller.crossfeedCutoffHz() != 1200.0) return 1;
+    auto *crossfeedReset = stack->widget(7)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    if (!crossfeedReset) return 1;
+    crossfeedReset->click();
+    if (!controller.crossfeedEnabled() || controller.crossfeedLevelPercent() != 30.0
+        || controller.crossfeedDelayMs() != 0.3 || controller.crossfeedCutoffHz() != 700.0) return 1;
+    controller.setCrossfeedEnabled(false);
+
+    // Exciter page: the switch and the three dials drive the controller.
+    navigation->setCurrentRow(8);
+    exciterToggle->click();
+    exciterDials[0]->setValue(70);    // amount, percent
+    exciterDials[1]->setValue(4500);  // frequency, Hz
+    exciterDials[2]->setValue(20);    // mix, percent
+    if (stack->currentIndex() != 8 || !controller.exciterEnabled() || controller.exciterAmountPercent() != 70.0
+        || controller.exciterFrequencyHz() != 4500.0 || controller.exciterMixPercent() != 20.0) return 1;
+    auto *exciterReset = stack->widget(8)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    if (!exciterReset) return 1;
+    exciterReset->click();
+    if (!controller.exciterEnabled() || controller.exciterAmountPercent() != 40.0
+        || controller.exciterFrequencyHz() != 3000.0 || controller.exciterMixPercent() != 30.0) return 1;
+    controller.setExciterEnabled(false);
+
+    // Levelling page: the switch and the two dials drive the controller.
+    navigation->setCurrentRow(9);
+    levellingToggle->click();
+    levellingDials[0]->setValue(-20);  // target, dB
+    levellingDials[1]->setValue(6);    // maximum boost, dB
+    if (stack->currentIndex() != 9 || !controller.levellingEnabled() || controller.levellingTargetDb() != -20.0
+        || controller.levellingMaxGainDb() != 6.0) return 1;
+    auto *levellingReset = stack->widget(9)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    if (!levellingReset) return 1;
+    levellingReset->click();
+    if (!controller.levellingEnabled() || controller.levellingTargetDb() != -16.0
+        || controller.levellingMaxGainDb() != 12.0) return 1;
+    controller.setLevellingEnabled(false);
+
+    // The night card on the same page.
+    nightToggle->click();
+    nightDials[0]->setValue(80);  // strength, percent
+    if (!controller.nightEnabled() || controller.levellingEnabled() || controller.nightStrengthPercent() != 80.0) return 1;
+    const QList<QPushButton *> resets = stack->widget(9)->findChildren<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    if (resets.size() != 2) return 1;
+    resets[1]->click();
+    if (!controller.nightEnabled() || controller.nightStrengthPercent() != 50.0) return 1;
+    controller.setNightEnabled(false);
   }
   {
     // EQ preset browsing is transactional: live preview cannot leak into the
