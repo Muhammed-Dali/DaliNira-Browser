@@ -618,6 +618,96 @@ int main(int argc, char *argv[]) {
     std::cout << "[PASS] site profiles: mapping, delivery per page address, navigation, off and persistence" << std::endl;
   }
 
+  {
+    // User-added sites.
+    using dalinira::audio::audioDomainFromInput;
+    CHECK(audioDomainFromInput(QStringLiteral("https://www.Dizi.example/izle/1?x=1")) == QStringLiteral("dizi.example"));
+    CHECK(audioDomainFromInput(QStringLiteral("  dizi.example ")) == QStringLiteral("dizi.example"));
+    for (const char *bad : {"", "localhost", "127.0.0.1", "https://10.0.0.1/", "ftp://dizi.example/", "file:///etc/passwd",
+                            "https://user@dizi.example/", "https://dizi.example:8080/", "com.tr", "co.uk",
+                            "https://www.youtube.com/", "youtu.be", "twitter.com", "not a site"}) {
+      CHECK(audioDomainFromInput(QString::fromLatin1(bad)).isEmpty());
+    }
+    CHECK(audioDomainFromInput(QStringLiteral("https://music.youtube.com/")) == QStringLiteral("music.youtube.com"));
+    {
+      // A built-in site's subdomain: its own profile wins, no extra grant, and
+      // removing it falls back to the site's row.
+      QSettings().clear();
+      WebAudioEffectsController own(nullptr, false);
+      const QUrl music(QStringLiteral("https://music.youtube.com/watch?v=1"));
+      FakeEngineView player(music);
+      own.registerEngineView(&player, music);
+      own.setEnabled(true);
+      own.setSiteProfile(QStringLiteral("youtube"), QStringLiteral("film"));
+      CHECK(player.bootstrapConfig.value("dialogue").toObject().value("enabled").toBool());
+      CHECK(own.addCustomSite(QStringLiteral("music.youtube.com")));
+      CHECK(!player.bootstrapConfig.value("dialogue").toObject().value("enabled").toBool());
+      own.setSiteProfile(QStringLiteral("music.youtube.com"), QStringLiteral("music"));
+      CHECK(player.bootstrapConfig.value("levelling").toObject().value("enabled").toBool());
+      CHECK(player.bootstrapConfig.value("allowedHost").toString().isEmpty());
+      player.operations.clear();
+      own.removeCustomSite(QStringLiteral("music.youtube.com"));
+      for (const auto &operation : std::as_const(player.operations))
+        CHECK(operation.second.value("enabled").toBool());
+      CHECK(player.bootstrapConfig.value("dialogue").toObject().value("enabled").toBool());
+      own.setEnabled(false);
+    }
+    QSettings().clear();
+    const QUrl series(QStringLiteral("https://izle.dizi.example/b1"));
+    {
+      WebAudioEffectsController controller;
+      CHECK(controller.customSites().isEmpty());
+      CHECK(controller.addCustomSite(QStringLiteral("https://www.dizi.example/")));
+      CHECK(!controller.addCustomSite(QStringLiteral("dizi.example")));
+      CHECK(!controller.addCustomSite(QStringLiteral("localhost")));
+      controller.setSiteProfile(QStringLiteral("dizi.example"), QStringLiteral("film"));
+    }
+    {
+      WebAudioEffectsController restored;
+      CHECK(restored.customSites() == QStringList{QStringLiteral("dizi.example")});
+      CHECK(restored.siteProfile(QStringLiteral("dizi.example")) == QStringLiteral("film"));
+      for (int i = 0; i < 40; ++i) restored.addCustomSite(QStringLiteral("site%1.example").arg(i));
+      CHECK(restored.customSites().size() == 32);
+    }
+    QSettings settings;
+    settings.setValue(QStringLiteral("audioEffects/web/customSites"),
+                      QStringList{QStringLiteral("localhost"), QStringLiteral("ok.example"), QStringLiteral("ok.example")});
+    settings.sync();
+    WebAudioEffectsController damaged(nullptr, false);
+    CHECK(damaged.customSites() == QStringList{QStringLiteral("ok.example")});
+    settings.clear();
+    settings.sync();
+
+    WebAudioEffectsController controller(nullptr, false);
+    FakeEngineView page(series);
+    FakeEngineView other(kOtherPage);
+    FakeEngineView youtube(kMediaPage);
+    controller.registerEngineView(&page, series);
+    controller.registerEngineView(&other, kOtherPage);
+    controller.registerEngineView(&youtube, kMediaPage);
+    controller.setEnabled(true);
+    CHECK(page.runtimeDeliveries() == 0 && page.operations.isEmpty());
+    CHECK(controller.addCustomSite(QStringLiteral("dizi.example")));
+    CHECK(page.bootstrapConfig.value("allowedHost").toString() == QStringLiteral("izle.dizi.example"));
+    CHECK(other.bootstrapConfig.value("allowedHost").toString().isEmpty() && other.operations.isEmpty());
+    CHECK(youtube.bootstrapConfig.value("allowedHost").toString().isEmpty());
+    CHECK(!page.operations.isEmpty());
+    CHECK(page.operations.last().second.value("allowedHost").toString() == QStringLiteral("izle.dizi.example"));
+    controller.setSiteProfile(QStringLiteral("dizi.example"), QStringLiteral("film"));
+    CHECK(page.bootstrapConfig.value("dialogue").toObject().value("enabled").toBool());
+    page.operations.clear();
+    controller.removeCustomSite(QStringLiteral("dizi.example"));
+    CHECK(controller.customSites().isEmpty());
+    CHECK(controller.siteProfile(QStringLiteral("dizi.example")) == QStringLiteral("general"));
+    bool stopped = false;
+    for (const auto &operation : std::as_const(page.operations))
+      stopped = stopped || !operation.second.value("enabled").toBool();
+    CHECK(stopped);
+    CHECK(page.bootstrapConfig.value("allowedHost").toString().isEmpty());
+    controller.setEnabled(false);
+    std::cout << "[PASS] user-added sites: parsing, limit, persistence, per-page grant and removal" << std::endl;
+  }
+
   std::cout << "=== ALL WEB AUDIO EFFECTS ENGINE UNIT TESTS PASSED ===" << std::endl;
   return 0;
 }

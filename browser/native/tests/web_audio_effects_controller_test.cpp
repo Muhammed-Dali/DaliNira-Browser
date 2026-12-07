@@ -6,6 +6,8 @@
 #include <iostream>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QLineEdit>
+#include <QLabel>
 #include <QDial>
 #include <QElapsedTimer>
 #include <QFile>
@@ -20,6 +22,7 @@
 #include <QSlider>
 #include <QTemporaryDir>
 
+#include <functional>
 #include <limits>
 
 
@@ -916,6 +919,51 @@ int main(int argc, char *argv[]) {
     tiktokProfile->setCurrentIndex(tiktokProfile->findData(QStringLiteral("off")));
     if (stack->currentIndex() != 11 || controller.siteProfile(QStringLiteral("youtube")) != QStringLiteral("film")
         || controller.siteProfile(QStringLiteral("tiktok")) != QStringLiteral("off")) return 1;
+    // Icons come from the browser's provider; without one a letter tile shows.
+    auto *youtubeIcon = page.findChild<QLabel *>(QStringLiteral("audio-effects-site-icon-youtube"));
+    if (!youtubeIcon || youtubeIcon->pixmap().isNull()) return 1;
+    page.setSiteIconProvider([](const QUrl &url) {
+      if (!url.host().endsWith(QStringLiteral("youtube.com"))) return QIcon();
+      QPixmap red(20, 20);
+      red.fill(Qt::red);
+      return QIcon(red);
+    });
+    if (youtubeIcon->pixmap().toImage().pixelColor(10, 10) != QColor(Qt::red)) return 1;
+    // Adding and removing the user's own site.
+    const auto settle = [](const std::function<bool()> &done) {
+      QElapsedTimer timer;
+      timer.start();
+      while (!done() && timer.elapsed() < 2000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 10);
+        QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+      }
+      return done();
+    };
+    auto *siteInput = page.findChild<QLineEdit *>(QStringLiteral("audio-effects-site-input"));
+    auto *siteAdd = page.findChild<QPushButton *>(QStringLiteral("audio-effects-site-add"));
+    auto *siteError = page.findChild<QLabel *>(QStringLiteral("audio-effects-site-error"));
+    if (!siteInput || !siteAdd || !siteError) return 1;
+    siteInput->setText(QStringLiteral("localhost"));
+    siteAdd->click();
+    if (siteError->text().isEmpty() || !controller.customSites().isEmpty()) return 1;
+    const QString invalidMessage = siteError->text();
+    // A built-in site itself names the row that already covers it.
+    siteInput->setText(QStringLiteral("https://www.youtube.com/"));
+    siteAdd->click();
+    if (!siteError->text().contains(QStringLiteral("YouTube")) || siteError->text() == invalidMessage) return 1;
+    siteInput->setText(QStringLiteral("https://www.dizi.example/izle"));
+    siteAdd->click();
+    const QString row = QStringLiteral("audio-effects-site-profile-dizi.example");
+    if (!siteError->text().isEmpty() || !siteInput->text().isEmpty()
+        || !settle([&] { return page.findChild<QComboBox *>(row) != nullptr; })) return 1;
+    auto *siteRemove = page.findChild<QPushButton *>(QStringLiteral("audio-effects-site-remove-dizi.example"));
+    if (!siteRemove) return 1;
+    siteRemove->click();
+    if (!controller.customSites().isEmpty() || !settle([&] { return page.findChild<QComboBox *>(row) == nullptr; }))
+      return 1;
+    youtubeProfile = page.findChild<QComboBox *>(QStringLiteral("audio-effects-site-profile-youtube"));
+    tiktokProfile = page.findChild<QComboBox *>(QStringLiteral("audio-effects-site-profile-tiktok"));
+    if (!youtubeProfile || !tiktokProfile) return 1;
     auto *profilesReset = stack->widget(11)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
     if (!profilesReset) return 1;
     profilesReset->click();

@@ -45,6 +45,9 @@ function record(value, fields) {
 const bool = value => typeof value === "boolean";
 const number = (min, max) => value => typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
 const shortString = value => typeof value === "string" && value.length <= 64;
+// Empty, or the one hostname of a user-added site this configuration is for.
+const siteHost = value => typeof value === "string" && value.length <= 253 &&
+  (value === "" || /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/.test(value));
 export function configuration(value, bootstrap) {
   return record(value, {
     enabled: bool, forceRefresh: bool, outputPreampDb: number(-24, 24),
@@ -68,7 +71,8 @@ export function configuration(value, bootstrap) {
     levelling: v => record(v, { enabled: bool, targetDb: number(-24, -12), maxGainDb: number(0, 18) }),
     night: v => record(v, { enabled: bool, strengthPercent: number(0, 100) }),
     dialogue: v => record(v, { enabled: bool, strengthPercent: number(0, 100) }),
-    policyMode: v => ["memory_saver", "balanced", "maximum_performance"].includes(v), panelVisible: bool, activeSubpanel: shortString
+    policyMode: v => ["memory_saver", "balanced", "maximum_performance"].includes(v), panelVisible: bool, activeSubpanel: shortString,
+    allowedHost: siteHost
   });
 }
 
@@ -130,14 +134,18 @@ async function measureLiveOutput(win, root) {
 }
 
 // Closed controller operations on the same private shared runtime: typed
-// configuration only, on the supported media domains, never source text.
+// configuration only, on the supported media domains and on the document of a
+// user-added site the browser named, never source text.
 export async function audioOperation(win, operation, args, localMediaUrl = null) {
   const nativeLocalPlayer = typeof localMediaUrl === "string" &&
     /^http:\/\/127\.0\.0\.1:[0-9]+\/[a-f0-9]{32}\/player$/.test(localMediaUrl) && win.location.href === localMediaUrl;
-  if (!["http:", "https:"].includes(win.location.protocol) ||
-      (!nativeLocalPlayer && !AUDIO_DOMAINS.some(domain => win.location.hostname === domain || win.location.hostname.endsWith("." + domain))))
-    throw new Error("invalid-argument");
+  const hostname = win.location.hostname;
+  const builtIn = nativeLocalPlayer ||
+    AUDIO_DOMAINS.some(domain => hostname === domain || hostname.endsWith("." + domain));
+  const granted = !builtIn && !!hostname && scopes.get(win.document)?.allowedHost === hostname;
+  if (!["http:", "https:"].includes(win.location.protocol)) throw new Error("invalid-argument");
   if (operation === "audio-live-measure") {
+    if (!builtIn && !granted) throw new Error("invalid-argument");
     if (Services.env.get("DNG_TEST_INPUT") !== "1" || !record(args, {})) throw new Error("invalid-argument");
     return measureLiveOutput(win, scopeFor(win).__DALINIRA_WEB_DALI_OUTPUT__);
   }
@@ -149,8 +157,16 @@ export async function audioOperation(win, operation, args, localMediaUrl = null)
       ((bootstrap || parameters) && !configuration(args, bootstrap)) ||
       (band && !record(args, { index: v => Number.isSafeInteger(v) && v >= 0 && v < 32, value: number(-12, 12) })) ||
       (meter && !record(args, {}))) throw new Error("invalid-argument");
+  // Outside the built-in domains: a configuration must name this document, and
+  // later band/meter operations need that grant. A removed site may only be
+  // switched off.
+  const named = !builtIn && !!hostname && (bootstrap || parameters) && args.allowedHost === hostname;
+  if (!builtIn && !named && !(granted && (band || meter || (parameters && !args.enabled))))
+    throw new Error("invalid-argument");
   const scope = scopeFor(win);
-  if (bootstrap) return createAudioRuntime(scope, args, createAudioModules(scope), AUDIO_DOMAINS, nativeLocalPlayer ? localMediaUrl : null);
+  if (!builtIn && (bootstrap || parameters)) scope.allowedHost = named ? hostname : "";
+  if (bootstrap) return createAudioRuntime(scope, args, createAudioModules(scope),
+    builtIn ? AUDIO_DOMAINS : [...AUDIO_DOMAINS, hostname], nativeLocalPlayer ? localMediaUrl : null);
   const root = scope.__DALINIRA_WEB_DALI_OUTPUT__;
   if (meter) {
     let reductionDb = 0, activeGraphs = 0;

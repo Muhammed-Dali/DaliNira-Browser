@@ -149,6 +149,12 @@ class WebAudioEffectsController final : public QObject {
   int audioEnabledWebViewCount() const;
   int activeGraphViewCount() const;
 
+  // Sites the user added by domain; effects and profiles work there too.
+  static constexpr int kMaxCustomSites = 32;
+  QStringList customSites() const { return customSites_; }
+  bool addCustomSite(const QString &input);
+  void removeCustomSite(const QString &domain);
+
  public slots:
   void setEnabled(bool enabled);
   void setPreampDb(double db);
@@ -277,6 +283,10 @@ class WebAudioEffectsController final : public QObject {
                  const QString &script, std::function<void(const QVariant &)> callback = {});
   void applyToPage(const Page &page);
   void applySiteProfilesNow();
+  QString customSiteFor(const QUrl &url) const;
+  QString siteIdFor(const QUrl &url) const;
+  bool isAudioEligibleView(const QObject *view, const QUrl &url) const;
+  void markGraphState(const QPointer<QObject> &object, const QVariant &result) const;
   void applyEqualizerBandToPage(const Page &page, int index);
   void bootstrapPage(const Page &page);
   void updateAudioPolicyForPage(const Page &page, const QUrl &url);
@@ -351,6 +361,7 @@ class WebAudioEffectsController final : public QObject {
   double nightStrengthPercent_ = 50.0;
   double dialogueStrengthPercent_ = 50.0;
   QHash<QString, QString> siteProfiles_;  // only non-general
+  QStringList customSites_;
   dalinira::PerformancePolicyMode policyMode_ = dalinira::PerformancePolicyMode::Balanced;
   bool panelVisible_ = false;
   QString activeSubpanelId_;

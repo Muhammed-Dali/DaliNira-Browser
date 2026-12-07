@@ -51,18 +51,22 @@ const config={enabled:true,forceRefresh:true,outputPreampDb:-24,bands:Array(32).
   levelling:{enabled:false,targetDb:-16,maxGainDb:12},
   night:{enabled:false,strengthPercent:50},
   dialogue:{enabled:false,strengthPercent:50},
-  policyMode:'balanced',panelVisible:false,activeSubpanel:''};
+  policyMode:'balanced',panelVisible:false,activeSubpanel:'',allowedHost:''};
 assert.equal(context.api.newTabAudioBootstrap,null);
 browser.browsingContext.id=123;
 context.api.configureAudio(tab,{config,localMediaUrl:local});
 assert.equal(shared.get('DaliNiraAudio:123').localMediaUrl,local);
 assert.equal(context.api.newTabAudioBootstrap.localMediaUrl,'');
 assert.equal(JSON.stringify(context.api.newTabAudioBootstrap.config),JSON.stringify(config));
-assert.equal(flushes,1);
+// A new tab never inherits another page's user-added site grant.
+context.api.configureAudio(tab,{config:{...config,allowedHost:'dizi.example'},localMediaUrl:local});
+assert.equal(context.api.newTabAudioBootstrap.config.allowedHost,'');
+context.api.configureAudio(tab,{config,localMediaUrl:local});
+assert.equal(flushes,3);
 for(const bootstrap of [{config:{...config,source:'untrusted source'},localMediaUrl:''},
   {config,localMediaUrl:local+'?foreign=1'},{config,localMediaUrl:'file:///etc/passwd'}])
   assert.throws(()=>context.api.configureAudio(tab,bootstrap),/invalid-argument/);
-assert.equal(flushes,1);
+assert.equal(flushes,3);
 browser.browsingContext.id=456;
 context.api.configureAudio(tab,{config:{...config,enabled:false},localMediaUrl:''});
 assert.equal(shared.has('DaliNiraAudio:123'),false);
@@ -373,3 +377,38 @@ console.log('PASS: dialogue schema is bounded and closed');
   close(transfer(0)[0],1);close(transfer(0)[1],0);close(trim.gain.value,1);
 }
 console.log('PASS: dialogue circuit, mid/side signs, levels, placement and live update (fake Web Audio)');
+
+// A user-added site: one hostname per document, granted by the browser only.
+const withHost=value=>({...config,allowedHost:value});
+for(const good of ['','dizi.example','www.dizi.example','xn--rnek-5qa.example','a.xn--p1ai'])
+  assert.equal(validator(withHost(good),true),true,good);
+for(const bad of ['localhost','127.0.0.1','a..example','Dizi.example','dizi.example:80','dizi.example/','*.example',
+  '-a.example','example',5,undefined])
+  assert.equal(validator(withHost(bad),true),false,String(bad));
+{
+  const runtimes=[];
+  const host=vm.createContext({AUDIO_DOMAINS:['youtube.com'],createAudioModules:()=>({}),renderAudioGraph:()=>{},
+    createAudioRuntime:(scope,args,modules,domains)=>{runtimes.push(domains);return {ok:true};}});
+  vm.runInContext(audioSource.replace(/^import .*$/gm,'').replace(/^export /gm,'')+'\nglobalThis.api=audioOperation;',host);
+  const names=['GainNode','BiquadFilterNode','DynamicsCompressorNode','WaveShaperNode','DelayNode',
+    'ChannelSplitterNode','ChannelMergerNode','AnalyserNode','MutationObserver'];
+  const page=hostname=>{const win={document:{},location:{protocol:'https:',hostname,href:'https://'+hostname+'/'}};
+    for(const name of names)win[name]=class{};
+    for(const name of ['setTimeout','clearTimeout','setInterval','clearInterval','queueMicrotask'])win[name]=()=>0;
+    return win;};
+  const granted={...config,allowedHost:'dizi.example'};
+  const site=page('dizi.example');
+  await assert.rejects(host.api(page('other.example'),'audio-bootstrap',granted),/invalid-argument/);
+  await assert.rejects(host.api(site,'audio-bootstrap',config),/invalid-argument/);
+  await assert.rejects(host.api(site,'audio-band',{index:0,value:0}),/invalid-argument/);
+  await host.api(site,'audio-bootstrap',granted);
+  assert.deepEqual([...runtimes.at(-1)],['youtube.com','dizi.example']);
+  await host.api(site,'audio-band',{index:0,value:0});
+  // Removing the site may only switch the running document off.
+  await assert.rejects(host.api(site,'audio-parameters',config),/invalid-argument/);
+  await host.api(site,'audio-parameters',{...config,enabled:false});
+  await assert.rejects(host.api(site,'audio-band',{index:0,value:0}),/invalid-argument/);
+  await host.api(page('www.youtube.com'),'audio-bootstrap',config);
+  assert.deepEqual([...runtimes.at(-1)],['youtube.com']);
+}
+console.log('PASS: a user-added site is granted per document by its exact hostname');

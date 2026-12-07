@@ -1,5 +1,7 @@
 #include "audio_platform_policy.h"
 
+#include <QRegularExpression>
+
 namespace dalinira::audio {
 
 const QStringList &supportedAudioPlatformDomains() {
@@ -64,6 +66,32 @@ QString audioSiteId(const QUrl &url) {
     if (host == domain || host.endsWith(QLatin1Char('.') + domain)) return QLatin1String(site.id);
   }
   return {};
+}
+
+QString audioPageHost(const QUrl &url) {
+  const QString scheme = url.scheme().toLower();
+  if (scheme != QLatin1String("http") && scheme != QLatin1String("https")) return {};
+  return url.host(QUrl::FullyEncoded).toLower();
+}
+
+QString audioDomainFromInput(const QString &input) {
+  QString text = input.trimmed();
+  if (text.isEmpty()) return {};
+  if (!text.contains(QLatin1String("://"))) text.prepend(QLatin1String("https://"));
+  const QUrl url(text);
+  if (!url.isValid() || !url.userInfo().isEmpty() || url.port() != -1) return {};
+  QString host = audioPageHost(url);
+  if (host.startsWith(QLatin1String("www."))) host.remove(0, 4);
+  // The same shape the Gecko host accepts: dotted labels with a name as TLD.
+  static const QRegularExpression domain(QStringLiteral(
+      "\\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})\\z"));
+  if (host.size() > 253 || !domain.match(host).hasMatch()) return {};
+  // "com.tr" or "co.uk" would cover every site registered under them.
+  static const QRegularExpression suffix(
+      QStringLiteral("\\A(?:ac|bel|co|com|edu|gen|gov|k12|net|org|pol)\\.[a-z]{2}\\z"));
+  if (suffix.match(host).hasMatch()) return {};
+  if (supportedAudioPlatformDomains().contains(host)) return {};
+  return host;
 }
 
 }  // namespace dalinira::audio

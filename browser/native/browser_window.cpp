@@ -5098,6 +5098,9 @@ void BrowserWindow::showAudioEffects() {
     }
   }
   auto *page = new AudioEffectsPage(services_.audioEffects);
+  page->setSiteIconProvider([window = QPointer<BrowserWindow>(this)](const QUrl &url) {
+    return window ? window->bookmarkFavicon(url) : QIcon();
+  });
   connect(page, &AudioEffectsPage::eqPresetBrowserRequested, this, &BrowserWindow::showEqPresetBrowser);
   openInternalTab(page, I18n::text(QStringLiteral("menu.audio_effects")), QIcon(QStringLiteral(":/side-widget-icons/sound-effects.svg")), QStringLiteral("audio-effects"));
 }

@@ -286,6 +286,9 @@ void BrowserWindow::showWebAppPanelPage(const QString &id, const QUrl &mediaUrl,
   } else if (id == QLatin1String("sound_effects")) {
     if (!webAppAudioEffectsPage_) {
       webAppAudioEffectsPage_ = new AudioEffectsPage(services_.audioEffects);
+      webAppAudioEffectsPage_->setSiteIconProvider([window = QPointer<BrowserWindow>(this)](const QUrl &url) {
+        return window ? window->bookmarkFavicon(url) : QIcon();
+      });
       webAppAudioEffectsPage_->setPlatformMeterSource([this] {
         const auto *tab = activeWebAppTab();
         return tab ? tab->engineView.data() : nullptr;

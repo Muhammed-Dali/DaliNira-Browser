@@ -1,5 +1,7 @@
 #include "audio_effects_page.h"
 
+#include "audio_platform_policy.h"
+
 #include "engine/engine_view.h"
 #include "glow_toggle_switch.h"
 #include "web_audio_effects_controller.h"
@@ -13,6 +15,7 @@
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPushButton>
@@ -492,6 +495,10 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QLabel#audio-effects-card-title { color: #dcfaff; font-size: 14px; font-weight: 700; }
     QPushButton#audio-effects-reset { color: #fff; background: #d9423b; border: 0; border-radius: 8px; padding: 8px 18px; font-weight: 700; }
     QPushButton#audio-effects-reset:hover { background: #ee544c; }
+    QLineEdit#audio-effects-site-input { color: #e4edf1; background: #14191c; border: 1px solid #293439; border-radius: 5px; padding: 7px 10px; }
+    QPushButton[siteButton="true"] { color: #e4edf1; background: #1b2429; border: 1px solid #293439; border-radius: 5px; padding: 6px 14px; }
+    QPushButton[siteButton="true"]:hover { background: #24313a; }
+    QLabel#audio-effects-site-error { color: #ff8a80; font-size: 12px; }
     QDial#audio-effects-preamp { background: #101619; border: 5px solid #253238; border-radius: 64px; }
     QLabel#audio-effects-preamp-value { color: #f4f8fb; font-size: 17px; font-weight: 700; }
     QFrame#audio-effects-eq-analyser { background: #030506; border: 1px solid #1d2529; border-radius: 7px; min-height: 94px; }
@@ -538,6 +545,7 @@ QString AudioEffectsPage::currentSubpanelId() const {
 
 void AudioEffectsPage::showEvent(QShowEvent *event) {
   QWidget::showEvent(event);
+  refreshSiteIcons();  // icons may have arrived since the page was built
   if (controller_) {
     controller_->setPanelVisible(true, currentSubpanelId());
   }
@@ -2106,6 +2114,103 @@ void AudioEffectsPage::createDialoguePage() {
   });
 }
 
+QList<QWidget *> AudioEffectsPage::addSiteRow(int row, const QString &id, const QString &name, bool removable) {
+  const struct { const char *id; const char *key; } profiles[] = {
+      {"general", "audio.site_profile_general"}, {"music", "audio.site_profile_music"},
+      {"film", "audio.site_profile_film"},       {"speech", "audio.site_profile_speech"},
+      {"off", "audio.site_profile_off"},
+  };
+  QWidget *parent = siteGrid_->parentWidget();
+  auto *icon = label({}, parent, QStringLiteral("audio-effects-site-icon-") + id);
+  icon->setFixedSize(20, 20);
+  siteIcons_.insert(id, icon);
+  auto *title = label(name, parent, QStringLiteral("audio-effects-siteprofiles-value"));
+  title->setTextFormat(Qt::PlainText);
+  auto *combo = new QComboBox(parent);
+  combo->setObjectName(QStringLiteral("audio-effects-site-profile-") + id);
+  combo->setAccessibleName(name);
+  for (const auto &profile : profiles)
+    combo->addItem(I18n::text(QString::fromLatin1(profile.key)), QString::fromLatin1(profile.id));
+  if (controller_) combo->setCurrentIndex(combo->findData(controller_->siteProfile(id)));
+  siteProfileCombos_.insert(id, combo);
+  connect(combo, &QComboBox::currentIndexChanged, this, [this, id, combo] {
+    if (controller_) controller_->setSiteProfile(id, combo->currentData().toString());
+  });
+  siteGrid_->addWidget(icon, row, 0);
+  siteGrid_->addWidget(title, row, 1);
+  siteGrid_->addWidget(combo, row, 2);
+  QList<QWidget *> widgets{icon, title, combo};
+  if (removable) {
+    auto *remove = new QPushButton(I18n::text(QStringLiteral("audio.site_remove")), parent);
+    remove->setObjectName(QStringLiteral("audio-effects-site-remove-") + id);
+    remove->setProperty("siteButton", true);
+    connect(remove, &QPushButton::clicked, this, [this, id] {
+      if (controller_) controller_->removeCustomSite(id);
+    });
+    siteGrid_->addWidget(remove, row, 3);
+    widgets.append(remove);
+  }
+  return widgets;
+}
+
+void AudioEffectsPage::rebuildCustomSiteRows() {
+  if (!controller_ || !siteGrid_) return;
+  for (auto entry = customSiteRows_.cbegin(); entry != customSiteRows_.cend(); ++entry) {
+    siteProfileCombos_.remove(entry.key());
+    siteIcons_.remove(entry.key());
+    for (QWidget *widget : entry.value()) {
+      widget->setObjectName(QString());
+      widget->hide();
+      siteGrid_->removeWidget(widget);
+      widget->deleteLater();
+    }
+  }
+  customSiteRows_.clear();
+  shownCustomSites_ = controller_->customSites();
+  int row = 6;  // after the built-in sites
+  for (const QString &domain : std::as_const(shownCustomSites_))
+    customSiteRows_.insert(domain, addSiteRow(row++, domain, domain, true));
+  refreshSiteIcons();
+}
+
+void AudioEffectsPage::setSiteIconProvider(std::function<QIcon(const QUrl &)> provider) {
+  siteIconProvider_ = std::move(provider);
+  refreshSiteIcons();
+}
+
+void AudioEffectsPage::refreshSiteIcons() {
+  static const QHash<QString, QString> builtIn{
+      {QStringLiteral("youtube"), QStringLiteral("www.youtube.com")},
+      {QStringLiteral("reddit"), QStringLiteral("www.reddit.com")},
+      {QStringLiteral("x"), QStringLiteral("x.com")},
+      {QStringLiteral("facebook"), QStringLiteral("www.facebook.com")},
+      {QStringLiteral("instagram"), QStringLiteral("www.instagram.com")},
+      {QStringLiteral("tiktok"), QStringLiteral("www.tiktok.com")},
+  };
+  for (auto entry = siteIcons_.cbegin(); entry != siteIcons_.cend(); ++entry) {
+    const QString host = builtIn.value(entry.key(), entry.key());
+    QPixmap pixmap;
+    if (siteIconProvider_)
+      pixmap = siteIconProvider_(QUrl(QStringLiteral("https://%1/").arg(host))).pixmap(20, 20);
+    if (pixmap.isNull()) {  // a plain letter tile
+      pixmap = QPixmap(20, 20);
+      pixmap.fill(Qt::transparent);
+      QPainter painter(&pixmap);
+      painter.setRenderHint(QPainter::Antialiasing);
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(QColor(QStringLiteral("#2c3a42")));
+      painter.drawRoundedRect(QRectF(0, 0, 20, 20), 5, 5);
+      painter.setPen(Qt::white);
+      QFont font = painter.font();
+      font.setBold(true);
+      font.setPixelSize(11);
+      painter.setFont(font);
+      painter.drawText(pixmap.rect(), Qt::AlignCenter, entry.key().left(1).toUpper());
+    }
+    entry.value()->setPixmap(pixmap);
+  }
+}
+
 void AudioEffectsPage::createSiteProfilesPage() {
   auto *scroll = new QScrollArea(pages_);
   scroll->setObjectName(QStringLiteral("audio-effects-content-scroll"));
@@ -2147,40 +2252,64 @@ void AudioEffectsPage::createSiteProfilesPage() {
   controls->setObjectName(QStringLiteral("audio-effects-siteprofiles-controls"));
   auto *grid = new QGridLayout(controls);
   grid->setContentsMargins(20, 24, 20, 24);
-  grid->setHorizontalSpacing(24);
+  grid->setHorizontalSpacing(14);
   grid->setVerticalSpacing(12);
+  siteGrid_ = grid;
   // Brand names are the same in every language.
   const struct { const char *id; const char *name; } sites[] = {
       {"youtube", "YouTube"}, {"reddit", "Reddit"},       {"x", "X"},
       {"facebook", "Facebook"}, {"instagram", "Instagram"}, {"tiktok", "TikTok"},
   };
-  const struct { const char *id; const char *key; } profiles[] = {
-      {"general", "audio.site_profile_general"}, {"music", "audio.site_profile_music"},
-      {"film", "audio.site_profile_film"},       {"speech", "audio.site_profile_speech"},
-      {"off", "audio.site_profile_off"},
-  };
   int row = 0;
-  for (const auto &site : sites) {
-    const QString id = QString::fromLatin1(site.id);
-    const QString name = QString::fromLatin1(site.name);
-    auto *combo = new QComboBox(controls);
-    combo->setObjectName(QStringLiteral("audio-effects-site-profile-") + id);
-    combo->setAccessibleName(name);
-    for (const auto &profile : profiles)
-      combo->addItem(I18n::text(QString::fromLatin1(profile.key)), QString::fromLatin1(profile.id));
-    grid->addWidget(label(name, controls, QStringLiteral("audio-effects-siteprofiles-value")), row, 0);
-    grid->addWidget(combo, row, 1);
-    siteProfileCombos_.insert(id, combo);
-    connect(combo, &QComboBox::currentIndexChanged, this, [this, id, combo] {
-      if (controller_) controller_->setSiteProfile(id, combo->currentData().toString());
-    });
-    ++row;
-  }
+  for (const auto &site : sites)
+    addSiteRow(row++, QString::fromLatin1(site.id), QString::fromLatin1(site.name), false);
+  // The user's own sites take the rows between the built-in ones and the form.
+  row += WebAudioEffectsController::kMaxCustomSites;
+  siteInput_ = new QLineEdit(controls);
+  siteInput_->setObjectName(QStringLiteral("audio-effects-site-input"));
+  siteInput_->setPlaceholderText(I18n::text(QStringLiteral("audio.site_add_placeholder")));
+  siteInput_->setAccessibleName(I18n::text(QStringLiteral("audio.site_add_placeholder")));
+  siteInput_->setMaxLength(2048);
+  auto *add = new QPushButton(I18n::text(QStringLiteral("audio.site_add")), controls);
+  add->setObjectName(QStringLiteral("audio-effects-site-add"));
+  add->setProperty("siteButton", true);
+  grid->addWidget(siteInput_, row, 0, 1, 3);
+  grid->addWidget(add, row++, 3);
+  siteError_ = label({}, controls, QStringLiteral("audio-effects-site-error"));
+  siteError_->setWordWrap(true);
+  grid->addWidget(siteError_, row++, 0, 1, 4);
+  auto *note = label(I18n::text(QStringLiteral("audio.site_add_note")), controls,
+                     QStringLiteral("audio-effects-siteprofiles-label"));
+  note->setWordWrap(true);
+  grid->addWidget(note, row++, 0, 1, 4);
+  const auto addSite = [this] {
+    if (!controller_) return;
+    const QString text = siteInput_->text();
+    if (controller_->addCustomSite(text)) {
+      siteError_->clear();
+      siteInput_->clear();
+      return;
+    }
+    const QString domain = dalinira::audio::audioDomainFromInput(text);
+    const QString builtIn = dalinira::audio::audioSiteId(QUrl::fromUserInput(text.trimmed()));
+    const QComboBox *row = siteProfileCombos_.value(builtIn);
+    if (domain.isEmpty() && row)
+      siteError_->setText(I18n::text(QStringLiteral("audio.site_add_builtin")).arg(row->accessibleName()));
+    else if (domain.isEmpty())
+      siteError_->setText(I18n::text(QStringLiteral("audio.site_add_invalid")));
+    else if (controller_->customSites().contains(domain))
+      siteError_->setText(I18n::text(QStringLiteral("audio.site_add_listed")));
+    else
+      siteError_->setText(I18n::text(QStringLiteral("audio.site_add_full")));
+  };
+  connect(add, &QPushButton::clicked, this, addSite);
+  connect(siteInput_, &QLineEdit::returnPressed, this, addSite);
   auto *reset = new QPushButton(I18n::text(QStringLiteral("audio.site_profiles_reset")), controls);
   reset->setObjectName(QStringLiteral("audio-effects-reset"));
-  grid->addWidget(reset, row, 0, 1, 2, Qt::AlignLeft);
+  grid->addWidget(reset, row, 0, 1, 4, Qt::AlignLeft);
   grid->setRowStretch(row + 1, 1);
-  grid->setColumnStretch(2, 1);
+  grid->setColumnStretch(4, 1);
+  refreshSiteIcons();
   layout->addWidget(controls, 1);
   scroll->setWidget(content);
   pages_->addWidget(scroll);
@@ -2393,6 +2522,7 @@ void AudioEffectsPage::updateFromController() {
     if (auto *effectDial = dynamic_cast<EffectDial *>(dialogueDial_)) effectDial->refreshColor();
     dialogueValue_->setText(QStringLiteral("%1%").arg(controller_->dialogueStrengthPercent(), 0, 'f', 0));
   }
+  if (controller_->customSites() != shownCustomSites_) rebuildCustomSiteRows();
   for (auto combo = siteProfileCombos_.cbegin(); combo != siteProfileCombos_.cend(); ++combo) {
     const QSignalBlocker block(combo.value());
     combo.value()->setCurrentIndex(combo.value()->findData(controller_->siteProfile(combo.key())));

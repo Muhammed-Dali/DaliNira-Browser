@@ -140,7 +140,9 @@ const DngPageOperations = (() => {
     get enabled() { return enabled; }, get translationEnabled() { return translationEnabled; },
     get audioEnabled() { return audioEnabled; }, audioFeature,
     get newTabAudioBootstrap() {
-      return audioEnabled && currentAudioConfig ? { config: currentAudioConfig, localMediaUrl: "" } : null;
+      // A new tab starts without another page's user-added site grant.
+      return audioEnabled && currentAudioConfig
+        ? { config: { ...currentAudioConfig, allowedHost: "" }, localMediaUrl: "" } : null;
     },
     negotiate(features) {
       enabled = Array.isArray(features) && features.includes(feature);

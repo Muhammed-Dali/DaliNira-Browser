@@ -2,6 +2,9 @@
 
 #include <array>
 #include <QHash>
+#include <QIcon>
+#include <QStringList>
+#include <QUrl>
 #include <QWidget>
 #include <QTimer>
 #include <QVector>
@@ -13,8 +16,10 @@ namespace dalinira::engine { class EngineView; }
 class QCheckBox;
 class QComboBox;
 class QDial;
+class QGridLayout;
 class QHideEvent;
 class QLabel;
+class QLineEdit;
 class QListWidget;
 class QProgressBar;
 class QShowEvent;
@@ -28,6 +33,8 @@ class AudioEffectsPage final : public QWidget {
  public:
   explicit AudioEffectsPage(WebAudioEffectsController *controller, QWidget *parent = nullptr);
   void setPlatformMeterSource(std::function<dalinira::engine::EngineView *()> source);
+  // The browser's locally cached site icons; the page never fetches one.
+  void setSiteIconProvider(std::function<QIcon(const QUrl &)> provider);
 
  signals:
   void eqPresetBrowserRequested();
@@ -49,6 +56,9 @@ class AudioEffectsPage final : public QWidget {
   void createLevellingPage();
   void createDialoguePage();
   void createSiteProfilesPage();
+  QList<QWidget *> addSiteRow(int row, const QString &id, const QString &name, bool removable);
+  void rebuildCustomSiteRows();
+  void refreshSiteIcons();
   void updateFromController();
   void scheduleControllerSync();
   void updateCompressorMeterPolling();
@@ -149,6 +159,13 @@ class AudioEffectsPage final : public QWidget {
   QDial *dialogueDial_ = nullptr;
   QLabel *dialogueValue_ = nullptr;
   QHash<QString, QComboBox *> siteProfileCombos_;
+  std::function<QIcon(const QUrl &)> siteIconProvider_;
+  QHash<QString, QLabel *> siteIcons_;
+  QHash<QString, QList<QWidget *>> customSiteRows_;
+  QStringList shownCustomSites_;
+  QGridLayout *siteGrid_ = nullptr;
+  QLineEdit *siteInput_ = nullptr;
+  QLabel *siteError_ = nullptr;
   QTimer controllerSyncTimer_;
   QTimer compressorMeterTimer_;
   QTimer limiterMeterTimer_;
