@@ -16,6 +16,7 @@ namespace dalinira::engine { class EngineView; }
 class QCheckBox;
 class QComboBox;
 class QDial;
+class QPushButton;
 class QGridLayout;
 class QHideEvent;
 class QLabel;
@@ -51,6 +52,7 @@ class AudioEffectsPage final : public QWidget {
   void createLimiterPage();
   void createBassEnhancerPage();
   void createAutoGainPage();
+  void createParametricPage();
   void createCrossfeedPage();
   void createExciterPage();
   void createLevellingPage();
@@ -147,6 +149,10 @@ class AudioEffectsPage final : public QWidget {
   QLabel *autoGainTargetValue_ = nullptr;
   QLabel *autoGainMaxGainValue_ = nullptr;
   // Level (percent), delay (tenths of a millisecond), cutoff (Hz).
+  std::array<QComboBox *, 6> parametricTypes_{};
+  std::array<QDial *, 18> parametricDials_{};  // per band: frequency, gain, Q
+  std::array<QLabel *, 18> parametricValues_{};
+  std::array<QPushButton *, 6> parametricPresets_{};
   std::array<QDial *, 3> crossfeedDials_{};
   std::array<QLabel *, 3> crossfeedValues_{};
   // Amount (percent), frequency (Hz), mix (percent).

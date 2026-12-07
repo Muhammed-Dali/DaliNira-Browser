@@ -1,4 +1,5 @@
 #include "audio_effects_page.h"
+#include "core/glow_toggle_switch.h"
 #include "eq_preset_page.h"
 #include "web_audio_effects_controller.h"
 
@@ -600,7 +601,7 @@ int main(int argc, char *argv[]) {
         || bassEnhancerToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-bass-enhancer-header")
         || autoGainToggle->text() != QStringLiteral("Etkinleştir")
         || autoGainToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-auto-gain-header")
-        || stack->count() != 12 || navigation->count() != 12) return 1;
+        || stack->count() != 13 || navigation->count() != 13) return 1;
     auto *youtubeProfile = page.findChild<QComboBox *>(QStringLiteral("audio-effects-site-profile-youtube"));
     auto *tiktokProfile = page.findChild<QComboBox *>(QStringLiteral("audio-effects-site-profile-tiktok"));
     if (!youtubeProfile || !tiktokProfile || youtubeProfile->count() != 5
@@ -609,31 +610,49 @@ int main(int argc, char *argv[]) {
     const QList<QDial *> dialogueDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-dialogue-dial"));
     if (!dialogueToggle || dialogueToggle->isChecked() || dialogueDials.size() != 1
         || dialogueToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-dialogue-header")
-        || stack->widget(10)->findChild<QCheckBox *>(QStringLiteral("audio-effects-dialogue-toggle")) != dialogueToggle)
+        || stack->widget(11)->findChild<QCheckBox *>(QStringLiteral("audio-effects-dialogue-toggle")) != dialogueToggle)
       return 1;
     auto *levellingToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-levelling-toggle"));
     const QList<QDial *> levellingDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-levelling-dial"));
     if (!levellingToggle || levellingToggle->isChecked() || levellingDials.size() != 2
         || levellingToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-levelling-header")
-        || stack->widget(9)->findChild<QCheckBox *>(QStringLiteral("audio-effects-levelling-toggle")) != levellingToggle)
+        || stack->widget(10)->findChild<QCheckBox *>(QStringLiteral("audio-effects-levelling-toggle")) != levellingToggle)
       return 1;
     auto *exciterToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-exciter-toggle"));
     const QList<QDial *> exciterDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-exciter-dial"));
     if (!exciterToggle || exciterToggle->isChecked() || exciterDials.size() != 3
         || exciterToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-exciter-header")
-        || stack->widget(8)->findChild<QCheckBox *>(QStringLiteral("audio-effects-exciter-toggle")) != exciterToggle)
+        || stack->widget(9)->findChild<QCheckBox *>(QStringLiteral("audio-effects-exciter-toggle")) != exciterToggle)
       return 1;
     auto *nightToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-night-toggle"));
     const QList<QDial *> nightDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-night-dial"));
     if (!nightToggle || nightToggle->isChecked() || nightDials.size() != 1
         || nightToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-night-header")
-        || stack->widget(9)->findChild<QCheckBox *>(QStringLiteral("audio-effects-night-toggle")) != nightToggle)
+        || stack->widget(10)->findChild<QCheckBox *>(QStringLiteral("audio-effects-night-toggle")) != nightToggle)
       return 1;
     auto *loudnessToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-loudness-toggle"));
     auto *loudnessDial = page.findChild<QDial *>(QStringLiteral("audio-effects-loudness-dial"));
-    if (!loudnessToggle || loudnessToggle->isChecked() || !loudnessDial || loudnessDial->value() != 50
-        || stack->widget(9)->findChild<QCheckBox *>(QStringLiteral("audio-effects-loudness-toggle")) != loudnessToggle)
+    if (!loudnessToggle || loudnessToggle->isChecked() || !loudnessDial || loudnessDial->value() != 100
+        || stack->widget(10)->findChild<QCheckBox *>(QStringLiteral("audio-effects-loudness-toggle")) != loudnessToggle)
       return 1;
+    {
+      // A click must leave the switch clean; keyboard focus still shows the ring.
+      QWidget host;
+      auto *toggle = new GlowToggleSwitch(QStringLiteral("Test"), &host);
+      auto *other = new QPushButton(&host);
+      other->move(0, 60);
+      host.resize(200, 100);
+      host.show();
+      host.activateWindow();
+      app.processEvents();
+      other->setFocus();
+      const QImage idle = toggle->grab().toImage();
+      toggle->setFocus(Qt::MouseFocusReason);
+      if (!toggle->hasFocus() || toggle->grab().toImage() != idle) return 1;
+      other->setFocus();
+      toggle->setFocus(Qt::TabFocusReason);
+      if (!toggle->hasFocus() || toggle->grab().toImage() == idle) return 1;
+    }
     loudnessDial->setValue(80);
     loudnessToggle->setChecked(true);
     if (!controller.loudnessEnabled() || controller.loudnessStrengthPercent() != 80.0) return 1;
@@ -643,7 +662,7 @@ int main(int argc, char *argv[]) {
     const QList<QDial *> crossfeedDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-crossfeed-dial"));
     if (!crossfeedToggle || crossfeedToggle->isChecked() || crossfeedDials.size() != 3
         || crossfeedToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-crossfeed-header")
-        || stack->widget(7)->findChild<QCheckBox *>(QStringLiteral("audio-effects-crossfeed-toggle")) != crossfeedToggle)
+        || stack->widget(8)->findChild<QCheckBox *>(QStringLiteral("audio-effects-crossfeed-toggle")) != crossfeedToggle)
       return 1;
     if (stack->widget(0)->findChild<QCheckBox *>() || stack->widget(1)->findChild<QCheckBox *>()) return 1;
     if (stack->widget(2)->findChild<QCheckBox *>(QStringLiteral("audio-effects-reverb-toggle")) != reverbToggle) return 1;
@@ -858,14 +877,68 @@ int main(int argc, char *argv[]) {
         || controller.autoGainPreset() != QStringLiteral("balanced")) return 1;
 
     // Crossfeed page: the switch and the three dials drive the controller.
-    navigation->setCurrentRow(7);
+    {
+      // Parametric EQ: six rows of Freq / Gain / Q side by side, 18 dials.
+      const auto settle = [&app] {
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 200) app.processEvents(QEventLoop::AllEvents, 20);
+      };
+      page.resize(1280, 900);
+      page.show();
+      navigation->setCurrentRow(7);
+      settle();
+      QWidget *peqPage = stack->widget(7);
+      auto *peqToggle = peqPage->findChild<QCheckBox *>(QStringLiteral("audio-effects-peq-toggle"));
+      const QList<QComboBox *> types = peqPage->findChildren<QComboBox *>(QStringLiteral("audio-effects-peq-type"));
+      const QList<QDial *> dials = peqPage->findChildren<QDial *>(QStringLiteral("audio-effects-peq-dial"));
+      const QList<QPushButton *> presets = peqPage->findChildren<QPushButton *>(QStringLiteral("audio-effects-peq-preset"));
+      auto *peqReset = peqPage->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
+      if (!peqToggle || peqToggle->isChecked() || types.size() != 6 || dials.size() != 18 || presets.size() != 6
+          || !peqReset) return 1;
+      const auto at = [peqPage](QWidget *widget) { return widget->mapTo(peqPage, QPoint(0, 0)); };
+      for (int band = 0; band < 6; ++band) {
+        QDial *freq = dials[band * 3], *gain = dials[band * 3 + 1], *q = dials[band * 3 + 2];
+        if (at(freq).y() != at(gain).y() || at(gain).y() != at(q).y()) return 1;
+        if (at(freq).x() >= at(gain).x() || at(gain).x() >= at(q).x()) return 1;
+        if (band > 0 && at(freq).y() <= at(dials[(band - 1) * 3]).y()) return 1;
+        if (types[band]->count() != 7) return 1;
+      }
+      // A control with no audible effect for the chosen type is switched off.
+      if (types[0]->currentIndex() != 1 || !dials[1]->isEnabled() || dials[2]->isEnabled()) return 1;
+      if (!dials[4]->isEnabled() || !dials[5]->isEnabled()) return 1;
+      types[1]->setCurrentIndex(3);
+      settle();
+      if (controller.parametricBand(1).type != 3 || dials[4]->isEnabled() || !dials[5]->isEnabled()) return 1;
+
+      presets[1]->click();
+      settle();
+      if (!controller.parametricEnabled() || !peqToggle->isChecked()
+          || controller.parametricPreset() != QStringLiteral("bass") || !presets[1]->isChecked()) return 1;
+      if (dials[0]->value() != 127 || dials[1]->value() != 74 || dials[2]->value() != 68) return 1;
+      dials[1]->setValue(-30);
+      settle();
+      if (controller.parametricBand(0).gainDb != -3.0 || controller.parametricBand(0).freqHz != 48.0
+          || controller.parametricBand(0).q != 0.68 || presets[1]->isChecked()) return 1;
+      dials[0]->setValue(1000);
+      dials[2]->setEnabled(true);
+      dials[3]->setValue(0);
+      settle();
+      if (controller.parametricBand(0).freqHz != 20000.0 || controller.parametricBand(1).freqHz != 20.0) return 1;
+      peqReset->click();
+      settle();
+      if (!controller.parametricEnabled() || controller.parametricBand(0).freqHz != 60.0
+          || controller.parametricBand(1).type != 0 || types[1]->currentIndex() != 0) return 1;
+      controller.setParametricEnabled(false);
+    }
+    navigation->setCurrentRow(8);
     crossfeedToggle->click();
     crossfeedDials[0]->setValue(60);    // level, percent
     crossfeedDials[1]->setValue(8);     // delay, tenths of a millisecond
     crossfeedDials[2]->setValue(1200);  // cutoff, Hz
-    if (stack->currentIndex() != 7 || !controller.crossfeedEnabled() || controller.crossfeedLevelPercent() != 60.0
+    if (stack->currentIndex() != 8 || !controller.crossfeedEnabled() || controller.crossfeedLevelPercent() != 60.0
         || controller.crossfeedDelayMs() != 0.8 || controller.crossfeedCutoffHz() != 1200.0) return 1;
-    auto *crossfeedReset = stack->widget(7)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    auto *crossfeedReset = stack->widget(8)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
     if (!crossfeedReset) return 1;
     crossfeedReset->click();
     if (!controller.crossfeedEnabled() || controller.crossfeedLevelPercent() != 30.0
@@ -873,14 +946,14 @@ int main(int argc, char *argv[]) {
     controller.setCrossfeedEnabled(false);
 
     // Exciter page: the switch and the three dials drive the controller.
-    navigation->setCurrentRow(8);
+    navigation->setCurrentRow(9);
     exciterToggle->click();
     exciterDials[0]->setValue(70);    // amount, percent
     exciterDials[1]->setValue(4500);  // frequency, Hz
     exciterDials[2]->setValue(20);    // mix, percent
-    if (stack->currentIndex() != 8 || !controller.exciterEnabled() || controller.exciterAmountPercent() != 70.0
+    if (stack->currentIndex() != 9 || !controller.exciterEnabled() || controller.exciterAmountPercent() != 70.0
         || controller.exciterFrequencyHz() != 4500.0 || controller.exciterMixPercent() != 20.0) return 1;
-    auto *exciterReset = stack->widget(8)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    auto *exciterReset = stack->widget(9)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
     if (!exciterReset) return 1;
     exciterReset->click();
     if (!controller.exciterEnabled() || controller.exciterAmountPercent() != 40.0
@@ -888,13 +961,13 @@ int main(int argc, char *argv[]) {
     controller.setExciterEnabled(false);
 
     // Levelling page: the switch and the two dials drive the controller.
-    navigation->setCurrentRow(9);
+    navigation->setCurrentRow(10);
     levellingToggle->click();
     levellingDials[0]->setValue(-20);  // target, dB
     levellingDials[1]->setValue(6);    // maximum boost, dB
-    if (stack->currentIndex() != 9 || !controller.levellingEnabled() || controller.levellingTargetDb() != -20.0
+    if (stack->currentIndex() != 10 || !controller.levellingEnabled() || controller.levellingTargetDb() != -20.0
         || controller.levellingMaxGainDb() != 6.0) return 1;
-    auto *levellingReset = stack->widget(9)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    auto *levellingReset = stack->widget(10)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
     if (!levellingReset) return 1;
     levellingReset->click();
     if (!controller.levellingEnabled() || controller.levellingTargetDb() != -16.0
@@ -905,29 +978,62 @@ int main(int argc, char *argv[]) {
     nightToggle->click();
     nightDials[0]->setValue(80);  // strength, percent
     if (!controller.nightEnabled() || controller.levellingEnabled() || controller.nightStrengthPercent() != 80.0) return 1;
-    const QList<QPushButton *> resets = stack->widget(9)->findChildren<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    const QList<QPushButton *> resets = stack->widget(10)->findChildren<QPushButton *>(QStringLiteral("audio-effects-reset"));
     if (resets.size() != 3) return 1;  // levelling, night, quiet listening
     resets[1]->click();
     if (!controller.nightEnabled() || controller.nightStrengthPercent() != 50.0) return 1;
     controller.setNightEnabled(false);
+    {
+      // The bottom reset puts the quiet-listening dial itself back, not only the value.
+      const auto settle = [&app] {
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 200) app.processEvents(QEventLoop::AllEvents, 20);
+      };
+      auto *quietDial = page.findChild<QDial *>(QStringLiteral("audio-effects-loudness-dial"));
+      quietDial->setValue(40);
+      settle();
+      resets[2]->click();
+      settle();
+      if (controller.loudnessStrengthPercent() != 100.0 || quietDial->value() != 100) return 1;
+
+      // Levelling, night and quiet listening stand side by side, dials on one line.
+      QWidget *levelPage = stack->widget(10);
+      const auto at = [levelPage](QWidget *widget) { return widget->mapTo(levelPage, QPoint(0, 0)); };
+      QWidget *headers[3];
+      const char *names[] = {"audio-effects-levelling-header", "audio-effects-night-header",
+                             "audio-effects-loudness-header"};
+      for (int column = 0; column < 3; ++column) {
+        headers[column] = levelPage->findChild<QWidget *>(QString::fromLatin1(names[column]));
+        if (!headers[column]) return 1;
+      }
+      QDial *first = levelPage->findChild<QDial *>(QStringLiteral("audio-effects-levelling-dial"));
+      QDial *night = levelPage->findChild<QDial *>(QStringLiteral("audio-effects-night-dial"));
+      if (!first || !night) return 1;
+      if (at(headers[0]).y() != at(headers[1]).y() || at(headers[1]).y() != at(headers[2]).y()) return 1;
+      if (at(headers[0]).x() >= at(headers[1]).x() || at(headers[1]).x() >= at(headers[2]).x()) return 1;
+      if (at(first).y() != at(night).y() || at(night).y() != at(quietDial).y()) return 1;
+      if (at(first).x() >= at(night).x() || at(night).x() >= at(quietDial).x()) return 1;
+      if (at(resets[0]).y() != at(resets[1]).y() || at(resets[1]).y() != at(resets[2]).y()) return 1;
+    }
 
     // Dialogue page: the switch and the strength dial drive the controller.
-    navigation->setCurrentRow(10);
+    navigation->setCurrentRow(11);
     dialogueToggle->click();
     dialogueDials[0]->setValue(75);  // strength, percent
-    if (stack->currentIndex() != 10 || !controller.dialogueEnabled() || controller.dialogueStrengthPercent() != 75.0)
+    if (stack->currentIndex() != 11 || !controller.dialogueEnabled() || controller.dialogueStrengthPercent() != 75.0)
       return 1;
-    auto *dialogueReset = stack->widget(10)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    auto *dialogueReset = stack->widget(11)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
     if (!dialogueReset) return 1;
     dialogueReset->click();
     if (!controller.dialogueEnabled() || controller.dialogueStrengthPercent() != 50.0) return 1;
     controller.setDialogueEnabled(false);
 
     // Site profiles page: each list drives its own site; one button resets all.
-    navigation->setCurrentRow(11);
+    navigation->setCurrentRow(12);
     youtubeProfile->setCurrentIndex(youtubeProfile->findData(QStringLiteral("film")));
     tiktokProfile->setCurrentIndex(tiktokProfile->findData(QStringLiteral("off")));
-    if (stack->currentIndex() != 11 || controller.siteProfile(QStringLiteral("youtube")) != QStringLiteral("film")
+    if (stack->currentIndex() != 12 || controller.siteProfile(QStringLiteral("youtube")) != QStringLiteral("film")
         || controller.siteProfile(QStringLiteral("tiktok")) != QStringLiteral("off")) return 1;
     // Icons come from the browser's provider; without one a letter tile shows.
     auto *youtubeIcon = page.findChild<QLabel *>(QStringLiteral("audio-effects-site-icon-youtube"));
@@ -974,7 +1080,7 @@ int main(int argc, char *argv[]) {
     youtubeProfile = page.findChild<QComboBox *>(QStringLiteral("audio-effects-site-profile-youtube"));
     tiktokProfile = page.findChild<QComboBox *>(QStringLiteral("audio-effects-site-profile-tiktok"));
     if (!youtubeProfile || !tiktokProfile) return 1;
-    auto *profilesReset = stack->widget(11)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    auto *profilesReset = stack->widget(12)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
     if (!profilesReset) return 1;
     profilesReset->click();
     // The page refreshes from the controller after a short coalescing delay.

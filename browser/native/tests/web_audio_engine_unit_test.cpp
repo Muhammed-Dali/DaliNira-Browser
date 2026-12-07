@@ -315,11 +315,71 @@ int main(int argc, char *argv[]) {
     std::cout << "[PASS] night mode defaults, bounds, persistence, reset and delivery" << std::endl;
   }
   {
+    QSettings settings;
+    settings.clear();
+    settings.sync();
+    {
+      WebAudioEffectsController controller;
+      CHECK(!controller.parametricEnabled());
+      const int frequencies[] = {60, 150, 400, 1500, 5000, 12000};
+      for (int index = 0; index < 6; ++index) {
+        const auto band = controller.parametricBand(index);
+        CHECK(band.type == (index == 0 ? 1 : index == 5 ? 2 : 0));
+        CHECK(band.freqHz == frequencies[index] && band.gainDb == 0.0 && band.q == 1.0);
+      }
+      CHECK(controller.parametricPreset().isEmpty());
+      controller.setParametricBand(1, 9, 5.0, 40.0, 100.0);
+      auto band = controller.parametricBand(1);
+      CHECK(band.type == 0 && band.freqHz == 20.0 && band.gainDb == 15.0 && band.q == 10.0);
+      controller.setParametricBand(6, 1, 100.0, 1.0, 1.0);  // out of range: ignored
+      controller.setParametricBand(-1, 1, 100.0, 1.0, 1.0);
+
+      CHECK(WebAudioEffectsController::parametricPresetIds()
+            == QStringList({"balanced", "bass", "vocal", "clarity", "warm", "air"}));
+      controller.applyParametricPreset(QStringLiteral("bass"));
+      CHECK(controller.parametricEnabled() && controller.parametricPreset() == QStringLiteral("bass"));
+      band = controller.parametricBand(0);
+      CHECK(band.type == 1 && band.freqHz == 48.0 && band.gainDb == 7.4 && band.q == 0.68);
+      controller.applyParametricPreset(QStringLiteral("unknown"));
+      CHECK(controller.parametricPreset() == QStringLiteral("bass"));
+      controller.setParametricBand(3, 5, 900.0, -1.5, 3.0);
+      CHECK(controller.parametricPreset().isEmpty());
+
+      const QJsonObject config = controller.audioConfiguration().value("parametric").toObject();
+      CHECK(config.size() == 2 && config.value("enabled").toBool() && config.value("bands").toArray().size() == 6);
+      const QJsonObject fourth = config.value("bands").toArray().at(3).toObject();
+      CHECK(fourth.size() == 4 && fourth.value("type").toInt() == 5 && fourth.value("freqHz").toDouble() == 900.0);
+      CHECK(controller.parameterUpdateScript().contains(QStringLiteral("\"freqHz\":900")));
+      CHECK(controller.injectionScript().contains(QStringLiteral("\"freqHz\":900")));
+      controller.setSiteProfile(QStringLiteral("youtube"), QStringLiteral("music"));
+      CHECK(controller.audioConfiguration(false, QUrl(QStringLiteral("https://www.youtube.com/")))
+                .value("parametric").toObject() == config);
+    }
+    {
+      WebAudioEffectsController restored;
+      CHECK(restored.parametricEnabled());
+      const auto band = restored.parametricBand(3);
+      CHECK(band.type == 5 && band.freqHz == 900.0 && band.gainDb == -1.5 && band.q == 3.0);
+      restored.resetParametric();
+      CHECK(restored.parametricEnabled() && restored.parametricBand(3).freqHz == 1500.0
+            && restored.parametricBand(0).gainDb == 0.0);
+    }
+    settings.setValue(QStringLiteral("audioEffects/web/parametric/band2/type"), 42);
+    settings.setValue(QStringLiteral("audioEffects/web/parametric/band2/freqHz"), QStringLiteral("nan"));
+    settings.setValue(QStringLiteral("audioEffects/web/parametric/band2/q"), 500.0);
+    settings.sync();
+    WebAudioEffectsController damaged(nullptr, false);
+    CHECK(damaged.parametricBand(2).type == 0 && damaged.parametricBand(2).freqHz == 400.0
+          && damaged.parametricBand(2).q == 10.0);
+    settings.clear();
+  }
+
+  {
     // Quiet-volume compensation: off by default, bounded, persisted, and a
     // site profile leaves it to the general setting.
     {
       WebAudioEffectsController controller;
-      CHECK(!controller.loudnessEnabled() && controller.loudnessStrengthPercent() == 50.0);
+      CHECK(!controller.loudnessEnabled() && controller.loudnessStrengthPercent() == 100.0);
       controller.setLoudnessStrengthPercent(150.0);
       CHECK(controller.loudnessStrengthPercent() == 100.0);
       controller.setLoudnessStrengthPercent(60.0);
@@ -336,13 +396,13 @@ int main(int argc, char *argv[]) {
       WebAudioEffectsController restored;
       CHECK(restored.loudnessEnabled() && restored.loudnessStrengthPercent() == 60.0);
       restored.resetLoudness();
-      CHECK(restored.loudnessEnabled() && restored.loudnessStrengthPercent() == 50.0);
+      CHECK(restored.loudnessEnabled() && restored.loudnessStrengthPercent() == 100.0);
     }
     QSettings settings;
     settings.setValue(QStringLiteral("audioEffects/web/loudness/strengthPercent"), QStringLiteral("nan"));
     settings.sync();
     WebAudioEffectsController damaged(nullptr, false);
-    CHECK(damaged.loudnessStrengthPercent() == 50.0);
+    CHECK(damaged.loudnessStrengthPercent() == 100.0);
     settings.clear();
     settings.sync();
     std::cout << "[PASS] quiet-volume compensation defaults, bounds, persistence, reset and delivery" << std::endl;

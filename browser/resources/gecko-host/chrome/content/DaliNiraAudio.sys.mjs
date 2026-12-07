@@ -72,6 +72,9 @@ export function configuration(value, bootstrap) {
     night: v => record(v, { enabled: bool, strengthPercent: number(0, 100) }),
     dialogue: v => record(v, { enabled: bool, strengthPercent: number(0, 100) }),
     loudness: v => record(v, { enabled: bool, strengthPercent: number(0, 100) }),
+    parametric: v => record(v, { enabled: bool, bands: bands => Array.isArray(bands) && bands.length === 6 &&
+      bands.every(band => record(band, { type: type => Number.isInteger(type) && type >= 0 && type <= 6,
+        freqHz: number(20, 20000), gainDb: number(-15, 15), q: number(0.1, 10) })) }),
     policyMode: v => ["memory_saver", "balanced", "maximum_performance"].includes(v), panelVisible: bool, activeSubpanel: shortString,
     allowedHost: siteHost
   });

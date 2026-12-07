@@ -3,10 +3,12 @@
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QEasingCurve>
+#include <QFocusEvent>
 #include <QFontMetrics>
 #include <QGuiApplication>
-#include <QLinearGradient>
 #include <QKeyEvent>
+#include <QLinearGradient>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPalette>
 #include <QPointer>
@@ -51,6 +53,22 @@ class GlowToggleSwitch final : public QCheckBox {
     QCheckBox::keyPressEvent(event);
   }
 
+  // The focus ring helps keyboard users only; a click leaves the switch clean.
+  // Window and popup focus returns keep what the user did last.
+  void focusInEvent(QFocusEvent *event) override {
+    const Qt::FocusReason reason = event->reason();
+    if (reason != Qt::ActiveWindowFocusReason && reason != Qt::PopupFocusReason)
+      keyboardFocus_ = reason == Qt::TabFocusReason || reason == Qt::BacktabFocusReason ||
+                       reason == Qt::ShortcutFocusReason;
+    QCheckBox::focusInEvent(event);
+  }
+
+  void mousePressEvent(QMouseEvent *event) override {
+    keyboardFocus_ = false;
+    update();
+    QCheckBox::mousePressEvent(event);
+  }
+
   void paintEvent(QPaintEvent *) override {
     QPainter painter(this);
     painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform |
@@ -62,7 +80,7 @@ class GlowToggleSwitch final : public QCheckBox {
     QColor accent = appPal.color(QPalette::Highlight);
     if (!accent.isValid()) accent = isLight ? QColor(QStringLiteral("#1873d1")) : QColor(QStringLiteral("#58a6c7"));
 
-    if (hasFocus()) {
+    if (hasFocus() && keyboardFocus_) {
       painter.setPen(QPen(accent, 1.5, Qt::DashLine));
       painter.setBrush(Qt::NoBrush);
       painter.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 5, 5);
@@ -185,6 +203,7 @@ class GlowToggleSwitch final : public QCheckBox {
     animation_->start(QAbstractAnimation::DeleteWhenStopped);
   }
 
+  bool keyboardFocus_ = false;
   double animationProgress_ = 0.0;
   QPointer<QVariantAnimation> animation_;
 };

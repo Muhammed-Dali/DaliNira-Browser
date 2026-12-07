@@ -119,6 +119,36 @@ constexpr auto kLevellingModuleId = "levelling";
 constexpr auto kNightModuleId = "night";
 constexpr auto kDialogueModuleId = "dialogue";
 constexpr auto kLoudnessModuleId = "loudness";
+constexpr auto kParametricModuleId = "parametric";
+
+using ParametricBands = std::array<WebAudioEffectsController::ParametricBand,
+                                   WebAudioEffectsController::kParametricBandCount>;
+const ParametricBands &parametricDefaults() {
+  static const ParametricBands bands{{{1, 60, 0, 1}, {0, 150, 0, 1}, {0, 400, 0, 1},
+                                      {0, 1500, 0, 1}, {0, 5000, 0, 1}, {2, 12000, 0, 1}}};
+  return bands;
+}
+// Quick settings of the former ArDali player's parametric EQ.
+const struct ParametricPreset { const char *id; ParametricBands bands; } kParametricPresets[] = {
+    {"balanced", {{{1, 60, 1.5, 0.9}, {0, 150, 0.8, 1.0}, {0, 400, -0.8, 1.0},
+                   {0, 1500, 0.6, 1.0}, {0, 5000, 1.4, 0.9}, {2, 12000, 1.2, 0.8}}}},
+    {"bass", {{{1, 48, 7.4, 0.68}, {0, 82, 5.6, 0.82}, {0, 230, -3.2, 1.35},
+               {0, 950, -1.6, 1.02}, {0, 3200, 0.4, 0.95}, {2, 9000, 0.0, 0.80}}}},
+    {"vocal", {{{1, 75, -1.0, 0.9}, {0, 180, -0.8, 1.0}, {0, 420, -1.6, 1.1},
+                {0, 2500, 2.8, 1.2}, {0, 5200, 2.0, 1.1}, {2, 12000, 1.4, 0.85}}}},
+    {"clarity", {{{1, 70, -1.2, 1.0}, {0, 200, -1.5, 1.1}, {0, 600, -0.8, 1.1},
+                  {0, 1800, 1.5, 1.1}, {0, 6500, 2.8, 1.0}, {2, 13500, 2.2, 0.9}}}},
+    {"warm", {{{1, 70, 2.2, 0.85}, {0, 180, 1.3, 1.0}, {0, 450, 0.5, 1.0},
+               {0, 2000, -0.8, 1.0}, {0, 5500, -0.9, 1.0}, {2, 11000, -0.4, 0.8}}}},
+    {"air", {{{1, 60, -0.6, 0.9}, {0, 160, -0.4, 1.0}, {0, 500, -0.6, 1.0},
+              {0, 2200, 0.9, 1.0}, {0, 7000, 1.9, 1.0}, {2, 14500, 3.4, 0.7}}}},
+};
+
+bool sameParametricBand(const WebAudioEffectsController::ParametricBand &a,
+                        const WebAudioEffectsController::ParametricBand &b) {
+  return a.type == b.type && std::abs(a.freqHz - b.freqHz) < 1e-6 &&
+         std::abs(a.gainDb - b.gainDb) < 1e-6 && std::abs(a.q - b.q) < 1e-6;
+}
 
 double finiteClamped(double value, double minimum, double maximum, double fallback) {
   return std::clamp(std::isfinite(value) ? value : fallback, minimum, maximum);
@@ -200,6 +230,7 @@ const QStringList &moduleEnableIds() {
       QStringLiteral("bassboost"), QStringLiteral("autogain"), QStringLiteral("crossfeed"),
       QStringLiteral("exciter"), QStringLiteral("levelling"),
       QStringLiteral("night"), QStringLiteral("dialogue"), QStringLiteral("loudness"),
+      QStringLiteral("parametric"),
   };
   return ids;
 }
@@ -438,8 +469,19 @@ WebAudioEffectsController::WebAudioEffectsController(QObject *parent, bool persi
       settings.value(QStringLiteral("audioEffects/web/night/strengthPercent"), 50.0).toDouble(),
       0.0, 100.0, 50.0);
   loudnessStrengthPercent_ = finiteClamped(
-      settings.value(QStringLiteral("audioEffects/web/loudness/strengthPercent"), 50.0).toDouble(),
-      0.0, 100.0, 50.0);
+      settings.value(QStringLiteral("audioEffects/web/loudness/strengthPercent"), 100.0).toDouble(),
+      0.0, 100.0, 100.0);
+  for (int index = 0; index < kParametricBandCount; ++index) {
+    const ParametricBand &fallback = parametricDefaults()[index];
+    const QString key = QStringLiteral("audioEffects/web/parametric/band%1/").arg(index);
+    const auto read = [&](const char *name, double minimum, double maximum, double value) {
+      return finiteClamped(settings.value(key + QLatin1String(name), value).toDouble(), minimum, maximum, value);
+    };
+    const int type = settings.value(key + QLatin1String("type"), fallback.type).toInt();
+    parametricBands_[index] = {type >= 0 && type <= 6 ? type : fallback.type,
+                               read("freqHz", 20.0, 20000.0, fallback.freqHz),
+                               read("gainDb", -15.0, 15.0, fallback.gainDb), read("q", 0.1, 10.0, fallback.q)};
+  }
   dialogueStrengthPercent_ = finiteClamped(
       settings.value(QStringLiteral("audioEffects/web/dialogue/strengthPercent"), 50.0).toDouble(),
       0.0, 100.0, 50.0);
@@ -1389,6 +1431,66 @@ void WebAudioEffectsController::setLoudnessStrengthPercent(double value) {
   emit stateChanged();
 }
 
+QStringList WebAudioEffectsController::parametricPresetIds() {
+  QStringList ids;
+  for (const auto &preset : kParametricPresets) ids.push_back(QString::fromLatin1(preset.id));
+  return ids;
+}
+
+bool WebAudioEffectsController::parametricEnabled() const {
+  return moduleEnabled(QLatin1String(kParametricModuleId));
+}
+
+WebAudioEffectsController::ParametricBand WebAudioEffectsController::parametricBand(int index) const {
+  return index >= 0 && index < kParametricBandCount ? parametricBands_[index] : ParametricBand{};
+}
+
+QString WebAudioEffectsController::parametricPreset() const {
+  for (const auto &preset : kParametricPresets)
+    if (std::equal(preset.bands.begin(), preset.bands.end(), parametricBands_.begin(), sameParametricBand))
+      return QString::fromLatin1(preset.id);
+  return {};
+}
+
+void WebAudioEffectsController::setParametricEnabled(bool enabled) {
+  setModuleEnabled(QLatin1String(kParametricModuleId), enabled);
+}
+
+void WebAudioEffectsController::setParametricBand(int index, int type, double freqHz, double gainDb, double q) {
+  if (index < 0 || index >= kParametricBandCount) return;
+  const ParametricBand &prior = parametricBands_[index];
+  const ParametricBand next{type >= 0 && type <= 6 ? type : prior.type,
+                            finiteClamped(freqHz, 20.0, 20000.0, prior.freqHz),
+                            finiteClamped(gainDb, -15.0, 15.0, prior.gainDb),
+                            finiteClamped(q, 0.1, 10.0, prior.q)};
+  if (sameParametricBand(prior, next)) return;
+  parametricBands_[index] = next;
+  schedulePersist();
+  scheduleApply();
+  emit stateChanged();
+}
+
+void WebAudioEffectsController::applyParametricPreset(const QString &presetId) {
+  for (const auto &preset : kParametricPresets) {
+    if (presetId != QLatin1String(preset.id)) continue;
+    parametricBands_ = preset.bands;
+    schedulePersist();
+    scheduleApply();
+    // Choosing a quick setting means the user wants to hear it.
+    setParametricEnabled(true);
+    emit stateChanged();
+    return;
+  }
+}
+
+void WebAudioEffectsController::resetParametric() {
+  // Reset owns only the bands, not whether the effect is switched on.
+  parametricBands_ = parametricDefaults();
+  schedulePersist();
+  scheduleApply();
+  emit stateChanged();
+}
+
 bool WebAudioEffectsController::loudnessEnabled() const {
   return moduleEnabled(QLatin1String(kLoudnessModuleId));
 }
@@ -1399,7 +1501,7 @@ void WebAudioEffectsController::setLoudnessEnabled(bool enabled) {
 
 void WebAudioEffectsController::resetLoudness() {
   // Reset owns only the strength, not whether the effect is switched on.
-  setLoudnessStrengthPercent(50.0);
+  setLoudnessStrengthPercent(100.0);
 }
 
 void WebAudioEffectsController::resetNight() {
@@ -1618,6 +1720,13 @@ void WebAudioEffectsController::persist() {
   settings.setValue(QStringLiteral("audioEffects/web/night/strengthPercent"), nightStrengthPercent_);
   settings.setValue(QStringLiteral("audioEffects/web/loudness/strengthPercent"), loudnessStrengthPercent_);
   settings.setValue(QStringLiteral("audioEffects/web/dialogue/strengthPercent"), dialogueStrengthPercent_);
+  for (int index = 0; index < kParametricBandCount; ++index) {
+    const QString key = QStringLiteral("audioEffects/web/parametric/band%1/").arg(index);
+    settings.setValue(key + QLatin1String("type"), parametricBands_[index].type);
+    settings.setValue(key + QLatin1String("freqHz"), parametricBands_[index].freqHz);
+    settings.setValue(key + QLatin1String("gainDb"), parametricBands_[index].gainDb);
+    settings.setValue(key + QLatin1String("q"), parametricBands_[index].q);
+  }
   settings.setValue(QStringLiteral("audioEffects/web/customSites"), customSites_);
   for (const QString &siteId : dalinira::audio::audioSiteIds() + customSites_)
     settings.setValue(QStringLiteral("audioEffects/web/siteProfiles/") + siteId, siteProfile(siteId));
@@ -1755,6 +1864,14 @@ QJsonObject WebAudioEffectsController::audioConfiguration(bool bootstrap, const 
       {QStringLiteral("enabled"), loudnessEnabled()},
       {QStringLiteral("strengthPercent"), loudnessStrengthPercent_},
   };
+  QJsonArray parametricBands;
+  for (const ParametricBand &band : parametricBands_)
+    parametricBands.append(QJsonObject{{QStringLiteral("type"), band.type}, {QStringLiteral("freqHz"), band.freqHz},
+                                       {QStringLiteral("gainDb"), band.gainDb}, {QStringLiteral("q"), band.q}});
+  const QJsonObject parametricConfig{
+      {QStringLiteral("enabled"), parametricEnabled()},
+      {QStringLiteral("bands"), parametricBands},
+  };
   const QJsonObject dialogueConfig{
       {QStringLiteral("enabled"), dialogueEnabled()},
       {QStringLiteral("strengthPercent"), dialogueStrengthPercent_},
@@ -1776,6 +1893,7 @@ QJsonObject WebAudioEffectsController::audioConfiguration(bool bootstrap, const 
     {"bassEnhancer", bassEnhancerConfig}, {"autoGain", autoGainConfig}, {"crossfeed", crossfeedConfig},
     {"exciter", exciterConfig}, {"levelling", levellingConfig},
     {"night", nightConfig}, {"dialogue", dialogueConfig}, {"loudness", loudnessConfig},
+    {"parametric", parametricConfig},
     {"policyMode", policyModeStr}, {"panelVisible", panelVisible_}, {"activeSubpanel", activeSubpanelId_},
     // Only a page of a user-added site is told its own hostname; the host
     // compares it with the document. The list of sites never leaves here.
@@ -1839,7 +1957,8 @@ QString WebAudioEffectsController::parameterUpdateScript(const QUrl &pageUrl) co
       levelling: %23,
       night: %24,
       dialogue: %25,
-      loudness: %26
+      loudness: %26,
+      parametric: %27
     };
     const root = window.__DALINIRA_WEB_DALI_OUTPUT__;
     if (!root || !root.processMedia) {
@@ -1886,7 +2005,8 @@ QString WebAudioEffectsController::parameterUpdateScript(const QUrl &pageUrl) co
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("levelling")).toObject()).toJson(QJsonDocument::Compact)))
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("night")).toObject()).toJson(QJsonDocument::Compact)))
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("dialogue")).toObject()).toJson(QJsonDocument::Compact)))
-      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("loudness")).toObject()).toJson(QJsonDocument::Compact)));
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("loudness")).toObject()).toJson(QJsonDocument::Compact)))
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("parametric")).toObject()).toJson(QJsonDocument::Compact)));
 }
 
 QString WebAudioEffectsController::equalizerBandUpdateScript(int index) const {
@@ -1996,7 +2116,8 @@ QString WebAudioEffectsController::buildInjectionScript(const QUrl &pageUrl) con
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("levelling")).toObject()).toJson(QJsonDocument::Compact)))
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("night")).toObject()).toJson(QJsonDocument::Compact)))
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("dialogue")).toObject()).toJson(QJsonDocument::Compact)))
-      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("loudness")).toObject()).toJson(QJsonDocument::Compact)));
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("loudness")).toObject()).toJson(QJsonDocument::Compact)))
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("parametric")).toObject()).toJson(QJsonDocument::Compact)));
 }
 
 namespace {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+
 #include <QObject>
 #include <QHash>
 #include <QJsonObject>
@@ -129,6 +131,20 @@ class WebAudioEffectsController final : public QObject {
   double levellingMaxGainDb() const { return levellingMaxGainDb_; }
   bool nightEnabled() const;
   double nightStrengthPercent() const { return nightStrengthPercent_; }
+  // One band of the parametric EQ. type: 0 bell, 1 low shelf, 2 high shelf,
+  // 3 low pass, 4 high pass, 5 notch, 6 band pass.
+  struct ParametricBand {
+    int type = 0;
+    double freqHz = 1000.0;
+    double gainDb = 0.0;
+    double q = 1.0;
+  };
+  static constexpr int kParametricBandCount = 6;
+  static QStringList parametricPresetIds();
+  bool parametricEnabled() const;
+  ParametricBand parametricBand(int index) const;
+  // The preset whose values are all in use now, or empty.
+  QString parametricPreset() const;
   bool loudnessEnabled() const;
   double loudnessStrengthPercent() const { return loudnessStrengthPercent_; }
   bool dialogueEnabled() const;
@@ -232,6 +248,10 @@ class WebAudioEffectsController final : public QObject {
   void setNightEnabled(bool enabled);
   void setNightStrengthPercent(double value);
   void resetNight();
+  void setParametricEnabled(bool enabled);
+  void setParametricBand(int index, int type, double freqHz, double gainDb, double q);
+  void applyParametricPreset(const QString &presetId);
+  void resetParametric();
   void setLoudnessEnabled(bool enabled);
   void setLoudnessStrengthPercent(double value);
   void resetLoudness();
@@ -364,7 +384,8 @@ class WebAudioEffectsController final : public QObject {
   double levellingTargetDb_ = -16.0;
   double levellingMaxGainDb_ = 12.0;
   double nightStrengthPercent_ = 50.0;
-  double loudnessStrengthPercent_ = 50.0;
+  double loudnessStrengthPercent_ = 100.0;
+  std::array<ParametricBand, kParametricBandCount> parametricBands_;
   double dialogueStrengthPercent_ = 50.0;
   QHash<QString, QString> siteProfiles_;  // only non-general
   QStringList customSites_;

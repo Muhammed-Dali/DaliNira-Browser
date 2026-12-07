@@ -51,6 +51,7 @@ const config={enabled:true,forceRefresh:true,outputPreampDb:-24,bands:Array(32).
   levelling:{enabled:false,targetDb:-16,maxGainDb:12},
   night:{enabled:false,strengthPercent:50},
   loudness:{enabled:false,strengthPercent:50},
+  parametric:{enabled:false,bands:[60,150,400,1500,5000,12000].map((freqHz,i)=>({type:i===0?1:i===5?2:0,freqHz,gainDb:0,q:1}))},
   dialogue:{enabled:false,strengthPercent:50},
   policyMode:'balanced',panelVisible:false,activeSubpanel:'',allowedHost:''};
 assert.equal(context.api.newTabAudioBootstrap,null);
@@ -89,7 +90,12 @@ console.log('PASS: crossfeed schema is bounded and closed');
 // builds nothing while it is off (fake Web Audio).
 const template=readFileSync(new URL('../audio/resources/audio_effects_runtime.js.in',import.meta.url),'utf8');
 const body=template.replace(/'%(23|25)'/g,'%$1').replace(/%26/g,'').replace(/%([1-9][0-9]*)/g,(_,n)=>'slot['+n+']');
-async function runtimeWith(crossfeedConfig,exciterConfig={enabled:false},levellingConfig={enabled:false},autoGainConfig={enabled:false},nightConfig={enabled:false},dialogueConfig={enabled:false},loudnessConfig={enabled:false}){
+// Frequencies and Q of web-equalizer-32.dl.
+const EQ32_STAGES=[20,25,31,40,50,63,80,100,125,160,200,250,315,400,500,630,800,1000,1300,1600,2000,2500,3200,
+  4000,5000,6300,8000,10000,12500,16000,20000,22000].map((frequency,i)=>({type:'peaking',frequency,
+  q:[6,4.5636,4.2035,4.2071,4.3846,4.2373,4.3361,4.4721,4.2204,4.2708,4.4721,4.3846,4.2373,4.3361,4.3846,4.2373,
+  4.3361,4.0692,4.304,4.6158,4.4721,4.2204,4.2708,4.4721,4.3846,4.2373,4.3361,4.4721,4.2204,4.2708,6,6][i]}));
+async function runtimeWith(crossfeedConfig,exciterConfig={enabled:false},levellingConfig={enabled:false},autoGainConfig={enabled:false},nightConfig={enabled:false},dialogueConfig={enabled:false},loudnessConfig={enabled:false},parametricConfig={enabled:false}){
   const edges=[],created=[];
   class Param{constructor(v=0){this.value=v;}cancelScheduledValues(){}setValueAtTime(v){this.value=v;}
     setTargetAtTime(v){this.value=v;}linearRampToValueAtTime(v){this.value=v;}}
@@ -106,11 +112,11 @@ async function runtimeWith(crossfeedConfig,exciterConfig={enabled:false},levelli
   class FakeContext{constructor(){this.state='running';this.currentTime=0;this.sampleRate=48000;this.destination=new FakeNode('destination');}
     createMediaElementSource(){return new FakeNode('source');}addEventListener(){}resume(){}suspend(){}}
   const root={buildOutputGraph:(ctx,source,input)=>{source.connect(input);return {disconnect(){}};},
-    eqTemplate:{preampGain:1,bands:[],limiter:{}},userLimiterTemplate:{threshold:-1,ratio:20,knee:0},
+    eqTemplate:{preampGain:1,bands:EQ32_STAGES,limiter:{}},userLimiterTemplate:{threshold:-1,ratio:20,knee:0},
     autoGainTemplate:{fftSize:2048,detectorSmoothing:0.22,controlIntervalMs:60}};
   const slot={1:'',2:'',3:true,4:0,5:Array(32).fill(0),6:false,7:0,8:0,9:0,10:false,11:100,12:'',13:0,14:false,15:'',
     16:{enabled:false},17:'',18:{enabled:false},19:'',20:{enabled:true,ceilingDb:-1},21:{enabled:false},22:autoGainConfig,
-    23:'balanced',24:false,25:'',27:['youtube.com'],28:null,29:crossfeedConfig,30:exciterConfig,31:levellingConfig,32:nightConfig,33:dialogueConfig,34:loudnessConfig};
+    23:'balanced',24:false,25:'',27:['youtube.com'],28:null,29:crossfeedConfig,30:exciterConfig,31:levellingConfig,32:nightConfig,33:dialogueConfig,34:loudnessConfig,35:parametricConfig};
   const sandbox=vm.createContext({window:{__DALINIRA_WEB_DALI_OUTPUT__:root,AudioContext:FakeContext},slot,URL,console,WeakMap,Set,
     location:{protocol:'https:',hostname:'www.youtube.com',href:'https://www.youtube.com/',origin:'https://www.youtube.com'},
     document:{documentElement:{contains:()=>true},querySelectorAll:()=>[element],addEventListener(){}},
@@ -423,33 +429,94 @@ for(const bad of [{...loudness,strengthPercent:101},{...loudness,strengthPercent
 console.log('PASS: quiet-volume compensation schema is bounded and closed');
 {
   const off=await runtimeWith({enabled:false});
-  assert.equal(off.graph.loudnessLow,null);
+  assert.equal(off.graph.loudnessBands.length,0);
   assert.equal(off.root.needsGraphRebuild(off.graph,{...off.root.currentConfig,loudness}),true);
   const {root,edges,element,graph}=await runtimeWith({enabled:false},{enabled:false},{enabled:false},{enabled:false},
     {enabled:true,strengthPercent:50},{enabled:false},loudness);
-  const low=graph.loudnessLow,high=graph.loudnessHigh;
-  assert.deepEqual([low.type,low.options.frequency,high.type,high.options.frequency],['lowshelf',120,'highshelf',7000]);
+  const bands=graph.loudnessBands;
+  assert.equal(bands.length,32);
+  assert.deepEqual(bands.map(n=>[n.type,n.options.frequency,n.options.Q]),EQ32_STAGES.map(s=>[s.type,s.frequency,s.q]));
   // After night mode, before the user's limiter.
   const into=node=>edges.filter(edge=>edge.to===node).map(edge=>edge.from);
-  assert.deepEqual([into(low).includes(graph.nightTrim),into(high).includes(low)],[true,true]);
-  assert.ok(edges.some(edge=>edge.from===high&&edge.to.kind==='gain'));
+  assert.ok(into(bands[0]).includes(graph.nightTrim));
+  for(let i=1;i<bands.length;++i)assert.ok(into(bands[i]).includes(bands[i-1]));
+  assert.ok(edges.some(edge=>edge.from===bands[31]&&edge.to.kind==='gain'));
+  // The shape is the Sony WF-1000XM4 (Relaxed, Super Review) preset, with 1 kHz at 0 dB.
+  const {readFile}=await import('node:fs/promises');
+  const preset=JSON.parse(await readFile(new URL(
+    '../../resources/eq-presets/autoeq/Sony_WF-1000XM4_Relaxed_preset_1.json',import.meta.url),'utf8')).bands;
   const near=(value,expected)=>assert.ok(Math.abs(value-expected)<0.05,value+' != '+expected);
   const at=(volume,strengthPercent=100)=>root.computeLoudnessParams({strengthPercent},volume);
-  near(at(1).bassDb,0);near(at(1).trebleDb,0);
-  near(at(0.5).bassDb,2.41);near(at(0.5).trebleDb,1.08);near(at(0.5,50).bassDb,1.2);
-  near(at(0.2).bassDb,5.59);near(at(0.2).trebleDb,2.52);
-  near(at(0.01).bassDb,9);near(at(0.01).trebleDb,4);
-  near(at(0).bassDb,0);  // muted or silent
-  for(let volume=0.005;volume<=1;volume+=0.005){
-    const attenuation=-20*Math.log10(volume),params=at(volume);
-    assert.ok(params.bassDb<=attenuation+1e-9&&params.trebleDb<=attenuation+1e-9,'boost above attenuation at '+volume);
+  at(0.01).gains.forEach((gain,i)=>near(gain,preset[i]-preset[17]));
+  near(at(1).amount,0);near(at(0.5).amount,0.354);near(at(0.5,50).amount,0.177);near(at(0.2).amount,0.822);
+  near(at(0.1).amount,1);near(at(0).amount,0);  // muted or silent
+  near(at(0.5).gains[4],4.04);near(at(0.2).gains[4],9.37);
+  near(root.computeLoudnessParams({},0.1).amount,1);
+  // What the 32 filters add together never exceeds the page's own attenuation.
+  const peakDb=gains=>{
+    let peak=-Infinity;
+    for(let step=0;step<=300;++step){
+      const w=2*Math.PI*20*Math.pow(1000,step/300)/48000;let total=0;
+      EQ32_STAGES.forEach((stage,i)=>{
+        const a=Math.pow(10,gains[i]/40),w0=2*Math.PI*stage.frequency/48000,alpha=Math.sin(w0)/(2*stage.q);
+        const magnitude=(g)=>Math.hypot((1+g)+(-2*Math.cos(w0))*Math.cos(w)+(1-g)*Math.cos(2*w),
+          2*Math.cos(w0)*Math.sin(w)-(1-g)*Math.sin(2*w));
+        total+=20*Math.log10(magnitude(alpha*a)/magnitude(alpha/a));
+      });
+      peak=Math.max(peak,total);
+    }
+    return peak;
+  };
+  for(let volume=0.05;volume<=1;volume+=0.05){
+    const attenuation=-20*Math.log10(Math.min(1,volume));
+    assert.ok(peakDb(at(volume).gains)<=attenuation+0.05,'boost above attenuation at '+volume);
   }
   // The page's volume control moves the compensation, mute removes it.
-  near(low.gain.value,0);
+  near(bands[4].gain.value,0);
   element.volume=0.2;root.applyEqParams(graph,root.currentConfig);
-  near(low.gain.value,5.59);near(high.gain.value,2.52);
+  near(bands[4].gain.value,9.37);assert.ok(bands[11].gain.value<-5);
   element.muted=true;root.applyEqParams(graph,root.currentConfig);
-  near(low.gain.value,0);near(high.gain.value,0);
+  for(const band of bands)near(band.gain.value,0);
   assert.equal(root.needsGraphRebuild(graph,{...root.currentConfig,loudness:{...loudness,enabled:false}}),true);
 }
-console.log('PASS: quiet-volume compensation levels, placement, volume following and bounded boost (fake Web Audio)');
+console.log('PASS: quiet-volume Sony curve, placement, volume following and bounded boost (fake Web Audio)');
+// Faz J: six-band parametric EQ.
+const peq={enabled:true,bands:[
+  {type:1,freqHz:60,gainDb:4,q:0.9},{type:0,freqHz:150,gainDb:-2,q:2},{type:3,freqHz:400,gainDb:0,q:2},
+  {type:4,freqHz:1500,gainDb:0,q:0.5},{type:5,freqHz:5000,gainDb:0,q:4},{type:6,freqHz:20000,gainDb:15,q:10}]};
+const withPeq=value=>({...config,parametric:value});
+const bandWith=patch=>({enabled:true,bands:[{...peq.bands[0],...patch},...peq.bands.slice(1)]});
+assert.equal(validator(withPeq(peq),true),true);
+for(const bad of [bandWith({type:7}),bandWith({type:-1}),bandWith({type:1.5}),bandWith({type:'peaking'}),
+  bandWith({freqHz:19}),bandWith({freqHz:20001}),bandWith({gainDb:15.5}),bandWith({gainDb:-15.5}),bandWith({q:0.05}),
+  bandWith({q:10.5}),bandWith({q:NaN}),bandWith({source:'x'}),{enabled:true,bands:peq.bands.slice(1)},
+  {enabled:true,bands:[...peq.bands,peq.bands[0]]},{enabled:true},{...peq,enabled:1},{...peq,extra:1},undefined])
+  assert.equal(validator(withPeq(bad),true),false,JSON.stringify(bad)||'missing');
+console.log('PASS: parametric EQ schema is bounded and closed');
+{
+  const off=await runtimeWith({enabled:false});
+  assert.equal(off.graph.parametricNodes.length,0);
+  assert.equal(off.root.needsGraphRebuild(off.graph,{...off.root.currentConfig,parametric:peq}),true);
+  const off4={enabled:false};
+  const {root,edges,graph}=await runtimeWith(off4,off4,off4,off4,off4,off4,off4,peq);
+  const nodes=graph.parametricNodes;
+  assert.deepEqual(nodes.map(n=>n.type),['lowshelf','peaking','lowpass','highpass','notch','bandpass']);
+  assert.deepEqual(nodes.map(n=>n.frequency.value),[60,150,400,1500,5000,20000]);
+  assert.deepEqual(nodes.map(n=>n.gain.value),[4,-2,0,0,0,15]);
+  // Web Audio reads low/high pass Q in dB; the dial means a linear Q everywhere.
+  const near=(value,expected)=>assert.ok(Math.abs(value-expected)<0.001,value+' != '+expected);
+  near(nodes[1].Q.value,2);near(nodes[2].Q.value,6.0206);near(nodes[3].Q.value,-6.0206);near(nodes[4].Q.value,4);
+  // A chain of six, between the preamp / 32-band EQ and the fixed safety limiter.
+  const into=node=>edges.filter(edge=>edge.to===node).map(edge=>edge.from);
+  assert.equal(into(nodes[0])[0].kind,'gain');
+  for(let i=1;i<6;++i)assert.ok(into(nodes[i]).includes(nodes[i-1]));
+  assert.ok(edges.some(edge=>edge.from===nodes[5]&&edge.to.kind==='compressor'));
+  // Live change keeps the nodes and updates type, frequency and Q together.
+  root.currentConfig.parametric=bandWith({type:3,freqHz:90,gainDb:0,q:1});
+  assert.equal(root.needsGraphRebuild(graph,root.currentConfig),false);
+  root.applyEqParams(graph,root.currentConfig);
+  assert.equal(graph.parametricNodes[0],nodes[0]);
+  assert.equal(nodes[0].type,'lowpass');near(nodes[0].frequency.value,90);near(nodes[0].Q.value,0);
+  assert.equal(root.needsGraphRebuild(graph,{...root.currentConfig,parametric:{...peq,enabled:false}}),true);
+}
+console.log('PASS: parametric EQ types, Q units, placement and live update (fake Web Audio)');

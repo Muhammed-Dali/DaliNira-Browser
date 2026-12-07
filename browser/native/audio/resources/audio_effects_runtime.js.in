@@ -55,6 +55,7 @@
     const night = %32;
     const dialogue = %33;
     const loudness = %34;
+    const parametric = %35;
 
     const root = window.__DALINIRA_WEB_DALI_OUTPUT__ = window.__DALINIRA_WEB_DALI_OUTPUT__ || {};
     root.graphs = root.graphs || new WeakMap();
@@ -288,9 +289,10 @@
       graph.nightCompressor = null;
       graph.nightTrim = null;
       graph.nightEnabled = false;
-      graph.loudnessLow = null;
-      graph.loudnessHigh = null;
+      graph.loudnessBands = [];
       graph.loudnessEnabled = false;
+      graph.parametricNodes = [];
+      graph.parametricEnabled = false;
       graph.dialogueInput = null;
       graph.dialogueShelf = null;
       graph.dialoguePeak = null;
@@ -336,6 +338,9 @@
 
       const nightActive = !!(cfg && cfg.night && cfg.night.enabled);
       if (nightActive !== !!graph.nightEnabled) return true;
+
+      const parametricActive = !!(cfg && cfg.parametric && cfg.parametric.enabled);
+      if (parametricActive !== !!graph.parametricEnabled) return true;
 
       const loudnessActive = !!(cfg && cfg.loudness && cfg.loudness.enabled);
       if (loudnessActive !== !!graph.loudnessEnabled) return true;
@@ -499,25 +504,65 @@
       root.smoothParam(graph.nightTrim.gain, params.trim, graph.ctx, 0.05);
     };
 
+    // Parametric EQ: six free biquads. Web Audio reads low and high pass Q in
+    // dB, so those get 20*log10(q) and the control means the same for all types.
+    // Shelf types ignore Q; pass, notch and band pass ignore gain.
+    root.computeParametricParams = root.computeParametricParams || function(input, sampleRate) {
+      const types = ['peaking', 'lowshelf', 'highshelf', 'lowpass', 'highpass', 'notch', 'bandpass'];
+      const bounded = function(value, minimum, maximum, fallback) {
+        const number = Number(value);
+        return Number.isFinite(number) ? Math.max(minimum, Math.min(maximum, number)) : fallback;
+      };
+      const nyquist = (Number(sampleRate) || 48000) / 2;
+      return ((input && input.bands) || []).slice(0, 6).map(function(band) {
+        const type = types[band && band.type] || 'peaking';
+        const q = bounded(band && band.q, 0.1, 10, 1);
+        return { type: type, frequency: Math.min(nyquist, bounded(band && band.freqHz, 20, 20000, 1000)),
+                 gain: bounded(band && band.gainDb, -15, 15, 0),
+                 q: type === 'lowpass' || type === 'highpass' ? 20 * Math.log10(q) : q };
+      });
+    };
+    root.applyParametricParams = root.applyParametricParams || function(graph, cfg, force) {
+      if (!graph || graph.bypass || !graph.parametricNodes || !graph.parametricNodes.length) return;
+      const params = root.computeParametricParams(cfg && cfg.parametric, graph.ctx.sampleRate);
+      const key = JSON.stringify(params);
+      if (!force && graph._daliniraParametric === key) return;
+      graph._daliniraParametric = key;
+      graph.parametricNodes.forEach(function(node, idx) {
+        const band = params[idx];
+        if (!band) return;
+        if (node.type !== band.type) node.type = band.type;
+        root.smoothParam(node.frequency, band.frequency, graph.ctx, 0.03);
+        root.smoothParam(node.Q, band.q, graph.ctx, 0.03);
+        root.smoothParam(node.gain, band.gain, graph.ctx, 0.03);
+      });
+    };
+
     // Quiet-volume compensation: the more the page's own volume is turned
-    // down, the more bass and treble come back. Each boost stays below that
-    // attenuation, so this stage cannot pass the full-volume level.
+    // down, the closer the tone moves to the Sony WF-1000XM4 (Relaxed) curve,
+    // measured by Super Review, from AutoEq (Jaakko Pasanen, MIT licence).
+    // Values are that preset with 1 kHz moved to 0 dB, one per EQ32 band. The
+    // whole curve peaks at 17 dB through those filters, so scaling it by
+    // attenuation/17 never passes the full-volume level.
+    root.loudnessCurve = root.loudnessCurve || [
+      4.6, 6.6, 8.8, 10.7, 11.4, 9.9, 5.4, 0.3, -6.2, -7.4, -7.4, -7.4, -7.4, -7.4, -6.4, -3.6,
+      -1.4, 0, 0.6, 1, 2.2, 3.2, 3.8, 4.9, 6.2, 7.3, 7.9, 7.9, 7.3, 6.3, 5, 3.9];
     root.computeLoudnessParams = root.computeLoudnessParams || function(input, volume) {
       const raw = Number(input && input.strengthPercent);
-      const strength = Math.max(0, Math.min(100, Number.isFinite(raw) ? raw : 50)) / 100;
+      const strength = Math.max(0, Math.min(100, Number.isFinite(raw) ? raw : 100)) / 100;
       const level = Number(volume);
-      const attenuationDb = level > 0 ? Math.min(30, -20 * Math.log10(Math.min(1, level))) : 0;
-      return { bassDb: Math.min(9, 0.4 * attenuationDb) * strength,
-               trebleDb: Math.min(4, 0.18 * attenuationDb) * strength };
+      const attenuationDb = level > 0 ? -20 * Math.log10(Math.min(1, level)) : 0;
+      const amount = Math.min(1, attenuationDb / 17) * strength;
+      return { amount: amount, gains: root.loudnessCurve.map(function(gain) { return gain * amount; }) };
     };
     root.applyLoudnessParams = root.applyLoudnessParams || function(graph, cfg, force) {
-      if (!graph || graph.bypass || !graph.loudnessLow) return;
+      if (!graph || graph.bypass || !graph.loudnessBands || !graph.loudnessBands.length) return;
       const params = root.computeLoudnessParams(cfg && cfg.loudness, root.elementGain(graph.element));
-      const key = [params.bassDb, params.trebleDb].join();
-      if (!force && graph._daliniraLoudness === key) return;
-      graph._daliniraLoudness = key;
-      root.smoothParam(graph.loudnessLow.gain, params.bassDb, graph.ctx, 0.1);
-      root.smoothParam(graph.loudnessHigh.gain, params.trebleDb, graph.ctx, 0.1);
+      if (!force && graph._daliniraLoudness === params.amount) return;
+      graph._daliniraLoudness = params.amount;
+      graph.loudnessBands.forEach(function(node, idx) {
+        root.smoothParam(node.gain, params.gains[idx], graph.ctx, 0.1);
+      });
     };
 
     // Dialogue clarity: the centre (mid) loses rumble and gains presence while
@@ -633,6 +678,21 @@
       } else {
         graph.eqBandNodes = [];
       }
+
+      // 1b. Parametric EQ - Lazy allocation, before the safety guard so boosts stay guarded
+      const parametricCfg = cfg && cfg.parametric;
+      graph.parametricNodes = [];
+      graph.parametricEnabled = !!(parametricCfg && parametricCfg.enabled);
+      if (graph.parametricEnabled) {
+        graph.parametricNodes = root.computeParametricParams(parametricCfg, ctx.sampleRate).map(function(band) {
+          const node = new BiquadFilterNode(ctx, { type: band.type, frequency: band.frequency, gain: band.gain, Q: band.q });
+          previous.connect(node);
+          previous = node;
+          nodes.push(node);
+          return node;
+        });
+      }
+      graph._daliniraParametric = '';
 
       // 2. Fixed Stage-2 safety guard
       const safetyLimiter = new DynamicsCompressorNode(ctx, template.limiter);
@@ -1023,20 +1083,19 @@
 
       // 8c. Quiet-volume compensation - Lazy allocation, last before the user's limiter
       const loudnessCfg = cfg && cfg.loudness;
-      if (loudnessCfg && loudnessCfg.enabled) {
+      graph.loudnessBands = [];
+      graph.loudnessEnabled = !!(loudnessCfg && loudnessCfg.enabled);
+      if (graph.loudnessEnabled) {
         const params = root.computeLoudnessParams(loudnessCfg, root.elementGain(graph.element));
-        const low = new BiquadFilterNode(ctx, { type: 'lowshelf', frequency: 120, gain: params.bassDb });
-        const high = new BiquadFilterNode(ctx, { type: 'highshelf', frequency: 7000, gain: params.trebleDb });
-        nodes.push(low, high);
-        previous.connect(low); low.connect(high);
-        previous = high;
-        graph.loudnessLow = low; graph.loudnessHigh = high;
-        graph.loudnessEnabled = true;
-      } else {
-        graph.loudnessLow = null; graph.loudnessHigh = null;
-        graph.loudnessEnabled = false;
+        graph.loudnessBands = template.bands.map(function(stage, idx) {
+          const node = new BiquadFilterNode(ctx, { type: stage.type, frequency: stage.frequency, gain: params.gains[idx], Q: stage.q });
+          previous.connect(node);
+          previous = node;
+          nodes.push(node);
+          return node;
+        });
       }
-      graph._daliniraLoudness = '';
+      graph._daliniraLoudness = -1;
 
       // 9. User Limiter - Lazy allocation
       const limiterCfg = cfg && cfg.limiter;
@@ -1349,6 +1408,7 @@
       root.applyCrossfeedParams(graph, cfg, force);
       root.applyLevellingParams(graph, cfg);
       root.applyNightParams(graph, cfg, force);
+      root.applyParametricParams(graph, cfg, force);
       root.applyLoudnessParams(graph, cfg, force);
       root.applyDialogueParams(graph, cfg, force);
       root.applyAutoGainParams(graph, cfg, force);
@@ -1789,7 +1849,7 @@
       bassDb: bassDb, midDb: midDb, trebleDb: trebleDb, toneActive: toneActive,
       stereoExpanderPercent: stereoExpanderPercent, balance: balance, spatialActive: spatialActive,
       reverb: reverb, compressor: compressor, limiter: limiter, bassEnhancer: bassEnhancer,
-      autoGain: autoGain, crossfeed: crossfeed, exciter: exciter, levelling: levelling, night: night, dialogue: dialogue, loudness: loudness, policyMode: policyMode, panelVisible: panelVisible, activeSubpanel: activeSubpanel
+      autoGain: autoGain, crossfeed: crossfeed, exciter: exciter, levelling: levelling, night: night, dialogue: dialogue, loudness: loudness, parametric: parametric, policyMode: policyMode, panelVisible: panelVisible, activeSubpanel: activeSubpanel
     });
   } catch (error) {
     return { ok: false, enabled: %3, mediaCount: 0, sampleRates: [], error: String(error && error.message ? error.message : error) };
