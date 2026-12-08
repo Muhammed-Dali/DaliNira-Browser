@@ -4,25 +4,31 @@
    ========================================================================== */
 
 :root {
-  /* Color Palette */
-  --bg-base: #f8f5ed;
-  --bg-surface: #fffcf6;
-  --bg-elevated: #f2e9dc;
-  --bg-code: #f3ebdf;
+  /* Color Palette: dark is the default, light is chosen with the header switch */
+  color-scheme: dark;
+  --bg-base: #141119;
+  --bg-surface: #1d1925;
+  --bg-elevated: #28222f;
+  --bg-code: #100e15;
 
-  --accent: #8e3923;
-  --accent-hover: #692818;
-  --accent-soft: #f6e5d9;
-  --positive: #365d49;
-  --positive-soft: #e8eee3;
+  --accent: #ff9d76;
+  --accent-hover: #ffb797;
+  --accent-soft: #38241f;
+  --on-accent: #1f0f09;
+  --positive: #9fd1b2;
+  --positive-soft: #17241d;
+  --positive-border: #2c4136;
 
-  --border-subtle: #e3d8ca;
-  --border-medium: #cdbdaf;
-  --border-focus: #8e3923;
+  --border-subtle: #332c3e;
+  --border-medium: #4b4258;
+  --border-focus: #ff9d76;
 
-  --text-primary: #241e23;
-  --text-secondary: #51474e;
-  --text-muted: #66595e;
+  --text-primary: #f5efe9;
+  --text-secondary: #d0c6cd;
+  --text-muted: #ada2ac;
+
+  --header-bg: rgba(20, 17, 25, 0.92);
+  --footer-bg: #0e0c13;
 
   /* Typography */
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
@@ -43,6 +49,29 @@
   /* Transitions */
   --transition-fast: 0.15s ease;
   --transition-base: 0.25s ease;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-base: #f8f5ed;
+  --bg-surface: #fffcf6;
+  --bg-elevated: #f2e9dc;
+  --bg-code: #f3ebdf;
+  --accent: #8e3923;
+  --accent-hover: #692818;
+  --accent-soft: #f6e5d9;
+  --on-accent: #ffffff;
+  --positive: #365d49;
+  --positive-soft: #e8eee3;
+  --positive-border: #d0dacd;
+  --border-subtle: #e3d8ca;
+  --border-medium: #cdbdaf;
+  --border-focus: #8e3923;
+  --text-primary: #241e23;
+  --text-secondary: #51474e;
+  --text-muted: #66595e;
+  --header-bg: rgba(248, 245, 237, 0.94);
+  --footer-bg: #292333;
 }
 
 /* Reset & Box Sizing */
@@ -76,7 +105,7 @@ body {
   top: -100px;
   inset-inline-start: 1rem;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   padding: 0.75rem 1.25rem;
   font-weight: 700;
   border-radius: var(--radius-sm);
@@ -87,7 +116,7 @@ body {
 
 .skip-link:focus {
   top: 1rem;
-  outline: 3px solid #fff;
+  outline: 3px solid var(--on-accent);
 }
 
 /* Global Focus Styles */
@@ -153,7 +182,7 @@ img, svg {
   top: 0;
   z-index: 100;
   height: var(--header-height);
-  background-color: rgba(248, 245, 237, 0.94);
+  background-color: var(--header-bg);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border-bottom: 1px solid var(--border-subtle);
@@ -245,6 +274,38 @@ img, svg {
   color: var(--bg-surface);
 }
 
+/* Theme switch: shows the theme it changes to */
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.theme-toggle:hover {
+  border-color: var(--accent);
+}
+
+.theme-toggle svg {
+  width: 18px;
+  height: 18px;
+}
+
+.theme-toggle .icon-moon,
+:root[data-theme="light"] .theme-toggle .icon-sun {
+  display: none;
+}
+
+:root[data-theme="light"] .theme-toggle .icon-moon {
+  display: block;
+}
+
 /* Mobile Toggle */
 .mobile-nav-toggle {
   display: none;
@@ -288,13 +349,13 @@ img, svg {
 
 .btn-primary {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 700;
 }
 
 .btn-primary:hover {
   background: var(--accent-hover);
-  color: #fff;
+  color: var(--on-accent);
   transform: translateY(-1px);
 }
 
@@ -587,7 +648,7 @@ img, svg {
    ========================================================================== */
 .privacy-card {
   background: var(--positive-soft);
-  border: 1px solid #d0dacd;
+  border: 1px solid var(--positive-border);
   border-radius: var(--radius-lg);
   padding: 3rem;
 }
@@ -636,7 +697,7 @@ img, svg {
   margin-top: 2.5rem;
   padding: 1rem 1.25rem;
   background: var(--bg-surface);
-  border: 1px solid #d0dacd;
+  border: 1px solid var(--positive-border);
   border-radius: var(--radius-md);
   font-size: 0.85rem;
   color: var(--text-muted);
@@ -769,6 +830,10 @@ img, svg {
   flex-shrink: 0;
 }
 
+.platform-icon {
+  color: var(--accent);
+}
+
 .platform-icon svg,
 .platform-icon img {
   width: 24px;
@@ -863,7 +928,7 @@ img, svg {
    ========================================================================== */
 .site-footer {
   margin-top: auto;
-  background-color: #292333;
+  background-color: var(--footer-bg);
   --text-primary: #fff7ed;
   --text-secondary: #e3d5d7;
   --text-muted: #dacbd1;
@@ -1088,7 +1153,9 @@ html[dir="rtl"] .spotlight-row.reverse > * {
   width: 100%;
 }
 
-/* Package list in the download card, styled like the spotlight bullets. */
-.download-list {
-  margin: 0.25rem 0 1.5rem;
+/* One download button per package. */
+.download-links {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0.25rem 0 1.25rem;
 }

@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
   <!-- Security-first Content Security Policy (GitHub Pages ignores _headers) -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; worker-src 'none'; manifest-src 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; upgrade-insecure-requests">
   <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="dark light">
 
   <title>DaliNira Browser — Linux için gizlilik odaklı tarayıcı</title>
   <meta name="description" content="DaliNira Browser; Mozilla Gecko tabanlı, uBlock Origin&#x27;i paketli, yalıtılmış Tor sekmeleri, kurulabilir web uygulamaları ve Akıllı Hızlı Erişim sunan yerel bir Linux masaüstü tarayıcısıdır.">
@@ -35,6 +36,7 @@
 
   <!-- Local stylesheet only: no external CDNs or web fonts -->
   <link rel="stylesheet" href="../assets/css/main.css">
+  <script src="../assets/js/theme.js"></script>
 </head>
 <body>
   <a href="#main-content" class="skip-link">Ana içeriğe geç</a>
@@ -65,6 +67,11 @@
             <a href="./" class="lang-btn active" aria-current="page" lang="tr" title="Türkçe">TR</a>
             <a href="../ar/" class="lang-btn" lang="ar" title="العربية">AR</a>
           </div>
+
+          <button type="button" class="theme-toggle" aria-label="Koyu ve açık tema arasında geçiş yap" title="Koyu ve açık tema arasında geçiş yap">
+            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4 12H2M22 12h-2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/></svg>
+            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10z"/></svg>
+          </button>
 
           <a href="https://github.com/Muhammed-Dali/DaliNira-Browser" class="btn btn-secondary" target="_blank" rel="noopener noreferrer" aria-label="Kaynak kodu GitHub&#x27;da görüntüle">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/></svg>
@@ -105,7 +112,7 @@
 
         <div class="hero-platforms">
           <span class="platform-item">
-            <img src="../assets/icons/linux.svg" alt="" aria-hidden="true" width="16" height="16">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>
             Linux x86_64 · .deb · .rpm · Arch · taşınabilir arşiv
           </span>
         </div>
@@ -178,7 +185,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20M17 5v14M7 9v6M22 8v8M2 11v2"/></svg>
             </div>
             <h3 class="feature-title">Ses efektleri ve Pulse</h3>
-            <p class="feature-text">Web medyası için 1.757 AutoEQ kulaklık ön ayarına sahip 32 bantlı ekolayzer ve Pulse şarkı tanıma.</p>
+            <p class="feature-text">Web medyası için 32 bantlı ve parametrik ekolayzer, 1.757 AutoEQ kulaklık ön ayarı, gece modu ve siteye özel ses profilleri; ayrıca Pulse ile şarkı tanıma.</p>
           </article>
           <article class="feature-card">
             <div class="feature-icon-wrapper">
@@ -305,7 +312,7 @@
             <div class="spotlight-content">
               <span class="spotlight-pill">Ses</span>
               <h3 class="spotlight-title">Web medyası için stüdyo araçları</h3>
-              <p class="spotlight-desc">Web sesini 32 bantlı ekolayzer, kompresör, limiter ve stereo genişletici üzerinden geçirin; 1.757 AutoEQ kulaklık ön ayarı dahildir.</p>
+              <p class="spotlight-desc">Web sesini 32 bantlı ve parametrik ekolayzer, kompresör, limiter, gece modu, konuşma netliği ve kısık ses telafisiyle şekillendirin; 1.757 AutoEQ kulaklık ön ayarı dahildir.</p>
               <ul class="spotlight-bullets">
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
@@ -314,6 +321,10 @@
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
                   <span>Tek bir anahtar, web medyası için ses efektlerini açar veya kapatır.</span>
+                </li>
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>Siteye özel ses profilleri: müzik, film, konuşma veya kapalı.</span>
                 </li>
               </ul>
             </div>
@@ -466,7 +477,7 @@
           <div class="download-card">
             <div class="download-card-header">
               <div class="platform-icon">
-                <img src="../assets/icons/linux.svg" alt="" aria-hidden="true" width="24" height="24">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7v10l8 4 8-4V7z"/><path d="M4 7l8 4 8-4M12 11v10M8 5l8 4"/></svg>
               </div>
               <div>
                 <h3 class="download-card-title">Debian, Ubuntu, Fedora</h3>
@@ -474,26 +485,34 @@
               </div>
             </div>
 
-            <ul class="spotlight-bullets download-list">
-                <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Debian 12 — .deb</span></li>
-                <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Ubuntu 24.04 LTS — .deb</span></li>
-                <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Fedora — .rpm</span></li>
-                <li class="spotlight-bullet"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg><span>Desteklenen Linux sistemleri — taşınabilir .tar.zst</span></li>
-            </ul>
+            <div class="download-links">
+              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.0/dalinira-browser_9.1.0-1.debian12_amd64.deb" class="btn btn-secondary btn-block" rel="noopener noreferrer">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
+                <span>Debian 12 — .deb</span>
+              </a>
+              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.0/dalinira-browser_9.1.0-1.ubuntu2404_amd64.deb" class="btn btn-secondary btn-block" rel="noopener noreferrer">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
+                <span>Ubuntu 24.04 LTS — .deb</span>
+              </a>
+              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.0/dalinira-browser-9.1.0-1.fc45.x86_64.rpm" class="btn btn-secondary btn-block" rel="noopener noreferrer">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
+                <span>Fedora — .rpm</span>
+              </a>
+              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.0/dalinira-browser-9.1.0-linux-x86_64.tar.zst" class="btn btn-secondary btn-block" rel="noopener noreferrer">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
+                <span>Taşınabilir arşiv — .tar.zst</span>
+              </a>
+            </div>
 
             <div class="download-card-cta">
-              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/latest" class="btn btn-primary btn-block" target="_blank" rel="noopener noreferrer">
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
-                <span>GitHub Releases&#x27;tan indir</span>
-              </a>
-              <p class="download-note">9.0.0 geliştirme aşamasındadır. Dosya adları ve SHA-256 doğrulaması için <a href="https://github.com/Muhammed-Dali/DaliNira-Browser#installation">kurulum kılavuzuna</a> bakın.</p>
+              <p class="download-note">Sürüm 9.1.0. <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/latest">Tüm dosyalar ve SHA-256 özetleri</a> · <a href="https://github.com/Muhammed-Dali/DaliNira-Browser#installation">Kurulum kılavuzu</a></p>
             </div>
           </div>
 
           <div class="download-card">
             <div class="download-card-header">
               <div class="platform-icon">
-                <img src="../assets/icons/linux.svg" alt="" aria-hidden="true" width="24" height="24">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>
               </div>
               <div>
                 <h3 class="download-card-title">Arch Linux ve uyumlu dağıtımlar</h3>

@@ -33,6 +33,24 @@ document.addEventListener("DOMContentLoaded", function () {
     });
   }
 
+  // Theme switch. Only the chosen theme name is kept, in this browser.
+  var themeToggle = document.querySelector(".theme-toggle");
+  if (themeToggle) {
+    var root = document.documentElement;
+    themeToggle.setAttribute("aria-pressed", String(root.getAttribute("data-theme") === "light"));
+    themeToggle.addEventListener("click", function () {
+      var light = root.getAttribute("data-theme") !== "light";
+      if (light) root.setAttribute("data-theme", "light");
+      else root.removeAttribute("data-theme");
+      themeToggle.setAttribute("aria-pressed", String(light));
+      try {
+        window.localStorage.setItem("dalinira-theme", light ? "light" : "dark");
+      } catch (error) {
+        // Storage can be blocked; the choice then lasts for this page only.
+      }
+    });
+  }
+
   // Copy Code Button Handlers
   var copyButtons = document.querySelectorAll(".copy-btn");
   copyButtons.forEach(function (btn) {
