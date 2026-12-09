@@ -58,6 +58,7 @@ class GeckoEngineView : public EngineView {
   // link as", through fixed host commands (no page script).
   void requestReaderArticle(std::function<void(const QVariant &)> callback) override;
   void requestSnapshot(std::function<void(const QImage &)> callback) override;
+  void requestThumbnail(int maxWidth, std::function<void(const QImage &)> callback) override;
   bool hasOwnPrintDialog() const override { return false; }
   void printToPrinter(const QString &printerName, int copies) override;
   void printToPdf(const QString &filePath) override;

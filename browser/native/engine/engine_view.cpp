@@ -37,4 +37,13 @@ void EngineView::requestSnapshot(std::function<void(const QImage &)> callback) {
   if (callback) callback(grab().toImage());
 }
 
+void EngineView::requestThumbnail(int maxWidth, std::function<void(const QImage &)> callback) {
+  if (!callback) return;
+  requestSnapshot([maxWidth, callback = std::move(callback)](const QImage &image) {
+    callback(image.isNull() || image.width() <= maxWidth
+                 ? image
+                 : image.scaledToWidth(maxWidth, Qt::SmoothTransformation));
+  });
+}
+
 } // namespace dalinira::engine

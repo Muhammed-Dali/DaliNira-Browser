@@ -314,7 +314,7 @@ bool runVariant(const Variant &v, int dpr) {
     // Brave's compact field (BrowserChromeMetrics::omniboxHeight), a capsule.
     DESIGN(h == dalinira::ui::BrowserChromeMetrics::omniboxHeight, QStringLiteral("omnibox height %1").arg(h));
     const QColor fill = px(image, o + QPoint(w * 3 / 4, h / 2));
-    DESIGN(fill == QColor(dark ? QStringLiteral("#1c1b22") : QStringLiteral("#f3f6fa")), QStringLiteral("omnibox fill %1").arg(fill.name()));
+    DESIGN(fill == QColor(dark ? QStringLiteral("#27292e") : QStringLiteral("#f3f6fa")), QStringLiteral("omnibox fill %1").arg(fill.name()));
   }
 
   // Leading toolbar buttons sit on the 4px spacing scale, hidden ones reserve nothing.
@@ -350,15 +350,28 @@ bool runVariant(const Variant &v, int dpr) {
     }
     settle(10);
 
-    // The active tab's accent line: exactly 2 logical px of the accent colour.
+    // The active tab is Chrome's solid shape: no accent line or outline at
+    // its top, round top corners, and the toolbar's colour inside.
     const QRect r = window.tabStrip()->tabRect(2).translated(inWindow(window.tabStrip(), &window));
-    const QColor accent = dark ? QColor(QStringLiteral("#8ab4f8")) : QColor(QStringLiteral("#1873d1"));
-    const int y0 = r.top() + 2;
+    const QColor oldAccent = dark ? QColor(QStringLiteral("#8ab4f8")) : QColor(QStringLiteral("#1873d1"));
+    const int y0 = r.top() + 6;  // the active surface's top row (surfaceTopInset 6, as Chrome)
     const int x = r.center().x();
-    DESIGN(px(image, QPoint(x, y0)) == accent && px(image, QPoint(x, y0 + 1)) == accent, "accent line rows");
-    DESIGN(px(image, QPoint(x, y0 - 1)) != accent && px(image, QPoint(x, y0 + 2)) != accent, "accent line is exactly 2px");
-    const QPoint p1(x - 20, y0), p2(x + 20, y0);
-    DESIGN(px(image, p1) == accent && px(image, p2) == accent, "accent line is uniform along the straight segment");
+    const QColor stripBackground = px(image, QPoint(x, r.top()));
+    DESIGN(px(image, QPoint(x, y0)) != oldAccent && px(image, QPoint(x, y0 + 1)) != oldAccent,
+           "no accent line at the active tab's top centre");
+    DESIGN(px(image, QPoint(x, y0)) == toolbar && px(image, QPoint(x, y0 + 1)) == toolbar &&
+               px(image, QPoint(x - 20, y0)) == toolbar && px(image, QPoint(x + 20, y0)) == toolbar,
+           QStringLiteral("active tab top row %1 != toolbar %2 (no outline, no accent)")
+               .arg(px(image, QPoint(x, y0)).name(), toolbar.name()));
+    DESIGN(stripBackground != toolbar, "strip background differs from the active tab surface");
+    DESIGN(px(image, QPoint(r.left(), y0)) == stripBackground && px(image, QPoint(r.right(), y0)) == stripBackground,
+           QStringLiteral("active tab top corners rounded (%1 / %2 vs strip %3)")
+               .arg(px(image, QPoint(r.left(), y0)).name(), px(image, QPoint(r.right(), y0)).name(),
+                    stripBackground.name()));
+    const QColor interior = px(image, QPoint(r.left() + 14, r.top() + r.height() / 2 + 6));
+    const QColor belowStrip = px(image, QPoint(x, navOrigin.y() + 2));
+    DESIGN(interior == belowStrip, QStringLiteral("active tab interior %1 != toolbar below the strip %2")
+                                       .arg(interior.name(), belowStrip.name()));
   }
 
   // The side-panel address field is a pill as well.

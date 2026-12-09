@@ -422,7 +422,9 @@ void BrowserWindow::onTabContextMenuRequested(int index, const QPoint &globalPos
   addShortcutHint(reloadAct, QStringLiteral("navigation.reload"));
   connect(reloadAct, &QAction::triggered, this, [this, tabId] {
     const int idx = findIndexByTabId(tabId);
-    if (idx >= 0 && tabs_[idx].engineView) {
+    if (idx >= 0 && tabs_[idx].deferredUrl.isValid()) {
+      loadDeferredTab(idx);  // a restored tab not loaded yet: load its page, not the blank one
+    } else if (idx >= 0 && tabs_[idx].engineView) {
       tabs_[idx].engineView->reload();
     }
   });
@@ -482,9 +484,7 @@ void BrowserWindow::onTabContextMenuRequested(int index, const QPoint &globalPos
   connect(bookmarkAct, &QAction::triggered, this, [this, tabId] {
     const int idx = findIndexByTabId(tabId);
     if (idx < 0) return;
-    QUrl url = tabs_[idx].url;
-    if (auto *view = qobject_cast<dalinira::engine::GeckoEngineView *>(tabs_[idx].engineView.data())) url = view->documentUrl();
-    editBookmark(url, tabs_[idx].title);
+    editBookmark(tabActionUrl(idx), tabs_[idx].title);
   });
 
   // 10. Cihazıma gönder

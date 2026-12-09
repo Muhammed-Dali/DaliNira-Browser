@@ -441,7 +441,7 @@ const DngTabs = (() => {
             ...(DngKeys.testInput ? { test_lifecycle: ["tabId", "metadataOnly"], test_lifecycle_case: ["tabId", "case"] } : {}) } : {}),
           ...(DngPageOperations.enabled && DngKeys.testInput ? { test_page_operation: ["tabId", "documentId", "case"] } : {}),
           ...(DngPageTools.enabled ? { save_link: ["tabId", "documentId", "url"], print_pdf: ["tabId", "documentId", "token"],
-            print_document: ["tabId", "documentId", "printer", "copies"], snapshot: ["tabId", "documentId", "token", "scale"],
+            print_document: ["tabId", "documentId", "printer", "copies"], snapshot: ["tabId", "documentId", "token", "scale", "thumbnailWidth"],
             set_muted: ["tabId", "muted"], set_inactive_media: ["tabId", "suspended"],
             set_cookie_policy: ["policy"], set_preferences: ["prefs"] } : {}),
           ...(DngLogin.enabled ? { fill_login: ["tabId", "documentId", "origin", "username", "password"] } : {}),
@@ -740,7 +740,7 @@ const DngTabs = (() => {
           if (!historyStep(msg.type === "forward", t.browser)) { DngNewTab.resume(t); throw new Error("no-history"); }
           break;
         case "reload": t.browser.reload(); break;
-        case "stop": t.browser.stop(); DngNewTab.resume(t); break;
+        case "stop": t.browser.stop(); finishSettleNow(t); DngNewTab.resume(t); break;
         // <dng-test-hooks>
         case "test_key": DngKeys.testKey(t, msg); break;
         case "test_newtab": response.data = await DngNewTab.testOperation(t,msg.operation); break;

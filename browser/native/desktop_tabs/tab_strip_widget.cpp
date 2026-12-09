@@ -817,24 +817,28 @@ void TabStripWidget::paintEvent(QPaintEvent *) {
         painter.restore();
       }
     } else {
+      const QPainterPath surface = tabSurfacePath(r, height(), tabStyle_, true);
       painter.save();
       QPen outlinePen(appearance.outline, 1.0);
       outlinePen.setCapStyle(Qt::RoundCap);
       outlinePen.setJoinStyle(Qt::RoundJoin);
       painter.setPen(appearance.outline.alpha() > 0 ? outlinePen : QPen(Qt::NoPen));
       painter.setBrush(appearance.activeFill);
-      painter.drawPath(tabSurfacePath(r, height(), tabStyle_, true));
+      painter.drawPath(surface);
       painter.restore();
 
-      // Keep the selected tab identifiable on both themes, including when the
-      // active fill matches the surrounding toolbar surface. Active Tor tabs
-      // recolor this existing accent line instead of adding a second top bar.
-      const QColor activeAccent = g.isTor
-          ? (tabsUseLightTheme() ? QColor(QStringLiteral("#7c3aed"))
-                                 : QColor(QStringLiteral("#a855f7")))
-          : (tabsUseLightTheme() ? QColor(QStringLiteral("#1873d1"))
-                                 : QColor(QStringLiteral("#8ab4f8")));
-      painter.fillRect(QRect(r.left() + 2, r.top() + 2, r.width() - 4, 2), activeAccent);
+      // As Chrome: the selected tab is only its filled shape (the toolbar's
+      // colour, round top corners, curved shoulders), no accent line. An
+      // active Tor tab keeps a purple line at the surface top, clipped to the
+      // shape so the corners stay round.
+      if (g.isTor) {
+        const QRectF top = surface.boundingRect();
+        painter.save();
+        painter.setClipPath(surface, Qt::IntersectClip);
+        painter.fillRect(QRectF(top.left(), top.top(), top.width(), 2.0),
+                         tabsUseLightTheme() ? QColor(QStringLiteral("#7c3aed")) : QColor(QStringLiteral("#a855f7")));
+        painter.restore();
+      }
     }
 
     // Clip interior tab contents so text and icons stay strictly within the tab body during motion

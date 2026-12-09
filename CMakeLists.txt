@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(DaliNiraBrowser VERSION 9.1.0 LANGUAGES CXX)
+project(DaliNiraBrowser VERSION 9.1.1 LANGUAGES CXX)
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
   set(CMAKE_INSTALL_PREFIX "/usr" CACHE PATH "Default install prefix" FORCE)
@@ -1129,6 +1129,10 @@ set(DALINIRA_TEST_LANDLOCK ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_audio_boundary_test.mjs)
   add_test(NAME browser-gecko-letterbox-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_letterbox_test.mjs)
+  add_test(NAME browser-gecko-page-thumbnail-unit
+    COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_page_thumbnail_test.mjs)
+  add_test(NAME browser-gecko-low-memory-unit
+    COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_low_memory_test.mjs)
   add_test(NAME browser-gecko-privacy-data-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_privacy_data_test.mjs)
   add_test(NAME browser-gecko-webapp-unit
@@ -3245,7 +3249,7 @@ if(NOT DALINIRA_GECKO_TEST_HOOKS)
     browser-gecko-navigation-confirmation-unit browser-gecko-audio-boundary-unit browser-gecko-host-package-no-test-hooks
     browser-gecko-password-policy-unit browser-gecko-password-boundary-unit browser-gecko-login-capture-unit
     browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-letterbox-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
-    browser-gecko-runtime-extraction-unit
+    browser-gecko-runtime-extraction-unit browser-gecko-low-memory-unit browser-gecko-page-thumbnail-unit
     browser-gecko-window browser-gecko-web-app-management browser-gecko-web-app-prompt browser-gecko-web-app-identity-protocol
     browser-gecko-web-app-navigation browser-gecko-web-app-navigation-protocol
     browser-gecko-settings-offscreen-check browser-gecko-developer-picker-harness-selftest

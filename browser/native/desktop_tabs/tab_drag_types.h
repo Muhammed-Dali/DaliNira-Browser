@@ -85,6 +85,9 @@ struct LayoutMetrics {
   int preferredTabWidth = 220;
   int pinnedTabWidth = 42;
   int tabHeight = 34;
+  // Moves favicon, title and close button down so they sit in the middle of
+  // the painted tab body when the body starts below the strip's top edge.
+  int contentTopOffset = 0;
   int tabOverlap = 10;
   int closeButtonSize = 18;
   int faviconSize = 16;

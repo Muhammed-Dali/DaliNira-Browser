@@ -8,6 +8,7 @@
 #include "tab_performance_manager.h"
 #include "system_memory_pressure_monitor.h"
 #include "desktop_tabs/tab_appearance.h"
+#include "desktop_tabs/tab_hover_preview.h"
 #include "translate/translate_service.h"
 #include "translate/language_detector.h"
 #include "glow_toggle_switch.h"
@@ -3328,6 +3329,9 @@ QWidget *SettingsPage::createResetSection() {
       s.remove(QStringLiteral("performance/sleepAfterSeconds"));
       s.remove(QStringLiteral("performance/sleepMediaTabs"));
     }
+    QSettings().remove(QLatin1String(dalinira::desktop_tabs::TabHoverPreview::kSettingsKey));  // default: off
+    if (auto *toggle = findChild<QCheckBox *>(QStringLiteral("settings-tab-preview-images-toggle")))
+      toggle->setChecked(false);
     refreshPreferences();
   });
   return section.page;

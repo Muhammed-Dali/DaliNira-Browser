@@ -93,7 +93,7 @@ def role(comm, pid, root, argv=()):
                 return "gecko_other"
             return "web"
         return "gecko_host"
-    if comm in {"firefox", "firefox-bin", "plugin-containe", "gecko-host", "dalinira-gecko-"}:
+    if comm in {"firefox", "firefox-bin", "dalinira-engine", "plugin-containe", "gecko-host", "dalinira-gecko-"}:
         # Missing/unreadable argv must not make an engine child disappear
         # from the budget. This may count a host too; conservative is safer.
         return "web"

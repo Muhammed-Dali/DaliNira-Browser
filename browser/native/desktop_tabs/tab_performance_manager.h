@@ -127,7 +127,9 @@ class TabPerformanceManager : public QObject {
   // One central product policy: an eligible background page is frozen first,
   // then discarded after this interval. Qt's recommendedState remains the
   // final safety boundary for either transition.
-  static constexpr int64_t kDefaultBackgroundDiscardDelayMs = 60 * 1000;
+  // Balanced's default inactivity timeout: 5 minutes, so tabs the user flips
+  // between during normal browsing stay awake (Settings offers 30 s to 2 h).
+  static constexpr int64_t kDefaultBackgroundDiscardDelayMs = 5 * 60 * 1000;
   // Balanced escalates light sleep to full sleep after this much inactivity:
   // four times the timeout, and never before 30 minutes.
   static constexpr int64_t kBalancedFullSleepMinMs = 30 * 60 * 1000;

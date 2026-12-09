@@ -44,6 +44,9 @@ class TabHoverCard final : public QFrame {
 
   void hideCard();
   void refreshCardInfo();
+  // Page preview below the title; a null image hides the image area.
+  void setPreviewImage(const QImage &image);
+  bool hasPreviewImage() const;
   void refreshAppearance();
 
   static QString extractDomain(const QUrl &url);
@@ -61,6 +64,7 @@ class TabHoverCard final : public QFrame {
   QLabel *titleLabel_ = nullptr;
   QLabel *domainLabel_ = nullptr;
   QFrame *separator_ = nullptr;
+  QLabel *previewLabel_ = nullptr;
 
   QLabel *audioTextLabel_ = nullptr;
   QLabel *lifecycleTextLabel_ = nullptr;

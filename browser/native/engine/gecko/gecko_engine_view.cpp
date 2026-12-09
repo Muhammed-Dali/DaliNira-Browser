@@ -322,6 +322,36 @@ void GeckoEngineView::requestSnapshot(std::function<void(const QImage &)> callba
   });
 }
 
+// The page tool's thumbnail mode: Gecko draws the viewport straight at the
+// small size and writes a JPEG (no full-resolution PNG round trip).
+void GeckoEngineView::requestThumbnail(int maxWidth, std::function<void(const QImage &)> callback) {
+  if (!callback) return;
+  const QString token = exportToken();
+  const QJsonObject fields{{"token", token}, {"scale", qBound(0.5, devicePixelRatioF(), 4.0)},
+                           {"thumbnailWidth", qBound(64, maxWidth, 1024)}};
+  // A web page, or DaliNira's own New Tab page (a picture of it only).
+  GeckoRequest *request = submitPageTool(QStringLiteral("snapshot"), fields, 10000);
+  if (!request && view_ && backend_ && backend_->session()->supportsPageTools() && !closing_ && !moving_ &&
+      !view_->documentId().isEmpty() && view_->snapshot().value("internalPage") == QLatin1String("newtab")) {
+    QJsonObject newTabFields = fields;
+    newTabFields.insert(QStringLiteral("tabId"), view_->tabId());
+    newTabFields.insert(QStringLiteral("documentId"), view_->documentId());
+    request = backend_->session()->submit(QStringLiteral("snapshot"), newTabFields, 10000);
+  }
+  if (!request) {
+    callback(QImage());
+    return;
+  }
+  const QString source = exportPath(token, QStringLiteral(".jpg"));
+  connect(request, &GeckoRequest::finished, request,
+          [source, callback = std::move(callback)](const QString &status, const QJsonObject &) {
+    QImage image;
+    if (status == QLatin1String("completed")) image.load(source, "JPEG");
+    QFile::remove(source);
+    callback(image);
+  });
+}
+
 void GeckoEngineView::requestReaderArticle(std::function<void(const QVariant &)> callback) {
   if (!callback) return;
   if (!view_ || !backend_ || !backend_->session()->supportsPageTools() || closing_ || moving_ ||

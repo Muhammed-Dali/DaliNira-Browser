@@ -9,6 +9,8 @@
 #include <QCache>
 #include <QHash>
 #include <QIcon>
+#include <QElapsedTimer>
+#include <QImage>
 #include <QLabel>
 #include <QList>
 #include <QMainWindow>
@@ -192,6 +194,14 @@ struct BrowserTabInfo {
   QString loginFormOrigin;
   QPointer<PageTranslator> translator;
   bool isLoading = false;
+  // Tab hover card preview: the page as it looked when the user last left the
+  // tab (memory only; gone with the tab). Empty while previews are off.
+  // A restored background tab whose page is not loaded yet (like Chrome and
+  // Firefox at startup): it loads when the user selects it.
+  QUrl deferredUrl;
+  QImage hoverPreview;
+  QUrl hoverPreviewUrl;  // the address the image shows; another address = a stale image
+  QElapsedTimer hoverPreviewTaken;  // when the last picture was asked for
   // Set when the UI language changed while this New Tab was in the
   // background (and possibly frozen by tab sleep); reloaded on activation.
   bool pendingLanguageReload = false;
@@ -768,6 +778,8 @@ private:
   QToolButton *tabSearchBtn_ = nullptr;
   dalinira::desktop_tabs::TabStripWidget *tabStrip_ = nullptr;
   QPointer<TabHoverCard> hoverCard_;
+  QUuid hoverCardTab_;  // the tab the hover card is showing
+  void captureTabHoverPreview(int index);
   dalinira::window_chrome::CaptionButton *minBtn_ = nullptr;
   dalinira::window_chrome::CaptionButton *maxBtn_ = nullptr;
   dalinira::window_chrome::CaptionButton *closeBtn_ = nullptr;
@@ -888,7 +900,9 @@ private:
   void keepOverlayAboveNativePage(QWidget *overlay);
   void updatePermissionProtection();
   void syncTabSleepingIndicator(const QUuid &uuid);
-  void resleepRestoredTabs(const QList<uint64_t> &tabIds);
+  void loadDeferredTab(int index);
+  bool deferRestoredLoad_ = false;  // restoreSession: the tab being added is not the active one
+  bool restoringSession_ = false;   // restoreSession: selecting tabs must not load deferred pages
   // M3-B6: a Gecko page's geolocation or notification request, decided by
   // the profile's rules, per-tab session grants and the permission prompt.
   struct GeckoPermissionRequest {

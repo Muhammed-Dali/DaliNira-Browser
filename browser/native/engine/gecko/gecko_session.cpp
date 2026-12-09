@@ -84,8 +84,23 @@ void GeckoSessionView::transition(State state) {
   if (state == State::Lost || state == State::Crashed || state == State::Closed) {
     extensionActions_.clear();
     pageActions_.clear();
+    // A dead page never finishes its load (the window clears its loading UI
+    // on webProcessTerminated); the load after a recovery starts afresh.
+    loadActive_ = false;
   }
   emit lifecycleStateChanged(state);
+}
+
+void GeckoSessionView::beginLoad() {
+  if (loadActive_) return;
+  loadActive_ = true;
+  emit loadStarted();
+}
+
+void GeckoSessionView::endLoad(bool ok) {
+  if (!loadActive_) return;
+  loadActive_ = false;
+  emit loadFinished(ok);
 }
 
 void GeckoSessionView::update(const QJsonObject &state) {
@@ -102,7 +117,12 @@ void GeckoSessionView::update(const QJsonObject &state) {
   if (old.value(QStringLiteral("mediaAudible")) != state.value(QStringLiteral("mediaAudible"))) emit audibleChanged(isAudible());
   if (old.value(QStringLiteral("mediaPlaying")) != state.value(QStringLiteral("mediaPlaying")))
     emit mediaPlayingChanged(isMediaPlaying());
-  if (!old.value(QStringLiteral("loading")).toBool() && isLoading()) emit loadStarted();
+  const bool wasLoading = old.value(QStringLiteral("loading")).toBool();
+  if (!wasLoading && isLoading()) beginLoad();
+  // Fallback: the polled state saw the load end, but no progress stop came
+  // (the host skips the initial about:blank document's start/stop pair).
+  // A stop sent before this state was already handled: messages keep order.
+  else if (wasLoading && !isLoading()) endLoad(true);
   if (old.value(QStringLiteral("documentId")) != state.value(QStringLiteral("documentId"))) {
     // A favicon belongs to one document: the next one starts without it.
     const bool hadIcon = !icon_.isNull();
@@ -923,9 +943,15 @@ void GeckoSession::receive(quint64 generation, const QJsonObject &message) {
     if (auto *item = view(id)) item->update(message);
   } else if (type == QLatin1String("progress")) {
     if (auto *item = view(id)) {
+      // A load starts with the host's top-level progress start, or with the
+      // polled `loading` state (GeckoSessionView::update), whichever is first;
+      // it ends with the progress stop. A stop without a load in progress is
+      // no second finish, and a start after a stop (a process switch while the
+      // polled state stayed `loading`) begins the next load.
+      const QString phase = message.value(QStringLiteral("phase")).toString();
+      if (phase == QLatin1String("start")) item->beginLoad();
       emit item->loadProgress(qRound(message.value(QStringLiteral("value")).toDouble() * 100));
-      if (message.value(QStringLiteral("phase")).toString() == QLatin1String("stop"))
-        emit item->loadFinished(message.value(QStringLiteral("ok")).toBool());
+      if (phase == QLatin1String("stop")) item->endLoad(message.value(QStringLiteral("ok")).toBool());
     }
   } else if (type == QLatin1String("content-crashed")) {
     if (auto *item = view(id)) {

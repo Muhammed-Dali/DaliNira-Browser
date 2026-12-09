@@ -4,6 +4,7 @@
 // per tab plus the shared lifecycle state) and a fake /proc reader, so every
 // attribution rule is checked without starting an engine.
 #include "desktop_tabs/tab_hover_card.h"
+#include "desktop_tabs/tab_hover_preview.h"
 #include "desktop_tabs/tab_resource_model.h"
 #include "i18n/i18n.h"
 #include "i18n/language_manager.h"
@@ -357,6 +358,58 @@ void testContentSizingTranslationsAndBounds() {
   std::cout << "  -> PASS\n";
 }
 
+void testPagePreviewImage() {
+  std::cout << "[TEST] Page preview image: policy, sizing and the card's image area...\n";
+  using dalinira::desktop_tabs::TabHoverPreview;
+  QSettings().remove(QLatin1String(TabHoverPreview::kSettingsKey));
+  assert(!TabHoverPreview::enabled() && !TabHoverPreview::showFor(false, false, false) &&
+         "off on a fresh install: the user turns it on");
+  TabHoverPreview::setEnabled(true);
+  assert(TabHoverPreview::enabled() && TabHoverPreview::showFor(false, false, false));
+  assert(!TabHoverPreview::showFor(true, false, false) && "no image for the tab on screen");
+  assert(!TabHoverPreview::showFor(false, true, false) && "never for native pages");
+  assert(!TabHoverPreview::showFor(false, false, true) && "never for Tor tabs");
+
+  // A wide page fills the 296x166 area from its top; a short one is whole.
+  QImage page(1920, 2000, QImage::Format_RGB32);
+  page.fill(Qt::white);
+  QPixmap pixmap = TabHoverPreview::cardPixmap(page, 1.0);
+  assert(pixmap.width() == 296 && pixmap.height() == 166);
+  pixmap = TabHoverPreview::cardPixmap(page, 2.0);
+  assert(pixmap.width() == 592 && pixmap.height() == 332 && pixmap.devicePixelRatio() == 2.0);
+  assert(pixmap.deviceIndependentSize().toSize() == QSize(296, 166));
+  QImage strip(1000, 200, QImage::Format_RGB32);
+  strip.fill(Qt::gray);
+  pixmap = TabHoverPreview::cardPixmap(strip, 1.0);
+  assert(pixmap.width() == 296 && pixmap.height() == 59);
+  assert(TabHoverPreview::cardPixmap(QImage(), 1.0).isNull());
+
+  TabHoverCard card;
+  const QRect tabRect(100, 100, 160, 36);
+  TabResourceSnapshot current;
+  current.activity = TabActivity::Background;
+  card.showForTab(QStringLiteral("YouTube"), QUrl(QStringLiteral("https://www.youtube.com")), QIcon(), tabRect,
+                  [&] { return current; });
+  card.refreshCardInfo();  // rows are measured once the card is on screen (the poll timer's job)
+  const int textOnlyHeight = card.height();
+  auto *preview = card.findChild<QLabel *>(QStringLiteral("hover-preview"));
+  assert(preview && preview->isHidden() && !card.hasPreviewImage());
+  card.setPreviewImage(page);
+  assert(card.hasPreviewImage() && !preview->pixmap().isNull());
+  assert(card.height() == textOnlyHeight + 166 + 5 && "the card grows by the image and one spacing");
+  card.setPreviewImage(QImage());
+  assert(!card.hasPreviewImage() && card.height() == textOnlyHeight);
+  card.hideCard();
+
+  // BrowserWindow sets the image before showing the card for another tab.
+  card.setPreviewImage(page);
+  card.showForTab(QStringLiteral("GitHub"), QUrl(QStringLiteral("https://github.com")), QIcon(), tabRect,
+                  [&] { return current; });
+  card.refreshCardInfo();
+  assert(card.hasPreviewImage() && card.height() == textOnlyHeight + 166 + 5);
+  card.hideCard();
+}
+
 void testCardRendersTheSharedModelAndFollowsIt() {
   std::cout << "[TEST] The card renders the snapshot and follows sleep and wake...\n";
   TabHoverCard card;
@@ -423,6 +476,7 @@ int main(int argc, char *argv[]) {
   testWindowFlagsAndFlickerAttributes();
   testDomainExtraction();
   testCardRendersTheSharedModelAndFollowsIt();
+  testPagePreviewImage();
   testContentSizingTranslationsAndBounds();
   std::cout << "=== ALL TAB HOVER CARD AND RESOURCE MODEL TESTS PASSED ===\n";
   return 0;

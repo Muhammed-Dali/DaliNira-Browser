@@ -203,6 +203,11 @@ class GeckoSessionView : public QObject {
   GeckoSessionView(GeckoSession *session, const QString &id, quint64 generation);
   void update(const QJsonObject &state);
   void transition(State state);
+  // One loadStarted ... loadFinished pair per load: the host's top-level
+  // progress start/stop (sent at once) and its polled `loading` state (every
+  // 200 ms) may both report a load; only the first report of either side counts.
+  void beginLoad();
+  void endLoad(bool ok);
   // A favicon for `documentId`: shown if that is the current document, kept
   // (only the latest) if the host reported it before the document's state.
   void receiveIcon(const QString &documentId, const QByteArray &png);
@@ -220,6 +225,7 @@ class GeckoSessionView : public QObject {
   quint64 generation_ = 0;
   State lifecycle_ = State::Inactive;
   QJsonObject state_;
+  bool loadActive_ = false;  // loadStarted was emitted, loadFinished not yet
   QHash<QString, QJsonObject> extensionActions_;
   QHash<QString, QJsonObject> pageActions_;
 };

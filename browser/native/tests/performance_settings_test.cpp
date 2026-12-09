@@ -3,11 +3,15 @@
 #include "tab_manager.h"
 #include "tab_performance_manager.h"
 #include "system_memory_pressure_monitor.h"
+#include "process_tree_memory.h"
+#include "tab_hover_preview.h"
 
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
+#include <QFile>
 #include <QFrame>
 #include <QLabel>
 #include <QLineEdit>
@@ -17,6 +21,7 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <cassert>
+#include <iostream>
 
 using namespace dalinira;
 
@@ -107,12 +112,29 @@ int main(int argc, char **argv) {
   auto *sleepAfter = page.findChild<QComboBox *>(QStringLiteral("settings-sleep-after-combo"));
   assert(sleepAfter != nullptr);
   assert(sleepAfter->currentData().toInt() == 0 && "mode default");
-  assert(perfManager->effectiveSleepDelayMs() == TabPerformanceManager::modeDefaultSleepDelayMs(PerformancePolicyMode::Balanced));
-  sleepAfter->setCurrentIndex(sleepAfter->findData(5 * 60));
+  // The default entry names the current mode's own timeout, and follows mode
+  // switches (it used to list every mode and was elided to "...30 s").
+  assert(sleepAfter->itemText(0) == QStringLiteral("Varsayılan (5 dakika)"));
+  radioButtons[2]->click();
   QApplication::processEvents();
-  assert(perfManager->sleepAfterMs() == 5 * 60 * 1000);
-  assert(perfManager->effectiveSleepDelayMs() == 5 * 60 * 1000);
-  assert(settings.value(QStringLiteral("performance/sleepAfterSeconds")).toInt() == 5 * 60);
+  assert(sleepAfter->itemText(0) == QStringLiteral("Varsayılan (30 saniye)"));
+  radioButtons[0]->click();
+  QApplication::processEvents();
+  assert(sleepAfter->itemText(0) == QStringLiteral("Varsayılan (Kapalı)"));
+  radioButtons[1]->click();
+  QApplication::processEvents();
+  assert(sleepAfter->itemText(0) == QStringLiteral("Varsayılan (5 dakika)"));
+  assert(sleepAfter->itemText(4) == QStringLiteral("5 dakika"));
+  assert(perfManager->effectiveSleepDelayMs() == TabPerformanceManager::modeDefaultSleepDelayMs(PerformancePolicyMode::Balanced));
+  // Balanced sleeps after 5 minutes by default; the user can pick any listed time.
+  assert(TabPerformanceManager::modeDefaultSleepDelayMs(PerformancePolicyMode::Balanced) == 5 * 60 * 1000);
+  for (const int seconds : {30, 60, 3 * 60, 5 * 60, 10 * 60, 15 * 60, 30 * 60, 60 * 60, 2 * 60 * 60})
+    assert(sleepAfter->findData(seconds) >= 0 && "listed sleep time");
+  sleepAfter->setCurrentIndex(sleepAfter->findData(3 * 60));
+  QApplication::processEvents();
+  assert(perfManager->sleepAfterMs() == 3 * 60 * 1000);
+  assert(perfManager->effectiveSleepDelayMs() == 3 * 60 * 1000);
+  assert(settings.value(QStringLiteral("performance/sleepAfterSeconds")).toInt() == 3 * 60);
 
   auto *mediaToggle = page.findChild<QCheckBox *>(QStringLiteral("settings-sleep-media-toggle"));
   assert(mediaToggle != nullptr);
@@ -187,11 +209,22 @@ int main(int argc, char **argv) {
   assert(perfManager->siteAllowlist().size() == 2);
   assert(perfManager->siteAllowlist().contains(QStringLiteral("github.com")));
 
+  // Site rows are drawn once, by their row widget: the item itself carries no
+  // text (it was painted under the widget's label, doubling the domain), and
+  // the row is tall enough for the stylesheet's 46px item minimum.
+  for (int r = 0; r < siteList->count(); ++r) {
+    auto *item = siteList->item(r);
+    if (!siteList->itemWidget(item)) continue;
+    assert(item->text().isEmpty());
+    assert(!item->data(Qt::UserRole).toString().isEmpty());
+    assert(item->sizeHint().height() >= 50);
+  }
+
   // 4g. Remove youtube.com via [Kaldır] button
   bool removed = false;
   for (int r = 0; r < siteList->count(); ++r) {
     auto *item = siteList->item(r);
-    if (item && item->text() == QStringLiteral("youtube.com")) {
+    if (item && item->data(Qt::UserRole).toString() == QStringLiteral("youtube.com")) {
       auto *w = siteList->itemWidget(item);
       assert(w != nullptr);
       auto *removeBtn = w->findChild<QPushButton *>();
@@ -269,6 +302,69 @@ int main(int argc, char **argv) {
   // --------------------------------------------------------------------------
   page.setCategory(SettingsPage::Category::Performance);
   QApplication::processEvents();
+
+  // DaliNira memory use: a fake /proc tree. 100 (root) -> 200 (engine) -> 300
+  // (content, smaps_rollup unreadable: falls back to VmRSS) and 400 (stat
+  // command name with spaces and parentheses); 500 is unrelated.
+  {
+    QTemporaryDir proc;
+    assert(proc.isValid());
+    const auto writeProc = [&proc](int pid, int parent, const QByteArray &comm, const QByteArray &rollup, const QByteArray &status) {
+      QDir(proc.path()).mkpath(QString::number(pid));
+      const QString base = proc.path() + QLatin1Char('/') + QString::number(pid) + QLatin1Char('/');
+      QFile stat(base + QStringLiteral("stat"));
+      assert(stat.open(QIODevice::WriteOnly));
+      stat.write(QByteArray::number(pid) + " (" + comm + ") S " + QByteArray::number(parent) + " 1 1 0\n");
+      if (!rollup.isEmpty()) {
+        QFile file(base + QStringLiteral("smaps_rollup"));
+        assert(file.open(QIODevice::WriteOnly));
+        file.write(rollup);
+      }
+      if (!status.isEmpty()) {
+        QFile file(base + QStringLiteral("status"));
+        assert(file.open(QIODevice::WriteOnly));
+        file.write(status);
+      }
+    };
+    writeProc(100, 1, "dalinira-browse", "Rss:  3000 kB\nPss:  1000 kB\n", "VmRSS:\t 3000 kB\n");
+    writeProc(200, 100, "dalinira-engine", "Rss:  5000 kB\nPss:  2000 kB\n", {});
+    writeProc(300, 200, "Isolated Web Co", {}, "Name:\tIsolated Web Co\nVmRSS:\t  400 kB\n");
+    writeProc(400, 200, "Web (Content) x", "Pss:    50 kB\n", {});
+    writeProc(500, 1, "other", "Pss: 99999 kB\n", {});
+    QDir(proc.path()).mkpath(QStringLiteral("self"));  // non-numeric entries are ignored
+
+    const auto usage = dalinira::ProcessTreeMemory::sample(100, proc.path());
+    assert(usage.valid);
+    assert(usage.processCount == 4);
+    assert(usage.interfaceKb == 1000);
+    assert(usage.totalKb == 1000 + 2000 + 400 + 50);
+    assert(usage.enginesKb() == 2450);
+
+    // An unreadable root is reported as unavailable, not as zero.
+    assert(!dalinira::ProcessTreeMemory::sample(999, proc.path()).valid);
+  }
+
+  // Tab preview images switch: off on a fresh install (the user turns it on),
+  // and it is the setting the tab hover card reads.
+  {
+    auto *previewToggle = page.findChild<QCheckBox *>(QStringLiteral("settings-tab-preview-images-toggle"));
+    const bool ok = previewToggle && !previewToggle->isChecked() && !dalinira::desktop_tabs::TabHoverPreview::enabled();
+    if (!ok) std::cerr << "preview toggle: missing or not off by default\n";
+    assert(ok);
+    previewToggle->click();
+    assert(previewToggle->isChecked() && dalinira::desktop_tabs::TabHoverPreview::enabled());
+    assert(settings.value(QLatin1String(dalinira::desktop_tabs::TabHoverPreview::kSettingsKey)).toBool() == true);
+    previewToggle->click();
+    assert(!dalinira::desktop_tabs::TabHoverPreview::enabled());
+  }
+
+  // The live row: the real process tree of this test is always readable.
+  auto *usageLabel = page.findChild<QLabel *>(QStringLiteral("settings-memory-usage-label"));
+  auto *usageDetail = page.findChild<QLabel *>(QStringLiteral("settings-memory-usage-detail"));
+  assert(usageLabel && usageDetail);
+  assert(!usageLabel->text().isEmpty() && usageLabel->text() != QStringLiteral("—"));
+  assert(usageDetail->text().contains(QLatin1Char('%')) == false);
+  assert(dalinira::ProcessTreeMemory::sample(QCoreApplication::applicationPid()).valid);
 
   const QStringList forbiddenTerms = {
     QStringLiteral("Frozen"),

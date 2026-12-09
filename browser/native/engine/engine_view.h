@@ -181,6 +181,9 @@ class EngineView : public QWidget {
   // whose page is a foreign native surface override this: grab() sees only
   // the Qt widget, not that surface.
   virtual void requestSnapshot(std::function<void(const QImage &)> callback);
+  // A small preview of the visible page, at most maxWidth device pixels wide
+  // (the tab hover card). Default: the snapshot, scaled down.
+  virtual void requestThumbnail(int maxWidth, std::function<void(const QImage &)> callback);
 
   // The tab menu's "Mute site" for engines that can mute a page's sound.
   virtual bool supportsAudioMute() const { return false; }

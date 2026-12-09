@@ -43,7 +43,11 @@ class TabThrobber final : public QObject {
   bool isTimerActive() const { return animationTimer_.isActive(); }
   int frameStep() const { return frameStep_; }
 
-  static QIcon renderThrobberIcon(int frameStep, const QPalette &palette, bool activeTab, qreal dpr = 1.0, int baseSize = 16);
+  // With a `centerIcon` (the page's favicon, as Chrome shows it while a known
+  // page loads) the icon sits smaller in the centre and the arc spins as a
+  // thinner ring around it; without one only the arc is drawn.
+  static QIcon renderThrobberIcon(int frameStep, const QPalette &palette, bool activeTab, qreal dpr = 1.0,
+                                  int baseSize = 16, const QIcon &centerIcon = QIcon());
 
  signals:
   void throbberTick();

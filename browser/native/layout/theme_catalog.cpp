@@ -165,7 +165,7 @@ const QVector<ThemeDefinition> &builtinThemes() {
   static const QVector<ThemeDefinition> presets = {
       // A. Classic (6)
       makePreset("default", "newtab.theme_default", "classic",
-                 "#58a6c7", "#8ab4f8", "#1c1b22", "#edf4fb", "#2b2a33", "#3c4043", "#1d4ed8", "#38bdf8"),
+                 "#58a6c7", "#8ab4f8", "#2a2c32", "#edf4fb", "#393b42", "#4a4d55", "#1d4ed8", "#38bdf8"),
       makePreset("midnight-black", "newtab.theme_midnight_black", "classic",
                  "#94a3b8", "#cbd5e1", "#090b10", "#f8fafc", "#121620", "#272d3a", "#090b10", "#1e2430"),
       makePreset("dark-gray", "newtab.theme_dark_gray", "classic",
@@ -433,18 +433,18 @@ ResolvedThemePalette resolveTheme(const ThemeDefinition &def, bool isLight) {
       p.border = QColor(QStringLiteral("#d3dbe5"));
       p.activeTabBg = QColor(QStringLiteral("#ffffff"));
     } else {
-      p.windowBg = QColor(QStringLiteral("#1c1b22"));
-      p.toolbarBg = QColor(QStringLiteral("#2b2a33"));
-      p.omniboxBg = QColor(QStringLiteral("#1c1b22"));
-      p.omniboxFocusBg = QColor(QStringLiteral("#16151d"));
-      p.omniboxBorder = QColor(QStringLiteral("#3c4043"));
+      p.windowBg = QColor(QStringLiteral("#2a2c32"));
+      p.toolbarBg = QColor(QStringLiteral("#393b42"));
+      p.omniboxBg = QColor(QStringLiteral("#27292e"));
+      p.omniboxFocusBg = QColor(QStringLiteral("#202227"));
+      p.omniboxBorder = QColor(QStringLiteral("#27292e"));
       p.text = QColor(QStringLiteral("#f1f3f4"));
       p.mutedText = QColor(QStringLiteral("#9dafc1"));
       p.accent = QColor(QStringLiteral("#58a6c7"));
       p.accentSecondary = QColor(QStringLiteral("#8ab4f8"));
       p.cardBg = QColor(QStringLiteral("#1b2632"));
       p.border = QColor(QStringLiteral("#344353"));
-      p.activeTabBg = QColor(QStringLiteral("#2b2a33"));
+      p.activeTabBg = QColor(QStringLiteral("#393b42"));
     }
     p.accentFg = ensureTextContrast(isLight ? Qt::white : QColor(0x0b, 0x16, 0x20), p.accent, 4.5);
     p.accentHover = isLight ? p.accent.lighter(110) : p.accent.lighter(112);

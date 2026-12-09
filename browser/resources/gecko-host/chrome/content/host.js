@@ -180,6 +180,92 @@ function pollState() {
 
 // --- Embedder IPC ---------------------------------------------------------
 
+function isInitialAboutBlankRequest(request) {
+  try {
+    const channel = request?.QueryInterface(Ci.nsIChannel);
+    return channel?.URI?.spec === "about:blank" || channel?.originalURI?.spec === "about:blank";
+  } catch (e) {
+    return false;  // not a channel: a real document's load
+  }
+}
+
+// --- Load settling ----------------------------------------------------------
+// The window's load event is not the page on screen: YouTube, for one, fires
+// it first and then fetches its grid and thumbnails. As Chrome's spinner does
+// in practice, a successful top-level stop is held back until the tab's
+// network has been quiet for a moment, at most kSettleMaxMs. The tab reports
+// itself as loading meanwhile, so the embedder keeps its spinner.
+const kSettleQuietMs = 600;      // no request opened or finished for this long
+const kSettleBusyQuietMs = 2000; // ... or this long while requests are still open (long polls)
+const kSettleMaxMs = 8000;
+const kSettleTickMs = 150;
+let gSettleObserving = false;
+
+function tabForChannel(channel) {
+  try {
+    const top = channel.loadInfo?.browsingContext?.top;
+    const browser = top?.embedderElement;
+    return browser ? DngTabs.tabForBrowser(browser) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function observeSettleNetwork() {
+  if (gSettleObserving) return;
+  gSettleObserving = true;
+  const observer = {
+    observe(subject, topic) {
+      let channel;
+      try { channel = subject.QueryInterface(Ci.nsIChannel); } catch (e) { return; }
+      const tab = tabForChannel(channel);
+      const settle = tab?.settle;
+      if (!settle) return;
+      settle.lastActivity = Date.now();
+      let id = null;
+      try { id = subject.QueryInterface(Ci.nsIIdentChannel).channelId; } catch (e) {}
+      if (id === null) return;
+      if (topic === "http-on-opening-request") settle.open.add(id);
+      else settle.open.delete(id);
+    },
+  };
+  for (const topic of ["http-on-opening-request", "http-on-stop-request"])
+    Services.obs.addObserver(observer, topic);
+}
+
+function cancelSettle(tab) {
+  if (tab.settle) clearInterval(tab.settle.timer);
+  tab.settle = null;
+}
+
+// The user pressed Stop: a settling tab ends its load now.
+function finishSettleNow(tab) {
+  const settle = tab?.settle;
+  if (!settle) return;
+  cancelSettle(tab);
+  ipcTabSend(tab, "progress", settle.stop);
+  ipcReportState(pageState(tab.browser), tab);
+}
+
+function settleThenSendStop(tab, stop) {
+  cancelSettle(tab);
+  observeSettleNetwork();
+  const now = Date.now();
+  const settle = { stop, startedAt: now, lastActivity: now, open: new Set(), timer: null };
+  settle.timer = setInterval(() => {
+    if (tab.settle !== settle) { clearInterval(settle.timer); return; }
+    if (!DngTabs.tabs.has(tab.id)) { cancelSettle(tab); return; }
+    const t = Date.now();
+    const quiet = t - settle.lastActivity;
+    if (t - settle.startedAt < kSettleMaxMs &&
+        !(quiet >= kSettleQuietMs && (settle.open.size === 0 || quiet >= kSettleBusyQuietMs))) return;
+    cancelSettle(tab);
+    ipcTabSend(tab, "progress", settle.stop);
+    ipcReportState(pageState(tab.browser), tab);  // loading: false now, at once
+  }, kSettleTickMs);
+  tab.settle = settle;
+}
+
 function attachProgressListener(browser, tab = DngTabs.tabForBrowser(browser)) {
   const progress = browser.browsingContext?.webProgress;
   DngLetterbox.refreshBrowser(browser);
@@ -189,11 +275,20 @@ function attachProgressListener(browser, tab = DngTabs.tabForBrowser(browser)) {
     onStateChange(webProgress, request, flags, status) {
       if (tab.browser !== browser || !DngTabs.tabs.has(tab.id)) return;
       if (!webProgress?.isTopLevel || !(flags & Ci.nsIWebProgressListener.STATE_IS_WINDOW)) return;
+      // As Firefox's tabbrowser (_isForInitialAboutBlank): the initial
+      // about:blank document is no load of its own, so its start/stop pair
+      // must not show (and at once end) the tab's loading spinner.
+      if (isInitialAboutBlankRequest(request)) return;
       if (flags & Ci.nsIWebProgressListener.STATE_START) {
+        cancelSettle(tab);  // a new load replaces the one still settling
         tab.progress = { phase: "start", value: 0 };
       } else if (flags & Ci.nsIWebProgressListener.STATE_STOP) {
+        // tab.progress is the document's own state (lifecycle and tab moves
+        // read it); only the embedder's stop waits for the page to settle.
         tab.progress = { phase: "stop", value: 1, status: `0x${(status >>> 0).toString(16)}`,
           ok: Components.isSuccessCode(status) };
+        if (tab.progress.ok) { settleThenSendStop(tab, tab.progress); return; }
+        cancelSettle(tab);
       } else return;
       ipcTabSend(tab, "progress", tab.progress);
     },
@@ -250,7 +345,7 @@ function ipcReportState(state, tab = DngTabs.tabForBrowser(gBrowser)) {
     url: state.uri?.slice(0, 8192),
     ...DngNewTab.report(tab),
     title: state.title.slice(0, 2048),
-    loading: state.loading,
+    loading: !!state.loading || !!tab.settle,  // settling counts as loading (see settleThenSendStop)
     canGoBack: state.historyIndex > 0,
     canGoForward: state.historyIndex !== null && state.historyIndex < state.historyCount - 1,
     documentURI: state.documentURI?.slice(0, 8192),
@@ -370,6 +465,7 @@ function handleIpcCommand(msg) {
       return;
     case "stop":
       gBrowser.stop();
+      finishSettleNow(DngTabs.tabForBrowser(gBrowser));
       DngIpc.send("ack", { command: "stop" });
       return;
     case "shutdown":
@@ -781,7 +877,32 @@ async function watchCrashTrigger() {
   }
 }
 
+// The parent process is exec'd as <gre>/firefox, so system monitors list it
+// as "firefox". Rename the main thread (whose comm names the process) once at
+// startup; content processes keep Gecko's own names. 15 bytes is the kernel
+// limit. Cosmetic only: a failure leaves the old name and nothing else.
+const PROCESS_NAME = "dalinira-engine";
+function setProcessName() {
+  if (Services.appinfo.OS !== "Linux") return;
+  let libc = null;
+  try {
+    const { ctypes } = ChromeUtils.importESModule("resource://gre/modules/ctypes.sys.mjs");
+    libc = ctypes.open("libc.so.6");
+    const prctl = libc.declare("prctl", ctypes.default_abi, ctypes.int, ctypes.int, ctypes.char.ptr,
+                               ctypes.unsigned_long, ctypes.unsigned_long, ctypes.unsigned_long);
+    const PR_SET_NAME = 15;
+    prctl(PR_SET_NAME, ctypes.char.array()(PROCESS_NAME), 0, 0, 0);
+  } catch (e) {
+    console.warn(`DaliNira host: process rename failed: ${e}`);
+  } finally {
+    try { libc?.close(); } catch (e) {}
+  }
+}
+
 async function startup() {
+  setProcessName();
+  // Lets Gecko's own low-memory watcher flush caches (see the module).
+  ChromeUtils.importESModule("chrome://dng/content/DaliNiraLowMemory.sys.mjs").DaliNiraLowMemory.install();
   emit("startup", {
     parentPid: Services.appinfo.processID,
     app: Services.appinfo.name,

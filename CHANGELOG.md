@@ -2,6 +2,26 @@
 
 All notable release-facing changes to DaliNira Browser are documented here.
 
+## [9.1.1] - 2026-12-10
+
+### Added
+
+- Tab preview images: a picture of the page in the tab hover card, New Tab included (Settings > Performance, off by default; memory only, never for Tor tabs or DaliNira pages).
+- DaliNira's memory use in Settings > Performance (window, and pages, extensions and engine).
+- The engine frees its caches when the computer runs low on memory.
+
+### Changed
+
+- Startup loads only the tab you were on; other tabs load when selected.
+- System Monitor lists the engine process as dalinira-engine.
+- The sleep timer list shows the memory mode's default, e.g. "Default (5 minutes)".
+- The tab loading ring lasts until the page has loaded; the selected tab and dark colours follow Chrome more closely.
+
+### Fixed
+
+- Never-sleep list: site names written twice and a cut-off remove button.
+- Never-sleep tabs could be put back to sleep at startup.
+
 ## [9.1.0] - 2026-12-08
 
 ### Added

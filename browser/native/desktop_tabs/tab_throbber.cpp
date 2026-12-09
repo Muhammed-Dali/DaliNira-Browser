@@ -2,6 +2,7 @@
 
 #include <QPainter>
 #include <QPixmap>
+#include <QtMath>
 
 #include <cmath>
 
@@ -109,7 +110,8 @@ void TabThrobber::onTimerTick() {
   emit throbberTick();
 }
 
-QIcon TabThrobber::renderThrobberIcon(int frameStep, const QPalette &palette, bool activeTab, qreal dpr, int baseSize) {
+QIcon TabThrobber::renderThrobberIcon(int frameStep, const QPalette &palette, bool activeTab, qreal dpr, int baseSize,
+                                       const QIcon &centerIcon) {
   const qreal scale = (dpr > 0.0) ? dpr : 1.0;
   const int size = static_cast<int>(baseSize * scale);
   QPixmap pixmap(size, size);
@@ -138,9 +140,24 @@ QIcon TabThrobber::renderThrobberIcon(int frameStep, const QPalette &palette, bo
     }
   }
 
-  const qreal stroke = baseSize / 8.0;  // 2 px at 16 px, as Chromium
-  const qreal margin = stroke / 2.0 + baseSize / 16.0;
+  const bool withIcon = !centerIcon.isNull();
+  // Alone: 2 px at 16 px, as Chromium. Around a favicon: a 1.5 px ring at the
+  // outer edge, with the favicon (10/16 of the size) centred inside it.
+  const qreal stroke = withIcon ? baseSize / 10.7 : baseSize / 8.0;
+  const qreal margin = withIcon ? stroke / 2.0 : stroke / 2.0 + baseSize / 16.0;
   const QRectF bounds(margin, margin, baseSize - 2 * margin, baseSize - 2 * margin);
+  if (withIcon) {
+    const qreal side = baseSize * 10.0 / 16.0;
+    const QPixmap favicon = centerIcon.pixmap(QSize(qCeil(side), qCeil(side)), scale);
+    if (!favicon.isNull()) {
+      // Fit (keeping the icon's aspect) and centre it; scale smoothly.
+      QSizeF fitted = QSizeF(favicon.size()).scaled(QSizeF(side, side), Qt::KeepAspectRatio);
+      const QRectF target((baseSize - fitted.width()) / 2.0, (baseSize - fitted.height()) / 2.0, fitted.width(),
+                          fitted.height());
+      painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+      painter.drawPixmap(target, favicon, QRectF(favicon.rect()));
+    }
+  }
 
   constexpr qreal kRotationMs = 1568.0;
   constexpr qreal kArcMs = 666.0;

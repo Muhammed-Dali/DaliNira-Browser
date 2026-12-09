@@ -2,11 +2,17 @@
 #include "settings_ui_helpers.h"
 #include "tab_performance_manager.h"
 #include "system_memory_pressure_monitor.h"
+#include "process_tree_memory.h"
+#include "tab_hover_preview.h"
+#include "i18n/language_manager.h"
 
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QAbstractItemView>
 #include <QComboBox>
+#include <QCoreApplication>
+#include <QLocale>
+#include <QTimer>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -167,20 +173,36 @@ QWidget *SettingsPage::createPerformanceSection() {
   auto *sleepAfterCombo = new QComboBox(timingCard);
   sleepAfterCombo->setObjectName(QStringLiteral("settings-sleep-after-combo"));
   sleepAfterCombo->setAccessibleName(I18n::text(QStringLiteral("settings.performance.sleep_after_accessible")));
-  const QList<QPair<QString, int>> sleepChoices = {
-      {I18n::text(QStringLiteral("settings.performance.sleep_after_mode_default")), 0},
-      {I18n::text(QStringLiteral("time.seconds")).arg(30), 30},        {I18n::text(QStringLiteral("time.one_minute")), 60},
-      {I18n::text(QStringLiteral("time.minutes")).arg(5), 5 * 60},     {I18n::text(QStringLiteral("time.minutes")).arg(15), 15 * 60},
-      {I18n::text(QStringLiteral("time.minutes")).arg(30), 30 * 60},   {I18n::text(QStringLiteral("time.one_hour")), 60 * 60},
-      {I18n::text(QStringLiteral("time.hours")).arg(2), 2 * 60 * 60}};
+  // Entry 0 (data 0) follows the policy mode; it names the mode's actual
+  // timeout ("Default (5 minutes)") instead of listing every mode, which the
+  // combo elided to "...Aggressive: 30 s" and read as a 30 s default.
+  const auto durationLabel = [](qint64 seconds) {
+    if (seconds < 60) return I18n::text(QStringLiteral("time.seconds")).arg(seconds);
+    if (seconds == 60) return I18n::text(QStringLiteral("time.one_minute"));
+    if (seconds < 3600) return I18n::text(QStringLiteral("time.minutes")).arg(seconds / 60);
+    if (seconds == 3600) return I18n::text(QStringLiteral("time.one_hour"));
+    return I18n::text(QStringLiteral("time.hours")).arg(seconds / 3600);
+  };
+  const auto defaultLabel = [durationLabel](dalinira::PerformancePolicyMode mode) {
+    const QString value = mode == dalinira::PerformancePolicyMode::Off
+        ? I18n::text(QStringLiteral("common.off"))
+        : durationLabel(dalinira::TabPerformanceManager::modeDefaultSleepDelayMs(mode) / 1000);
+    return I18n::text(QStringLiteral("settings.performance.sleep_after_default")).arg(value);
+  };
+  const auto relabelSleepChoices = [sleepAfterCombo, durationLabel, defaultLabel](dalinira::PerformancePolicyMode mode) {
+    for (int i = 0; i < sleepAfterCombo->count(); ++i) {
+      const int seconds = sleepAfterCombo->itemData(i).toInt();
+      sleepAfterCombo->setItemText(i, seconds == 0 ? defaultLabel(mode) : durationLabel(seconds));
+    }
+  };
+  for (const int seconds : {0, 30, 60, 3 * 60, 5 * 60, 10 * 60, 15 * 60, 30 * 60, 60 * 60, 2 * 60 * 60})
+    sleepAfterCombo->addItem(QString(), seconds);
+  relabelSleepChoices(currentMode);
   const qlonglong currentSleepSeconds = perfManager
       ? perfManager->sleepAfterMs() / 1000
       : preferences.value(QStringLiteral("performance/sleepAfterSeconds"), 0).toLongLong();
-  for (const auto &choice : sleepChoices) sleepAfterCombo->addItem(choice.first, choice.second);
-  // The mode-default entry is long; sized to it, the combo squeezed the row's
-  // title to one word per line. The popup still shows the full entries.
   sleepAfterCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-  sleepAfterCombo->setMinimumContentsLength(18);
+  sleepAfterCombo->setMinimumContentsLength(22);
   sleepAfterCombo->view()->setMinimumWidth(sleepAfterCombo->view()->sizeHintForColumn(0) + 24);
   const int currentChoice = sleepAfterCombo->findData(static_cast<int>(currentSleepSeconds));
   sleepAfterCombo->setCurrentIndex(currentChoice >= 0 ? currentChoice : 0);
@@ -223,20 +245,20 @@ QWidget *SettingsPage::createPerformanceSection() {
   };
   updateSleepingCount();
   languageRefreshers_.push_back(updateSleepingCount);
-  // Duration labels are composed ("%1 minutes"); relabel them after a switch.
-  languageRefreshers_.push_back([sleepAfterCombo] {
-    for (int i = 0; i < sleepAfterCombo->count(); ++i) {
-      const int seconds = sleepAfterCombo->itemData(i).toInt();
-      QString label;
-      if (seconds == 0) label = I18n::text(QStringLiteral("settings.performance.sleep_after_mode_default"));
-      else if (seconds < 60) label = I18n::text(QStringLiteral("time.seconds")).arg(seconds);
-      else if (seconds == 60) label = I18n::text(QStringLiteral("time.one_minute"));
-      else if (seconds < 3600) label = I18n::text(QStringLiteral("time.minutes")).arg(seconds / 60);
-      else if (seconds == 3600) label = I18n::text(QStringLiteral("time.one_hour"));
-      else label = I18n::text(QStringLiteral("time.hours")).arg(seconds / 3600);
-      sleepAfterCombo->setItemText(i, label);
+  // Duration labels are composed ("%1 minutes"); relabel them after a
+  // language switch, and the default entry after a mode switch.
+  const auto shownMode = [perfManager, btnGroup, modeInfos] {
+    if (perfManager) {
+      const auto mode = perfManager->policyMode();
+      return mode == dalinira::PerformancePolicyMode::MaximumPerformance ? dalinira::PerformancePolicyMode::Balanced : mode;
     }
-  });
+    const int index = btnGroup->checkedId();
+    return index >= 0 && index < static_cast<int>(modeInfos.size()) ? modeInfos[index].mode
+                                                                     : dalinira::PerformancePolicyMode::Balanced;
+  };
+  languageRefreshers_.push_back([relabelSleepChoices, shownMode] { relabelSleepChoices(shownMode()); });
+  connect(btnGroup, &QButtonGroup::idClicked, sleepAfterCombo,
+          [relabelSleepChoices, shownMode](int) { relabelSleepChoices(shownMode()); });
   if (perfManager) {
     connect(perfManager, &dalinira::TabPerformanceManager::tabLifecycleStateChanged, sleepingLabel,
             [updateSleepingCount](TabManager::TabId, dalinira::TabLifecycleState) { updateSleepingCount(); });
@@ -333,7 +355,7 @@ QWidget *SettingsPage::createPerformanceSection() {
         // Remove row from list
         for (int r = 0; r < siteListWidget->count(); ++r) {
           auto *it = siteListWidget->item(r);
-          if (it && it->text() == domain) {
+          if (it && it->data(Qt::UserRole).toString() == domain) {
             delete siteListWidget->takeItem(r);
             break;
           }
@@ -346,8 +368,11 @@ QWidget *SettingsPage::createPerformanceSection() {
 
       iwLayout->addWidget(domainLabel, 1);
       iwLayout->addWidget(removeBtn, 0);
-      item->setSizeHint(QSize(0, 38));
-      item->setText(domain);
+      // The row widget draws the domain; item text would be painted under it
+      // (doubled text). The stylesheet's item min-height is 46px plus padding.
+      item->setSizeHint(QSize(0, 50));
+      item->setData(Qt::UserRole, domain);
+      item->setData(Qt::AccessibleTextRole, domain);
       siteListWidget->setItemWidget(item, itemWidget);
     }
     if (siteListWidget->count() == 0) {
@@ -457,6 +482,61 @@ QWidget *SettingsPage::createPerformanceSection() {
       statusLabel,
       BrowserIcon::Info,
       true));
+
+  // DaliNira's own memory: this process and every engine process below it.
+  // Sampled only while the label is on screen.
+  auto *usageLabel = new QLabel(statusCard);
+  usageLabel->setObjectName(QStringLiteral("settings-memory-usage-label"));
+  usageLabel->setStyleSheet(QStringLiteral("font-weight: 600;"));
+  auto *usageRow = settingRow(
+      statusCard,
+      I18n::text(QStringLiteral("settings.performance.memory_usage")),
+      I18n::text(QStringLiteral("settings.performance.memory_usage_unavailable")),
+      usageLabel,
+      BrowserIcon::Performance,
+      true);
+  auto *usageDetail = usageRow->findChild<QLabel *>(QStringLiteral("settings-row-description"));
+  usageDetail->setObjectName(QStringLiteral("settings-memory-usage-detail"));
+  addRow(statusCard, usageRow);
+
+  auto updateMemoryUsage = [usageLabel, usageDetail]() {
+    const auto usage = dalinira::ProcessTreeMemory::sample(QCoreApplication::applicationPid());
+    if (!usage.valid) {
+      usageLabel->setText(QStringLiteral("—"));
+      usageDetail->setText(I18n::text(QStringLiteral("settings.performance.memory_usage_unavailable")));
+      return;
+    }
+    const QLocale locale(dalinira::i18n::LanguageManager::instance().activeLanguageCode());
+    const auto size = [&locale](qint64 kb) {
+      return locale.formattedDataSize(kb * 1024, 1, QLocale::DataSizeTraditionalFormat);
+    };
+    usageLabel->setText(size(usage.totalKb));
+    usageDetail->setText(I18n::text(QStringLiteral("settings.performance.memory_usage_detail"))
+                             .arg(size(usage.interfaceKb), size(usage.enginesKb())));
+  };
+  updateMemoryUsage();
+  languageRefreshers_.push_back(updateMemoryUsage);
+  // Page images in the tab hover card (Chrome's "tab preview images").
+  auto *previewToggle = new QCheckBox(statusCard);
+  previewToggle->setObjectName(QStringLiteral("settings-tab-preview-images-toggle"));
+  previewToggle->setAccessibleName(I18n::text(QStringLiteral("settings.performance.tab_preview_images")));
+  previewToggle->setChecked(dalinira::desktop_tabs::TabHoverPreview::enabled());
+  connect(previewToggle, &QCheckBox::toggled, this,
+          [](bool checked) { dalinira::desktop_tabs::TabHoverPreview::setEnabled(checked); });
+  addRow(statusCard, settingRow(
+      statusCard,
+      I18n::text(QStringLiteral("settings.performance.tab_preview_images")),
+      I18n::text(QStringLiteral("settings.performance.tab_preview_images_desc")),
+      previewToggle,
+      BrowserIcon::Info,
+      true));
+
+  auto *usageTimer = new QTimer(usageLabel);
+  usageTimer->setInterval(3000);
+  connect(usageTimer, &QTimer::timeout, usageLabel, [usageLabel, updateMemoryUsage]() {
+    if (usageLabel->isVisible()) updateMemoryUsage();
+  });
+  usageTimer->start();
   section.layout->addWidget(statusCard);
 
   section.layout->addStretch();

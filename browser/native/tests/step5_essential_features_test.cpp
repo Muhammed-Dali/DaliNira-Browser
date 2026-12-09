@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 #include <cassert>
+#include <cstdlib>
 #include <iostream>
 #include <QApplication>
 #include <QCompleter>
@@ -924,6 +925,65 @@ secure_dns_test:
     assert(restored.tabStrip()->tabRect(2).width() > restored.tabStrip()->tabRect(0).width());
     assert(restored.tabStrip()->currentIndex() == 2);
     std::cout << "     PASS: Restored normal tabs retain title and normal-width geometry.\n";
+  }
+
+  // =========================================================================
+  // STEP 6b: Startup loads only the tab the user was on (lazy restore)
+  // =========================================================================
+  {
+    std::cout << "  -> Testing that restored background tabs wait unloaded until selected...\n";
+    // Non-aborting checks: a failure exits with a message, never a core dump.
+    const auto require = [](bool ok, const char *what) {
+      if (ok) return;
+      std::cerr << "FAIL (lazy restore): " << what << "\n";
+      std::exit(1);
+    };
+    TabManager manager;
+    SessionStore store(tempDir.path() + QStringLiteral("/step6b-tabs.session.json"));
+    BrowserServices sessionServices = services;
+    sessionServices.tabManager = &manager;
+    sessionServices.sessionStore = &store;
+    const QUrl siteA(QStringLiteral("https://a.example/page"));
+    const QUrl siteB(QStringLiteral("https://b.example/watch?v=1"));
+    const QUrl siteC(QStringLiteral("https://c.example/"));
+    QVector<SavedTab> saved(3);
+    saved[0].url = siteA; saved[0].title = QStringLiteral("Site A");
+    saved[1].url = siteB; saved[1].title = QStringLiteral("Site B"); saved[1].active = true;
+    saved[2].url = siteC; saved[2].title = QStringLiteral("Site C"); saved[2].sleeping = true;
+
+    BrowserWindow restored(sessionServices, true);
+    restored.resize(1000, 700);
+    restored.show();
+    restored.restoreSession(saved);
+    QEventLoop settle;
+    QTimer::singleShot(100, &settle, &QEventLoop::quit);
+    settle.exec();
+    const auto view = [&](int i) { return dynamic_cast<Step5EngineView *>(restored.allTabs()[i].engineView.data()); };
+    require(restored.tabCount() == 3 && view(0) && view(1) && view(2), "three engine tabs");
+    require(restored.tabStrip()->currentIndex() == 1, "the saved active tab is selected");
+    require(view(1)->url() == siteB, "the active tab loads");
+    require(view(0)->url().isEmpty() && view(2)->url().isEmpty(), "background tabs are not loaded");
+    require(restored.tabStrip()->tabText(0) == QStringLiteral("Site A") &&
+            restored.tabStrip()->tabText(2) == QStringLiteral("Site C"), "saved titles are shown");
+    require(restored.isTabSleeping(0) && restored.isTabSleeping(2) && !restored.isTabSleeping(1),
+            "waiting tabs read as sleeping");
+    require(restored.tabActionUrl(0) == siteA, "tab menu actions use the waiting page's address");
+
+    // Saving again before anything was selected keeps every page.
+    restored.saveSessionNow();
+    const auto again = store.load();
+    require(again.size() == 3 && again[0].url == siteA && again[1].url == siteB && again[2].url == siteC,
+            "session keeps the waiting tabs' addresses");
+    require(again[0].title == QStringLiteral("Site A") && again[1].active, "session keeps titles and the active tab");
+
+    // Selecting a waiting tab loads it, once.
+    restored.switchTab(0);
+    require(view(0)->url() == siteA && !restored.isTabSleeping(0), "selecting loads the page");
+    require(view(2)->url().isEmpty(), "other waiting tabs stay unloaded");
+    // The tab menu's wake/reload loads a waiting tab in the background.
+    require(restored.wakeTabAt(2) && view(2)->url() == siteC && restored.tabStrip()->currentIndex() == 0,
+            "wake loads a waiting tab without selecting it");
+    std::cout << "     PASS: Only the active tab loads at startup; others load when selected.\n";
   }
 
   // =========================================================================

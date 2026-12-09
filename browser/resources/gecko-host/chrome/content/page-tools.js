@@ -62,21 +62,50 @@ const DngPageTools = (() => {
     await print(t, settings);
     return {};
   }
+  // DaliNira's own New Tab page, for a tab preview thumbnail only.
+  function currentNewTab(t, documentId) {
+    const wg = t.browser.browsingContext?.currentWindowGlobal;
+    if (t.crashed || t.closing || typeof documentId !== "string" || DngTabs.documentId(t) !== documentId || !wg ||
+        wg.documentURI?.spec !== "about:dalinira-newtab" || wg.documentPrincipal?.isSystemPrincipal)
+      throw new Error("stale-document");
+    return wg;
+  }
   async function snapshot(t, msg) {
-    const wg = current(t, msg.documentId);
-    const path = exportPath(msg.token, ".png");
+    // Optional tab preview thumbnail: a small JPEG at most thumbnailWidth wide
+    // (device pixels) instead of the full-resolution PNG.
+    const thumbnail = "thumbnailWidth" in msg;
+    if (thumbnail && !(Number.isInteger(msg.thumbnailWidth) && msg.thumbnailWidth >= 64 && msg.thumbnailWidth <= 1024))
+      throw new Error("invalid-argument");
+    let newTab = false;
+    let wg;
+    try {
+      wg = current(t, msg.documentId);
+    } catch (error) {
+      if (!thumbnail) throw error;
+      wg = currentNewTab(t, msg.documentId);
+      newTab = true;
+    }
+    const path = exportPath(msg.token, thumbnail ? ".jpg" : ".png");
     if (typeof msg.scale !== "number" || !(msg.scale >= 0.5 && msg.scale <= 4)) throw new Error("invalid-argument");
     // The visible part of the page, in page coordinates (the page actor's
     // numbers only). A null rect would draw the view through the compositor's
     // widget layers, which a headless or failed compositor leaves blank; a
-    // rect paints the document itself, in every process it spans.
-    const viewport = await wg.getActor("DaliNiraPage").sendQuery("Page:Viewport", { documentId: msg.documentId });
+    // rect paints the document itself, in every process it spans. The New
+    // Tab page has no page actor and never scrolls: its view is the browser.
+    let viewport;
+    if (newTab) {
+      const box = t.browser.getBoundingClientRect();
+      viewport = { documentId: msg.documentId, x: 0, y: 0, width: Math.round(box.width), height: Math.round(box.height) };
+    } else {
+      viewport = await wg.getActor("DaliNiraPage").sendQuery("Page:Viewport", { documentId: msg.documentId });
+    }
     if (DngTabs.documentId(t) !== msg.documentId || viewport?.documentId !== msg.documentId) throw new Error("stale-document");
     const { x, y, width, height } = viewport;
     if (![x, y, width, height].every(Number.isFinite) || x < 0 || y < 0 || width < 1 || height < 1 ||
         width > 16384 || height > 16384)
       throw new Error("command-failed");
-    const bitmap = await wg.drawSnapshot(new DOMRect(x, y, width, height), msg.scale, "white");
+    const scale = thumbnail ? Math.min(msg.scale, msg.thumbnailWidth / width) : msg.scale;
+    const bitmap = await wg.drawSnapshot(new DOMRect(x, y, width, height), scale, "white");
     try {
       if (bitmap.width < 1 || bitmap.height < 1 || bitmap.width * bitmap.height > 64 * 1024 * 1024)
         throw new Error("command-failed");
@@ -84,7 +113,8 @@ const DngPageTools = (() => {
       canvas.width = bitmap.width;
       canvas.height = bitmap.height;
       canvas.getContext("2d").drawImage(bitmap, 0, 0);
-      const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+      const blob = await new Promise(resolve => thumbnail ? canvas.toBlob(resolve, "image/jpeg", 0.8)
+                                                          : canvas.toBlob(resolve, "image/png"));
       if (!blob) throw new Error("command-failed");
       await IOUtils.write(path, new Uint8Array(await blob.arrayBuffer()), { mode: "create" });
       return { width: bitmap.width, height: bitmap.height };

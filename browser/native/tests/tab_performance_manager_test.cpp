@@ -1052,8 +1052,8 @@ int main(int argc, char *argv[]) {
     // Default: Balanced. Light sleep at the timeout; full sleep only after
     // long inactivity (or memory pressure).
     assert(perf->policyMode() == PerformancePolicyMode::Balanced);
-    assert(perf->backgroundFreezeDelayMs() == 60 * 1000);
-    assert(perf->backgroundDiscardDelayMs() == 60 * 1000);
+    assert(perf->backgroundFreezeDelayMs() == 5 * 60 * 1000);
+    assert(perf->backgroundDiscardDelayMs() == 5 * 60 * 1000);
     assert(perf->discardPolicyRequirement() == DiscardPolicyRequirement::LongIdleOrMemoryPressure);
     assert(perf->fullSleepDelayMs() == TabPerformanceManager::kBalancedFullSleepMinMs);
 
@@ -1067,8 +1067,8 @@ int main(int argc, char *argv[]) {
     // Switch to MaximumPerformance
     perf->setPolicyMode(PerformancePolicyMode::MaximumPerformance);
     assert(perf->policyMode() == PerformancePolicyMode::MaximumPerformance);
-    assert(perf->backgroundFreezeDelayMs() == 2 * 60 * 1000);
-    assert(perf->backgroundDiscardDelayMs() == 2 * 60 * 1000);
+    assert(perf->backgroundFreezeDelayMs() == 10 * 60 * 1000);
+    assert(perf->backgroundDiscardDelayMs() == 10 * 60 * 1000);
 
     // Revert to Balanced
     perf->setPolicyMode(PerformancePolicyMode::Balanced);
@@ -1306,8 +1306,8 @@ int main(int argc, char *argv[]) {
     perf->setPolicyMode(PerformancePolicyMode::MaximumPerformance);
     assert(signalFired);
     assert(signalMode == PerformancePolicyMode::MaximumPerformance);
-    assert(perf->backgroundFreezeDelayMs() == 2 * 60 * 1000);
-    assert(perf->backgroundDiscardDelayMs() == 2 * 60 * 1000);
+    assert(perf->backgroundFreezeDelayMs() == 10 * 60 * 1000);
+    assert(perf->backgroundDiscardDelayMs() == 10 * 60 * 1000);
   }
 
   return 0;

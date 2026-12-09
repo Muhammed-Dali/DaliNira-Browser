@@ -1,4 +1,5 @@
 #include "tab_hover_card.h"
+#include "tab_hover_preview.h"
 #include "browser_icons.h"
 #include "i18n/i18n.h"
 
@@ -120,6 +121,12 @@ TabHoverCard::TabHoverCard(QWidget *parent) : QFrame(parent) {
   topLayout->addWidget(iconLabel_, 0, Qt::AlignTop);
   topLayout->addLayout(textLayout, 1);
   mainLayout->addLayout(topLayout);
+
+  previewLabel_ = new QLabel(this);
+  previewLabel_->setObjectName(QStringLiteral("hover-preview"));
+  previewLabel_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+  previewLabel_->hide();
+  mainLayout->addWidget(previewLabel_);
 
   separator_ = new QFrame(this);
   separator_->setObjectName(QStringLiteral("hover-sep"));
@@ -483,6 +490,23 @@ void TabHoverCard::hideCard() {
   pollTimer_.stop();
   snapshotProvider_ = nullptr;
   hide();
+}
+
+void TabHoverCard::setPreviewImage(const QImage &image) {
+  const QPixmap pixmap = dalinira::desktop_tabs::TabHoverPreview::cardPixmap(image, devicePixelRatioF());
+  if (pixmap.isNull()) {
+    previewLabel_->clear();
+    previewLabel_->hide();
+  } else {
+    previewLabel_->setPixmap(pixmap);
+    previewLabel_->setFixedSize(pixmap.deviceIndependentSize().toSize());
+    previewLabel_->show();
+  }
+  if (isVisible()) updateContentGeometry();
+}
+
+bool TabHoverCard::hasPreviewImage() const {
+  return previewLabel_ && !previewLabel_->isHidden();
 }
 
 void TabHoverCard::hideEvent(QHideEvent *event) {

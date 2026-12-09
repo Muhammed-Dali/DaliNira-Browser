@@ -119,6 +119,7 @@ using dalinira::i18n::I18n;
 #include <utility>
 
 #include "desktop_tabs/tab_drag_controller.h"
+#include "desktop_tabs/tab_hover_preview.h"
 #include "desktop_tabs/tab_strip_widget.h"
 #include "desktop_tabs/tab_window_registry.h"
 #include "desktop_tabs/tab_search_popup.h"
@@ -795,8 +796,9 @@ void BrowserWindow::setupUi() {
   tabSearchBtn_->setObjectName(QStringLiteral("tabSearchBtn"));
   tabSearchBtn_->setText(QString::fromUtf8("⌵"));
   tabSearchBtn_->setToolTip(shortcutTooltip(QStringLiteral("toolbar.search_tabs"), QStringLiteral("tabs.search")));
-  tabSearchBtn_->setFixedSize(Metrics::tabSearchButtonSize,
-                              Metrics::tabSearchButtonSize);
+  // 28 px wide, the bar's full height: the style sheet's margins place the
+  // 28 px square level with the tab bodies, as Chrome.
+  tabSearchBtn_->setFixedSize(28, Metrics::topBarHeight);
   connect(tabSearchBtn_, &QToolButton::clicked, this, &BrowserWindow::toggleTabSearchPopup);
   topLayout->addWidget(tabSearchBtn_, 0, Qt::AlignVCenter);
 
@@ -1240,7 +1242,7 @@ void BrowserWindow::setupUi() {
   suggestionPopup_->setStyleSheet(QStringLiteral(
       // The lower part of one card with the focused address field (as in
       // Brave): the field's focus border continues around it, no top edge.
-      "#omnibox-suggestions { background:#16151d; color:#fbfbfe;"
+      "#omnibox-suggestions { background:#2a2c32; color:#fbfbfe;"
       " border:2px solid #8ab4f8; border-top:none;"
       " border-bottom-left-radius:12px; border-bottom-right-radius:12px;"
       " padding:4px 0 6px; outline:none; }"
@@ -1368,10 +1370,10 @@ void BrowserWindow::setupStyle() {
         .replace(QStringLiteral("%BUTTON%"), QString::number(Metrics::navigationButtonSize));
   };
   setStyleSheet(tokens(QStringLiteral(
-      "QMainWindow { background-color: #1c1b22; }"
-      "#centralRoot { background-color: #1c1b22; }"
-      "#topBar { background-color: #1c1b22; }"
-      "#tabStrip { background-color: #1c1b22; }"
+      "QMainWindow { background-color: #2a2c32; }"
+      "#centralRoot { background-color: #2a2c32; }"
+      "#topBar { background-color: #2a2c32; }"
+      "#tabStrip { background-color: #2a2c32; }"
       "#pageStack { background-color: #07111f; }"
       "#tabSearchBtn {"
       "  color: #c4c7c5;"
@@ -1383,15 +1385,15 @@ void BrowserWindow::setupStyle() {
       "}"
       "#tabSearchBtn:hover { background-color: rgba(255, 255, 255, 0.12); }"
       "#captionBox { background: transparent; }"
-      "#topBar[sidePanelHeader=\"true\"] { background-color: #08090c; }"
+      "#topBar[sidePanelHeader=\"true\"] { background-color: #090a0e; }"
       "#navBar {"
-      "  background-color: #2b2a33;"
+      "  background-color: #393b42;"
       "  border: none;"
       "}"
       "#bookmark-bar {"
-      "  background-color: #2b2a33;"
+      "  background-color: #393b42;"
       "  border: none;"
-      "  border-bottom: 1px solid #1c1b22;"
+      "  border-bottom: 1px solid #2a2c32;"
       "  spacing: 3px;"
       "  padding: 0px 6px;"
       "  min-height: 34px;"
@@ -1473,10 +1475,22 @@ void BrowserWindow::setupStyle() {
       "  background-color: rgba(138, 180, 248, 0.20);"
       "}"
       "#navBar > QToolButton:disabled, #extensionsToolbar > QToolButton:disabled, #tabSearchBtn:disabled { color: #5b5b66; }"
+      // As Chrome: the tab list button is a filled 28 px rounded square, level
+      // with the tab bodies (6 px below the strip's top, 34 px high: margins
+      // 9 + 3 around 28 in the 40 px bar; min/max-height is the box without margins).
+      "#tabSearchBtn {"
+      "  min-width: 28px; max-width: 28px; min-height: 28px; max-height: 28px;"
+      "  margin-top: 9px; margin-bottom: 3px;"
+      "  background-color: #393b42;"
+      "  border-radius: 8px;"
+      "  font-size: 14px;"
+      "}"
+      "#tabSearchBtn:hover { background-color: #45474f; }"
+      "#tabSearchBtn:pressed { background-color: #50525a; }"
       "#omnibox {"
-      "  background-color: #1c1b22;"
+      "  background-color: #27292e;"
       "  color: #fbfbfe;"
-      "  border: 1px solid #3c4043;"
+      "  border: 1px solid #27292e;"
       "  border-top-left-radius: %PILL_RADIUS%px;"
       "  border-top-right-radius: %PILL_RADIUS%px;"
       "  border-bottom-left-radius: %PILL_RADIUS%px;"
@@ -1492,7 +1506,7 @@ void BrowserWindow::setupStyle() {
       "  border-top-right-radius: %PILL_RADIUS%px;"
       "  border-bottom-left-radius: %PILL_RADIUS%px;"
       "  border-bottom-right-radius: %PILL_RADIUS%px;"
-      "  background-color: #16151d;"
+      "  background-color: #202227;"
       "  padding: 0px 9px;"
       "}"
       "#omnibox[sidePanel=\"true\"], #omnibox:focus[sidePanel=\"true\"] {"
@@ -1545,6 +1559,7 @@ void BrowserWindow::setupStyle() {
         "#bookmark-bar[floatingCard=\"true\"] { border:1px solid #c7d1dc; border-radius:10px; }"
         "#bookmark-bar QToolButton,"
         "#navBar > QToolButton, #extensionsToolbar > QToolButton, #tabSearchBtn { color:#263442; }"
+        "#tabSearchBtn { background-color:#ffffff; }"
         "#navBar > QToolButton:hover, #extensionsToolbar > QToolButton:hover,"
         "#tabSearchBtn:hover, #bookmark-bar QToolButton:hover { background-color:rgba(25,70,110,.10); color:#101820; }"
         "#navBar > QToolButton:pressed, #extensionsToolbar > QToolButton:pressed, #tabSearchBtn:pressed { background-color:rgba(25,70,110,.16); }"
@@ -1591,6 +1606,7 @@ void BrowserWindow::setupStyle() {
         "#navBar, #bookmark-bar { background-color:%2; color:%5; }"
         "#bookmark-bar { border-bottom:1px solid %4; }"
         "#bookmark-bar QToolButton, #navBar > QToolButton, #extensionsToolbar > QToolButton, #tabSearchBtn { color:%5; }"
+        "#tabSearchBtn { background-color:%2; }"
         "#navBar > QToolButton:hover, #extensionsToolbar > QToolButton:hover, #tabSearchBtn:hover, #bookmark-bar QToolButton:hover { background-color:%8; color:%5; }"
         "#navBar > QToolButton:checked, #extensionsToolbar > QToolButton:checked, #tabSearchBtn:checked { background-color:%9; }"
         "#omnibox { background-color:%3; color:%5; border-color:%4; selection-background-color:%6; }"
@@ -1878,6 +1894,16 @@ int BrowserWindow::addPageTab(const QUrl &url, int insertIndex, bool initiallyPi
     }
     info.isPinned = initiallyPinned;
     info.icon = isIncognito() ? BrowserIcons::incognitoIcon() : BrowserIcons::appIcon();
+    // Session restore: a background web page waits, unloaded, for its first
+    // selection; its tab shows the saved title and the site's known icon.
+    const bool deferLoad = deferRestoredLoad_ && !adoptingEnginePopup_ && !info.isInternal && !app &&
+        (loadUrl.scheme() == QLatin1String("http") || loadUrl.scheme() == QLatin1String("https"));
+    if (deferLoad) {
+      info.deferredUrl = loadUrl;
+      QIcon known = services_.profileService ? cachedNewTabFavicon(services_.profileService, loadUrl) : QIcon();
+      if (known.isNull()) known = platformPresetFavicon(loadUrl);
+      if (!known.isNull()) info.icon = known;
+    }
     info.uuid = services_.tabManager
         ? services_.tabManager->registerEngineTab(engineView, this, false, info.title, loadUrl)
         : QUuid::createUuid();
@@ -1915,7 +1941,7 @@ int BrowserWindow::addPageTab(const QUrl &url, int insertIndex, bool initiallyPi
     const bool skipBlankGeckoLoad =
         loadUrl == QUrl(QStringLiteral("about:blank")) &&
         qobject_cast<dalinira::engine::GeckoEngineView *>(engineView) != nullptr;
-    if (!adoptingEnginePopup_ && !skipBlankGeckoLoad) engineView->load(loadUrl);
+    if (!adoptingEnginePopup_ && !skipBlankGeckoLoad && !tabs_[index].deferredUrl.isValid()) engineView->load(loadUrl);
     if (!isNewTabUrl(loadUrl)) {
       if (services_.profileService && !services_.profileService->isSoundAllowed()) {
         engineView->setAudioMuted(true);
@@ -1973,7 +1999,7 @@ void BrowserWindow::wireEngineViewSignals(dalinira::engine::EngineView *engineVi
 
   connect(engineView, &dalinira::engine::EngineView::iconChanged, this, [this, tabId, engineView](const QIcon &icon) {
     const int idx = findIndexByTabId(tabId);
-    if (idx >= 0 && tabs_[idx].engineView == engineView) {
+    if (idx >= 0 && tabs_[idx].engineView == engineView && !tabs_[idx].deferredUrl.isValid()) {
       applyTabFavicon(idx, engineView, icon, true);
       syncNewTabViews();
     }
@@ -1981,7 +2007,7 @@ void BrowserWindow::wireEngineViewSignals(dalinira::engine::EngineView *engineVi
 
   connect(engineView, &dalinira::engine::EngineView::urlChanged, this, [this, tabId, engineView](const QUrl &u) {
     const int idx = findIndexByTabId(tabId);
-    if (idx >= 0 && tabs_[idx].engineView == engineView) {
+    if (idx >= 0 && tabs_[idx].engineView == engineView && !tabs_[idx].deferredUrl.isValid()) {
       const QUrl previousUrl = tabs_[idx].url;
       if (u.isValid() && !u.isEmpty() && u.toString() != QLatin1String("about:blank")) {
         tabs_[idx].url = u;
@@ -2050,7 +2076,7 @@ void BrowserWindow::wireEngineViewSignals(dalinira::engine::EngineView *engineVi
 
   connect(engineView, &dalinira::engine::EngineView::titleChanged, this, [this, tabId, engineView](const QString &t) {
     const int idx = findIndexByTabId(tabId);
-    if (idx >= 0 && tabs_[idx].engineView == engineView) {
+    if (idx >= 0 && tabs_[idx].engineView == engineView && !tabs_[idx].deferredUrl.isValid()) {
       QString displayTitle = t.trimmed();
       if (displayTitle.isEmpty()) {
         if (tabs_[idx].internalId == QLatin1String("local-media-player") && !tabs_[idx].title.isEmpty()) {
@@ -2075,7 +2101,7 @@ void BrowserWindow::wireEngineViewSignals(dalinira::engine::EngineView *engineVi
 
   connect(engineView, &dalinira::engine::EngineView::loadStarted, this, [this, tabId, engineView]() {
     const int idx = findIndexByTabId(tabId);
-    if (idx >= 0 && tabs_[idx].engineView == engineView) {
+    if (idx >= 0 && tabs_[idx].engineView == engineView && !tabs_[idx].deferredUrl.isValid()) {
       tabs_[idx].isLoading = true;
       // loadStarted can precede urlChanged when leaving New Tab. The old
       // URL must not suppress animation for the navigation starting now.
@@ -2110,6 +2136,9 @@ void BrowserWindow::wireEngineViewSignals(dalinira::engine::EngineView *engineVi
   });
 
   connect(engineView, &dalinira::engine::EngineView::loadFinished, this, [this, tabId, engineView](bool ok) {
+    // A restored tab waiting unloaded: its blank engine page says nothing.
+    if (const int waiting = findIndexByTabId(tabId);
+        waiting >= 0 && tabs_[waiting].engineView == engineView && tabs_[waiting].deferredUrl.isValid()) return;
     const QUrl httpFallback = httpsUpgradeResult({engineView->url()}, ok);
     if (httpFallback.isValid()) {
       const QPointer<dalinira::engine::EngineView> guarded(engineView);
@@ -2621,6 +2650,8 @@ void BrowserWindow::switchTab(int index) {
   if (suggestionCompleter_ && suggestionCompleter_->popup()) suggestionCompleter_->popup()->hide();
   if (hoverCard_) hoverCard_->hideCard();
   if (index < 0 || index >= tabs_.size()) return;
+  // The page the user is leaving, for its hover card preview.
+  if (tabStrip_ && tabStrip_->currentIndex() != index) captureTabHoverPreview(tabStrip_->currentIndex());
 
   QScopedValueRollback<bool> switchingGuard(isSwitchingTab_, true);
 
@@ -2629,6 +2660,8 @@ void BrowserWindow::switchTab(int index) {
     if (webAppDownloadsPage_) webAppDownloadsPage_->setSourceUrl({}, false);
   }
   tabStrip_->setCurrentIndex(index);
+  // A restored tab that has waited unloaded loads on its first selection.
+  if (!restoringSession_ && tabs_[index].deferredUrl.isValid()) loadDeferredTab(index);
   auto &info = tabs_[index];
   if (info.webApp) updateWebAppMediaFocus(info);
 
@@ -5980,17 +6013,23 @@ QString BrowserWindow::currentEngineScope() const {
 
 void BrowserWindow::restoreSession(const QVector<SavedTab> &savedTabs) {
   uint64_t activeTabId = 0;
-  QList<uint64_t> sleepingTabIds;
+  // Only the tab the user was on loads; every other web tab waits, unloaded,
+  // until it is selected (the "never sleep" list is about not putting a
+  // loaded page to sleep, so it does not load tabs at startup either).
+  QScopedValueRollback<bool> restoring(restoringSession_, true);
   // TabLayoutModel reserves the first N slots for pinned-tab geometry. Restore
   // pinned tabs first (stable within each class), and insert each item with its
   // final presentation state so a normal tab is never placed in a pinned slot.
   for (const bool restorePinned : {true, false}) {
     for (const auto &tab : savedTabs) {
       if (tab.pinned != restorePinned) continue;
-      const int idx = addNewTab(tab.url, -1, tab.pinned, tab.title);
+      int idx = -1;
+      {
+        QScopedValueRollback<bool> defer(deferRestoredLoad_, !tab.active);
+        idx = addNewTab(tab.url, -1, tab.pinned, tab.title);
+      }
       if (idx >= 0 && idx < tabs_.size()) tabs_[idx].quickAccessUrl = tab.quickAccessUrl;
       if (idx >= 0 && idx < tabs_.size() && tab.active) activeTabId = tabs_[idx].id;
-      if (idx >= 0 && idx < tabs_.size() && tab.sleeping && !tab.active) sleepingTabIds.append(tabs_[idx].id);
       if (idx >= 0 && idx < tabs_.size() && tab.groupId.has_value() && !tab.groupId->isNull()) {
         tabs_[idx].groupId = *tab.groupId;
         if (groupModel_) {
@@ -6008,39 +6047,29 @@ void BrowserWindow::restoreSession(const QVector<SavedTab> &savedTabs) {
   if (tabStrip_) {
     tabStrip_->update();
   }
+  restoringSession_ = false;
+  // Selecting the tab loads it if it is waiting (no active tab was saved).
   const int activeIndex = findIndexByTabId(activeTabId);
   if (activeIndex >= 0) {
     switchTab(activeIndex);
   } else if (!tabs_.isEmpty()) {
     switchTab(0);
   }
+  if (tabStrip_ && tabStrip_->currentIndex() >= 0) loadDeferredTab(tabStrip_->currentIndex());
+  for (const auto &tab : std::as_const(tabs_))
+    if (tab.deferredUrl.isValid()) syncTabSleepingIndicator(tab.uuid);
   updateBookmarkBarVisibility();
-  resleepRestoredTabs(sleepingTabIds);
 }
 
-void BrowserWindow::resleepRestoredTabs(const QList<uint64_t> &tabIds) {
-  // Tabs that were fully sleeping when the workspace was saved go back to
-  // sleep through the shared Memory Saver path once their first load settles
-  // (a loading page cannot sleep). sleepTab keeps its own protections: the
-  // tab on screen, unsaved input, downloads, dialogs, etc. stay awake.
-  auto *perf = services_.tabManager ? services_.tabManager->performanceManager() : nullptr;
-  if (!perf) return;
-  for (const uint64_t tabId : tabIds) {
-    const int idx = findIndexByTabId(tabId);
-    if (idx < 0) continue;
-    const QUuid uuid = tabs_[idx].uuid;
-    const TabManager::TabRecord *record = services_.tabManager->record(uuid);
-    if (!record || !record->lifecycle) continue;
-    auto connection = std::make_shared<QMetaObject::Connection>();
-    *connection = connect(record->lifecycle, &dalinira::TabLifecycleAdapter::loadFinished, this,
-                          [this, uuid, connection](bool) {
-      disconnect(*connection);
-      QTimer::singleShot(0, this, [this, uuid] {
-        auto *manager = services_.tabManager ? services_.tabManager->performanceManager() : nullptr;
-        if (manager && manager->sleepTab(uuid)) syncTabSleepingIndicator(uuid);
-      });
-    });
-  }
+void BrowserWindow::loadDeferredTab(int index) {
+  if (index < 0 || index >= tabs_.size()) return;
+  auto &info = tabs_[index];
+  if (!info.deferredUrl.isValid() || !info.engineView) return;
+  const QUrl url = info.deferredUrl;
+  const QUuid uuid = info.uuid;
+  info.deferredUrl = QUrl();
+  info.engineView->load(url);
+  syncTabSleepingIndicator(uuid);
 }
 
 void BrowserWindow::ensureInitialTab() {
@@ -6517,6 +6546,7 @@ QIcon BrowserWindow::tabIconForRecord(const BrowserTabInfo &info) const {
 
 QUrl BrowserWindow::tabActionUrl(int index) const {
   if (index < 0 || index >= tabs_.size()) return {};
+  if (tabs_[index].deferredUrl.isValid()) return tabs_[index].deferredUrl;  // restored, not loaded yet
   if (auto *gecko = qobject_cast<dalinira::engine::GeckoEngineView *>(tabs_[index].engineView.data()))
     return gecko->documentUrl();
   return tabs_[index].url;
@@ -8022,12 +8052,73 @@ void BrowserWindow::onTabHovered(int index, const QPoint &globalPos, const QRect
 
   // One card for both engines: it renders the shared resource model.
   const QUuid tabUuid = info.uuid;
+  using dalinira::desktop_tabs::TabHoverPreview;
+  const bool isActive = tabStrip_ && tabStrip_->currentIndex() == index;
+  const bool showPreview = TabHoverPreview::showFor(isActive, info.isInternal, info.isTor);
+  if (!TabHoverPreview::enabled()) tabs_[index].hoverPreview = QImage();  // switched off: free it
+  // An image of another address (the tab navigated since) is never shown.
+  const bool current = info.hoverPreviewUrl == info.url;
+  hoverCardTab_ = tabUuid;
+  hoverCard_->setPreviewImage(showPreview && current ? info.hoverPreview : QImage());
   hoverCard_->showForTab(info.title, info.url, tabIconForRecord(info), globalTabRect,
                          [this, tabUuid] {
-                           return services_.tabManager ? services_.tabManager->resourceSnapshot(tabUuid)
-                                                       : dalinira::TabResourceSnapshot{};
+                           dalinira::TabResourceSnapshot snapshot =
+                               services_.tabManager ? services_.tabManager->resourceSnapshot(tabUuid)
+                                                    : dalinira::TabResourceSnapshot{};
+                           // A restored tab not loaded yet holds no page: it reads as asleep.
+                           for (const auto &tab : std::as_const(tabs_)) {
+                             if (tab.uuid != tabUuid || !tab.deferredUrl.isValid()) continue;
+                             snapshot = dalinira::TabResourceSnapshot{};
+                             snapshot.activity = dalinira::TabActivity::Sleeping;
+                             snapshot.memory = dalinira::TabMemoryAttribution::Released;
+                             snapshot.tabMemoryBytes = 0;
+                             break;
+                           }
+                           return snapshot;
                          },
                          info.isInternal);
+  // A fresh picture of an awake background page (a playing video moves on,
+  // a page navigates by itself); the card swaps it in when it arrives.
+  if (showPreview && (!current || tabs_[index].hoverPreviewTaken.isValid() == false ||
+                      tabs_[index].hoverPreviewTaken.elapsed() > TabHoverPreview::kRefreshAfterMs))
+    captureTabHoverPreview(index);
+}
+
+void BrowserWindow::captureTabHoverPreview(int index) {
+  using dalinira::desktop_tabs::TabHoverPreview;
+  if (index < 0 || index >= tabs_.size()) return;
+  auto &info = tabs_[index];
+  if (info.deferredUrl.isValid()) return;  // nothing loaded to picture
+  if (!TabHoverPreview::enabled() || !TabHoverPreview::capturable(info.isInternal, info.isTor) || !info.engineView) {
+    if (!TabHoverPreview::enabled()) {
+      info.hoverPreview = QImage();
+      info.hoverPreviewUrl = QUrl();
+    }
+    return;
+  }
+  // A sleeping page draws nothing (or would have to be woken): keep the
+  // image it had when it fell asleep.
+  auto *perf = services_.tabManager ? services_.tabManager->performanceManager() : nullptr;
+  if (perf && (perf->isTabFrozen(info.uuid) || perf->isTabDiscarded(info.uuid))) return;
+  const QUuid uuid = info.uuid;
+  const QUrl url = info.url;
+  info.hoverPreviewTaken.start();  // also spaces out requests while one is on its way
+  // The card's image width in device pixels: sharp, and no larger.
+  info.engineView->requestThumbnail(qRound(TabHoverPreview::kCardImageWidth * qMax<qreal>(1.0, devicePixelRatioF())),
+                                    [self = QPointer<BrowserWindow>(this), uuid, url](const QImage &image) {
+    if (!self || image.isNull() || !dalinira::desktop_tabs::TabHoverPreview::enabled()) return;
+    for (int i = 0; i < self->tabs_.size(); ++i) {
+      if (self->tabs_[i].uuid != uuid) continue;
+      auto &tab = self->tabs_[i];
+      tab.hoverPreview = image;
+      tab.hoverPreviewUrl = url;
+      const bool active = self->tabStrip_ && self->tabStrip_->currentIndex() == i;
+      if (self->hoverCard_ && self->hoverCard_->isVisible() && self->hoverCardTab_ == uuid && !active &&
+          tab.url == url)
+        self->hoverCard_->setPreviewImage(image);
+      return;
+    }
+  });
 }
 
 void BrowserWindow::onTabHoverLeave() {
@@ -8049,7 +8140,16 @@ void BrowserWindow::onThrobberTick() {
 
     if (throbber.isThrobberVisible(viewObj)) {
       const bool isActive = (i == activeIndex);
-      const QIcon throbberIcon = TabThrobber::renderThrobberIcon(throbber.frameStep(), pal, isActive, dpr, 16);
+      // As Chrome: a known page's favicon stays in the middle, the ring spins
+      // around it. This load's own favicon first; else the tab's icon only if
+      // it is that site's real favicon (a same-site reload), never the
+      // previous site's icon.
+      QIcon centerIcon = throbber.cachedFavicon(viewObj);
+      if (centerIcon.isNull() && tabs_[i].pageIconReported &&
+          tabs_[i].faviconHost == tabs_[i].url.host().toLower())
+        centerIcon = tabs_[i].icon;
+      const QIcon throbberIcon =
+          TabThrobber::renderThrobberIcon(throbber.frameStep(), pal, isActive, dpr, 16, centerIcon);
       tabStrip_->setTabIcon(i, throbberIcon);
       if (sidePanel_) sidePanel_->setTabIcon(i, throbberIcon);
     } else {
@@ -9137,13 +9237,19 @@ int BrowserWindow::sleepingTabCount() const {
 }
 
 bool BrowserWindow::isTabSleeping(int index) const {
-  if (index < 0 || index >= tabs_.size() || !services_.tabManager) return false;
+  if (index < 0 || index >= tabs_.size()) return false;
+  if (tabs_[index].deferredUrl.isValid()) return true;  // restored, not loaded yet
+  if (!services_.tabManager) return false;
   auto *perf = services_.tabManager->performanceManager();
   return perf && perf->hasMetadata(tabs_[index].uuid) &&
          perf->metadata(tabs_[index].uuid).lifecycleState == dalinira::TabLifecycleState::Discarded;
 }
 
 bool BrowserWindow::wakeTabAt(int index) {
+  if (index >= 0 && index < tabs_.size() && tabs_[index].deferredUrl.isValid()) {
+    loadDeferredTab(index);
+    return true;
+  }
   if (index < 0 || index >= tabs_.size() || !services_.tabManager) return false;
   auto *perf = services_.tabManager->performanceManager();
   return perf && perf->wakeTab(tabs_[index].uuid);

@@ -145,11 +145,12 @@ void TabLayoutModel::computeSubRects(TabGeometry &geom, const QFontMetrics &fm) 
   const int iconSize = metrics_.faviconSize;
   const int btnSize = metrics_.closeButtonSize;
   const int tabHeight = r.height();
+  const int dy = metrics_.contentTopOffset;
 
   if (geom.isPinned) {
     // Pinned tab: centered favicon, no close button, no text
     const int iconX = r.left() + (r.width() - iconSize) / 2;
-    const int iconY = r.top() + (tabHeight - iconSize) / 2;
+    const int iconY = r.top() + dy + (tabHeight - iconSize) / 2;
     geom.faviconRect = QRect(iconX, iconY, iconSize, iconSize);
     geom.closeButtonRect = QRect();
     geom.textRect = QRect();
@@ -160,7 +161,7 @@ void TabLayoutModel::computeSubRects(TabGeometry &geom, const QFontMetrics &fm) 
   // Normal tab
   int leftOffset = geom.isActive ? metrics_.activeContentLeftPadding
                                  : metrics_.inactiveContentLeftPadding;
-  const int iconY = r.top() + (tabHeight - iconSize) / 2;
+  const int iconY = r.top() + dy + (tabHeight - iconSize) / 2;
 
   // Favicon
   geom.faviconRect = QRect(r.left() + leftOffset, iconY, iconSize, iconSize);
@@ -168,7 +169,7 @@ void TabLayoutModel::computeSubRects(TabGeometry &geom, const QFontMetrics &fm) 
 
   // Close button
   const int btnX = r.right() - btnSize - metrics_.closeButtonTrailingPadding;
-  const int btnY = r.top() + (tabHeight - btnSize) / 2;
+  const int btnY = r.top() + dy + (tabHeight - btnSize) / 2;
   geom.closeButtonRect = QRect(btnX, btnY, btnSize, btnSize);
 
   // Audio indicator (if audible, reserved before close button)
@@ -176,7 +177,7 @@ void TabLayoutModel::computeSubRects(TabGeometry &geom, const QFontMetrics &fm) 
   if (geom.isAudible) {
     const int audioSize = 14;
     const int audioX = btnX - audioSize - 4;
-    const int audioY = r.top() + (tabHeight - audioSize) / 2;
+    const int audioY = r.top() + dy + (tabHeight - audioSize) / 2;
     geom.audioIconRect = QRect(audioX, audioY, audioSize, audioSize);
     rightReserved += audioSize + 4;
   } else {
@@ -186,7 +187,7 @@ void TabLayoutModel::computeSubRects(TabGeometry &geom, const QFontMetrics &fm) 
   // Title text
   const int textWidth = std::max(0, r.width() - leftOffset - rightReserved);
   if (textWidth > 5) {
-    geom.textRect = QRect(r.left() + leftOffset, r.top(), textWidth, tabHeight);
+    geom.textRect = QRect(r.left() + leftOffset, r.top() + dy, textWidth, tabHeight);
   } else {
     geom.textRect = QRect();
   }
@@ -404,7 +405,9 @@ QRect TabLayoutModel::computeNewTabButtonRect(int visualTabsRight, const QSize &
   constexpr int kTrailingMargin = 4;
   const int x = std::max(0, std::min(visualTabsRight + 1 + metrics_.newTabButtonGap,
                                      stripSize.width() - btnW - kTrailingMargin));
-  const int y = std::max(0, (stripSize.height() - btnH) / 2);
+  // Level with the tabs' close buttons: the same content offset as the tabs.
+  const int y = std::clamp((stripSize.height() - btnH) / 2 + metrics_.contentTopOffset, 0,
+                           std::max(0, stripSize.height() - btnH));
   return QRect(x, y, btnW, btnH);
 }
 

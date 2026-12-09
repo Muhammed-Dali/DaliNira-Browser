@@ -901,6 +901,91 @@ QJsonObject tabCreated(const QString &tabId, const QString &windowId) {
   return message;
 }
 
+// One loadStarted ... loadFinished pair per load, whichever of the host's
+// top-level progress start/stop (sent at once) and its polled `loading`
+// state (every 200 ms) reports the load first; engine-free, no host.
+void checkLoadSignals() {
+  const QString tabId = QStringLiteral("tab-") + QString(32, QLatin1Char('b'));
+  GeckoSession session;
+  Access::markReady(session);
+  const auto send = [&](const QJsonObject &message) { Access::receive(session, session.generation(), message); };
+  send(tabCreated(tabId, {}));
+  View *view = session.view(tabId);
+  CHECK(view);
+  int started = 0;
+  QList<bool> finished;
+  QObject::connect(view, &View::loadStarted, [&] { ++started; });
+  QObject::connect(view, &View::loadFinished, [&](bool ok) { finished.append(ok); });
+  const auto progress = [&](const char *phase, bool ok = true) {
+    QJsonObject message{{"type", "progress"}, {"tabId", tabId}, {"phase", phase},
+                        {"value", QLatin1String(phase) == QLatin1String("stop") ? 1 : 0}};
+    if (QLatin1String(phase) == QLatin1String("stop")) message.insert("ok", ok);
+    send(message);
+  };
+  const auto state = [&](bool loading, const char *documentId = "d1") {
+    send({{"type", "state"}, {"tabId", tabId}, {"url", "https://load.fake.test/"}, {"title", "Load"},
+          {"loading", loading}, {"documentId", documentId}});
+  };
+
+  // gecko_fake_host's order: the start, a state that never showed `loading`, the stop.
+  progress("start");
+  CHECK(started == 1 && finished.isEmpty());
+  state(false);
+  CHECK(started == 1 && finished.isEmpty());
+  progress("stop");
+  CHECK(started == 1 && finished == QList<bool>{true});
+  // A stop without a load in progress is no second finish.
+  progress("stop");
+  CHECK(finished.size() == 1);
+
+  // The real host's order: start, the polled `loading`, a failed stop, idle state.
+  progress("start");
+  state(true);
+  CHECK(started == 2 && finished.size() == 1);
+  progress("stop", false);
+  CHECK(finished == (QList<bool>{true, false}));
+  state(false);
+  CHECK(started == 2 && finished.size() == 2);
+
+  // A stop around a process switch while the polled state stayed `loading`:
+  // the next start restarts the spinner (it used to stay off).
+  state(true, "d2");
+  CHECK(started == 3);
+  progress("stop");
+  CHECK(finished.size() == 3);
+  progress("start");
+  CHECK(started == 4);
+  state(true, "d3");
+  CHECK(started == 4 && finished.size() == 3);
+  progress("stop");
+  state(false, "d3");
+  CHECK(started == 4 && finished.size() == 4 && finished.last());
+
+  // Fallback: the polled state ends a load whose stop never came (the host
+  // skips the initial about:blank document's start/stop pair).
+  state(true, "d4");
+  CHECK(started == 5);
+  state(false, "d4");
+  CHECK(finished.size() == 5 && finished.last());
+  progress("stop");
+  CHECK(finished.size() == 5);
+
+  // A crash ends the load without a finish from the view (the window clears
+  // its loading UI); the recovered page's idle state is no finish, and the
+  // next load starts afresh.
+  progress("start");
+  state(true, "d5");
+  CHECK(started == 6);
+  send({{"type", "content-crashed"}, {"tabId", tabId}});
+  send({{"type", "recovered"}, {"tabId", tabId}, {"contentPid", 4242}, {"url", "https://load.fake.test/"}});
+  CHECK(!view->isLoading() && finished.size() == 5);
+  progress("start");
+  CHECK(started == 7);
+  progress("stop");
+  CHECK(finished.size() == 6);
+  std::cout << "PASS one loadStarted/loadFinished pair per load (progress and polled state)" << std::endl;
+}
+
 void checkExtensionActionProtocol(const QString &base) {
   const QString tabId = QStringLiteral("tab-") + QString(32, QLatin1Char('a'));
   // Every extension has its own action: the report names it.
@@ -3472,6 +3557,7 @@ int main(int argc, char *argv[]) {
   checkIpcServer(makePrivateDirectory(base + QStringLiteral("/ipc-tests")));
   checkPrivacyDataProtocol(makePrivateDirectory(base + QStringLiteral("/privacy-data-tests")));
   checkCoreProtocol(makePrivateDirectory(base + QStringLiteral("/core-tests")));
+  checkLoadSignals();
   checkContextMenuProtocol(makePrivateDirectory(base + QStringLiteral("/menu-tests")));
   checkFullscreenProtocol(makePrivateDirectory(base + QStringLiteral("/fullscreen-tests")));
   checkWebAppProtocol(makePrivateDirectory(base + QStringLiteral("/webapp-tests")));

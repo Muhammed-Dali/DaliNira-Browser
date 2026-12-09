@@ -88,7 +88,8 @@ void BrowserSidePanelController::updateTabProjection() {
     auto row = tabs_[i].info;
     if (throbber.isThrobberVisible(tabs_[i].view.data()))
       row.icon = TabThrobber::renderThrobberIcon(
-          throbber.frameStep(), panel_->window()->palette(), activeIndex_ == i, panel_->devicePixelRatioF());
+          throbber.frameStep(), panel_->window()->palette(), activeIndex_ == i, panel_->devicePixelRatioF(), 16,
+          throbber.cachedFavicon(tabs_[i].view.data()));  // the ring around this load's favicon, as the tab strip
     for (auto &pin : pins) if (pin.url == tabs_[i].quickAccessUrl) {
       pin.loaded = true;
       pin.active = activeIndex_ == i;
