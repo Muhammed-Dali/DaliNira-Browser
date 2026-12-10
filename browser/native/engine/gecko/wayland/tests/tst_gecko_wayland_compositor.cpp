@@ -198,11 +198,20 @@ bool gtkEdgesExact(const QImage &frame, QSize logical, QString *why) {
   return true;
 }
 
-// Whether a frame shows client content at all (the page's own backing store
-// is black before the first accepted commit).
+// What the page composes where no certified client layer covers it (before
+// the first accepted commit, after a failed or still-pending configure, or
+// for a rejected viewport): the theme's window colour since 9.0.0, read the
+// same way GeckoWaylandPageWindow::render() reads it.
+QColor placeholderColour() {
+  return qGuiApp ? qGuiApp->palette().color(QPalette::Window) : QColor(0, 0, 0);
+}
+
+// Whether a frame shows client content at all (the page shows the
+// placeholder colour before the first accepted commit).
 bool showsContent(const QImage &frame, QSize logical) {
-  return pixelAt(frame, {logical.width() * 0.25, logical.height() * 0.25}) != QColor(0, 0, 0) ||
-         pixelAt(frame, {logical.width() * 0.75, logical.height() * 0.75}) != QColor(0, 0, 0);
+  const QColor placeholder = placeholderColour();
+  return pixelAt(frame, {logical.width() * 0.25, logical.height() * 0.25}) != placeholder ||
+         pixelAt(frame, {logical.width() * 0.75, logical.height() * 0.75}) != placeholder;
 }
 
 quint64 startTimeOf(qint64 pid) {
@@ -2479,7 +2488,7 @@ class TestGeckoWaylandCompositor : public QObject {
     nativeKey(s.page, QEvent::KeyRelease, Qt::Key_A, Qt::NoModifier, 38, 0, QStringLiteral("a"));
     QTest::mouseClick(s.page, Qt::LeftButton, {}, QPoint(100, 100));
     QVERIFY(presentAgain(s.page));
-    QCOMPARE(pixelAt(s.page->presentedFrame(), {100, 100}), kBlack);  // committed, not presented
+    QCOMPARE(pixelAt(s.page->presentedFrame(), {100, 100}), placeholderColour());  // committed, not presented
     QCOMPARE(s.page->inspect().value(QStringLiteral("gate")).toString(), QStringLiteral("closed"));
     if (!intentKept) s.page->focusQt(s.top.get());
     bool ok = false;
@@ -2739,7 +2748,7 @@ class TestGeckoWaylandCompositor : public QObject {
     QCOMPARE(s.page->inspect().value(QStringLiteral("gate")).toString(), QStringLiteral("failed"));
     QVERIFY(!s.page->focusEmbedded());
     QVERIFY(presentAgain(s.page));
-    QCOMPARE(pixelAt(s.page->presentedFrame(), {100, 100}), kBlack);
+    QCOMPARE(pixelAt(s.page->presentedFrame(), {100, 100}), placeholderColour());  // no client pixels
     // Recoverable: presented again (the retry), the page asks again; an ack
     // now opens the gate.
     const int configures = s.page->configuresSent();
@@ -3396,7 +3405,7 @@ class TestGeckoWaylandCompositor : public QObject {
 
   // Item 12: viewport source/destination edge values are rejected (protocol
   // error) or clamped; no presented frame ever shows anything but the
-  // client's colour and the black background.
+  // client's colour and the placeholder (theme window colour) background.
   void viewportValuesRejectedOrClamped_data() {
     QTest::addColumn<QString>("step");
     // mustReject: the viewporter protocol requires an error and
@@ -3421,8 +3430,9 @@ class TestGeckoWaylandCompositor : public QObject {
     QVERIFY(mapRaw(s, QStringLiteral("red")));
     QVERIFY(QTest::qWaitFor([&] { return solid(s.page->presentedFrame(), QSize(400, 300), kRed); }, 5000));
     int badFrames = 0;
+    const QColor background = placeholderColour();
     connect(s.page, &GeckoWaylandPageWindow::framePresented, this, [&](const QImage &frame) {
-      if (!onlyColours(frame, {kRed, kBlack})) ++badFrames;
+      if (!onlyColours(frame, {kRed, background})) ++badFrames;
     });
     s.client.process->write((step + QLatin1Char('\n')).toUtf8());
     QVERIFY(waitEvent(s.client.out, [](const QJsonObject &e) {
@@ -3440,7 +3450,7 @@ class TestGeckoWaylandCompositor : public QObject {
       QCOMPARE(error.value("interface").toString(), QStringLiteral("wp_viewport"));
     }
     QCOMPARE(badFrames, 0);
-    QVERIFY(onlyColours(s.page->presentedFrame(), {kRed, kBlack}));
+    QVERIFY(onlyColours(s.page->presentedFrame(), {kRed, background}));
     finish(s);
   }
 
@@ -4915,6 +4925,98 @@ class TestGeckoWaylandCompositor : public QObject {
     QVERIFY(ok);
     QTRY_VERIFY_WITH_TIMEOUT(!s.page->isAwaitingContentReady(), 3000);
     QCOMPARE(certified(s.page), 1);
+    finish(s);
+  }
+
+  // A tab switch back to a static page: the client painted nothing sealed for
+  // the document after the fence, and has no reason to paint again. The page
+  // asks for a repaint (bounded) instead of freezing until the deadline; the
+  // request never lifts the fence itself.
+  void staticDocumentFenceRequestsRepaint() {
+    Session s;
+    QVERIFY(mapRaw(s)); QVERIFY(presentAgain(s.page));
+    bool ok = false;
+    QVERIFY(runStep(s.client, QStringLiteral("seal-auto on 7"), &ok)); QVERIFY(ok);
+    QVERIFY(runStep(s.client, QStringLiteral("color blue"), &ok)); QVERIFY(ok);
+    QVERIFY(presentAgain(s.page));
+    // A later unsealed frame: the shown buffer is not certified for 7.
+    QVERIFY(runStep(s.client, QStringLiteral("seal-auto off"), &ok)); QVERIFY(ok);
+    QVERIFY(runStep(s.client, QStringLiteral("color red"), &ok)); QVERIFY(ok);
+    QVERIFY(presentAgain(s.page));
+    QSignalSpy requests(s.page, &GeckoWaylandPageWindow::repaintRequested);
+    s.page->armDocumentFence(QStringLiteral("7"));
+    s.page->setDocumentSettled(true);
+    QVERIFY(s.page->isAwaitingContentReady());
+    QTRY_VERIFY_WITH_TIMEOUT(requests.count() >= 1, 2000);
+    QCOMPARE(requests.first().at(0).toString(), QStringLiteral("7"));
+    QVERIFY(s.page->isAwaitingContentReady());     // a request is no authority
+    QCOMPARE(certified(s.page), 0);
+    // The host paints the document again: its sealed frame lifts the fence.
+    QVERIFY(runStep(s.client, QStringLiteral("seal-auto on 7"), &ok)); QVERIFY(ok);
+    QVERIFY(runStep(s.client, QStringLiteral("color green"), &ok)); QVERIFY(ok);
+    QTRY_VERIFY_WITH_TIMEOUT(!s.page->isAwaitingContentReady(), 3000);
+    QCOMPARE(certified(s.page), 1);
+    const int afterLift = requests.count();
+    QTest::qWait(1200);
+    QCOMPARE(requests.count(), afterLift);         // no request once certified
+    finish(s);
+  }
+
+  // High-resolution wheels and touchpads deliver fractions of a notch
+  // (angleDelta 8, 15, 20...). They reach GDK exactly (120 = one notch =
+  // 1.0), not truncated to whole axis units (8 was lost, 20 lost 40 %).
+  void gtkFractionalWheelIsExact() {
+    Session s;
+    const QSize area(400, 300);
+    QVERIFY(mapGtk(s, {}, area));
+    QTest::mouseMove(s.page, QPoint(90, 70));
+    QTest::qWait(100);
+    QTest::mouseMove(s.page, QPoint(100, 80));
+    QVERIFY(waitEvent(s.client.out, [](const QJsonObject &e) { return e.value("ev").toString() == "motion"; }));
+    const auto wheel = [&s](int dy) {
+      QWheelEvent event(QPointF(100, 80), s.page->mapToGlobal(QPointF(100, 80)), QPoint(), QPoint(0, dy),
+                        Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+      QCoreApplication::sendEvent(s.page, &event);
+    };
+    wheel(-8);
+    QVERIFY(waitEvent(s.client.out, [](const QJsonObject &e) {
+      const double dy = e.value("dy").toDouble();
+      return e.value("ev").toString() == "scroll" && dy > 0.06 && dy < 0.075;
+    }));
+    wheel(-20);
+    QVERIFY(waitEvent(s.client.out, [](const QJsonObject &e) {
+      const double dy = e.value("dy").toDouble();
+      return e.value("ev").toString() == "scroll" && dy > 0.16 && dy < 0.17;
+    }));
+    wheel(120);
+    QVERIFY(waitEvent(s.client.out, [](const QJsonObject &e) {
+      const double dy = e.value("dy").toDouble();
+      return e.value("ev").toString() == "scroll" && dy < -0.99 && dy > -1.01;
+    }));
+    finish(s);
+  }
+
+  void unknownDocumentFenceRequestsNoRepaint() {
+    Session s;
+    QVERIFY(mapRaw(s)); QVERIFY(presentAgain(s.page));
+    QSignalSpy requests(s.page, &GeckoWaylandPageWindow::repaintRequested);
+    s.page->armDocumentFence(QString());           // navigation, document unknown
+    s.page->setDocumentSettled(true);
+    QTest::qWait(600);
+    QCOMPARE(requests.count(), 0);
+    finish(s);
+  }
+
+  void repaintRequestsAreBounded() {
+    Session s;
+    QVERIFY(mapRaw(s)); QVERIFY(presentAgain(s.page));
+    QSignalSpy requests(s.page, &GeckoWaylandPageWindow::repaintRequested);
+    s.page->armDocumentFence(QStringLiteral("9"));  // never painted
+    s.page->setDocumentSettled(true);
+    QTRY_VERIFY_WITH_TIMEOUT(requests.count() == 3, 5000);
+    QTest::qWait(2500);
+    QCOMPARE(requests.count(), 3);
+    QVERIFY(s.page->isAwaitingContentReady());
     finish(s);
   }
 };

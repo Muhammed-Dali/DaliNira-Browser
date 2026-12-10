@@ -327,7 +327,8 @@ set(DNG_WL_HOST_SOURCES
   ../gecko_host_process.cpp ../gecko_host_process.h
   ../gecko_runtime.cpp ../gecko_runtime.h
   ../gecko_ipc_server.cpp ../gecko_ipc_server.h
-  ../gecko_session.cpp ../gecko_session.h)
+  ../gecko_session.cpp ../gecko_session.h
+  ../extension_registry.cpp ../extension_registry.h)  # GeckoSession feeds the registry
 add_library(dng_gecko_wayland_host STATIC ${DNG_WL_HOST_SOURCES})
 target_compile_features(dng_gecko_wayland_host PUBLIC cxx_std_20)
 target_include_directories(dng_gecko_wayland_host PUBLIC "${DNG_NATIVE_ROOT}")

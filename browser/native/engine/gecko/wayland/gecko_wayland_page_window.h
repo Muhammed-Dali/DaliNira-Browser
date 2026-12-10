@@ -237,6 +237,11 @@ class GeckoWaylandPageWindow : public QWindow {
   void popupsDismissed();
   void configured(const QSize &size, bool activated);
   void framePresented(const QImage &frame);
+  // A document fence waits for a sealed frame of `documentId` and the client
+  // has painted none: a static page has nothing to paint after a tab switch,
+  // so the embedder asks the host to paint that document again. A request,
+  // never authority: only the resulting sealed commit can lift the fence.
+  void repaintRequested(const QString &documentId);
 
  protected:
   bool event(QEvent *event) override;
@@ -362,6 +367,12 @@ class GeckoWaylandPageWindow : public QWindow {
   // Lifts the readiness fence only for a commit sealed by the host renderer
   // for exactly the fenced page size (dng_frame_seal_v1).
   bool certifyFenceFrom(const Node *n);
+  // A node's current applied buffer already carries a renderer seal for
+  // exactly `documentId` at `targetSize` (painted before the fence was armed
+  // or re-targeted): count that sealed commit as one after the fence.
+  bool adoptPresentedSeal(const QString &documentId, const QSize &targetSize);
+  void scheduleRepaintNudge();
+  static void sendPointerAxis(wl_client *client, quint32 time, quint32 axis, qreal value);
   void liftFence();
   void setContent(Node *node, const QImage &image);
   void releaseContent(const Node *node);
@@ -446,6 +457,9 @@ class GeckoWaylandPageWindow : public QWindow {
   QString fenceDocumentId_;
   QJsonObject lastFenceCheck_; // bounded passive diagnostics; never grants authority
   QTimer fenceTimeoutTimer_;
+  QTimer repaintNudgeTimer_;  // see repaintRequested()
+  int repaintNudges_ = 0;     // requests for the current fence
+  int repaintNudgesSent_ = 0; // all requests (diagnostics)
   int fenceArmedAtCommit_ = 0;
   bool documentSettled_ = true;
   bool fenceRequiresDocument_ = false;  // a navigation fence: certify only for a known document

@@ -29,6 +29,11 @@ struct WaylandReconnectPolicyResult {
 // crashing subsurface reconnect path.
 WaylandReconnectPolicyResult disableUnsafeQtWaylandReconnect();
 
+// Whether Qt's outer Wayland display advertises the global `interfaceName`
+// (one registry round trip on a private event queue; Qt's queue and objects
+// are untouched). False when Qt is not on Wayland.
+bool qtWaylandHasGlobal(const char *interfaceName);
+
 // Detects real outer Wayland compositor disconnection using authoritative
 // libwayland-client error & socket state (wl_display_get_error / POLLERR|POLLHUP|POLLNVAL),
 // NEVER treating screenRemoved / monitor unplug alone as a disconnect.

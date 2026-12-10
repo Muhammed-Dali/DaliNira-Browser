@@ -363,9 +363,11 @@ QProcessEnvironment GeckoHostProcess::environmentFor(const QProcessEnvironment &
       env.insert(QStringLiteral("EGL_PLATFORM"), QStringLiteral("wayland"));
       env.insert(QStringLiteral("MOZ_WEBRENDER"), QStringLiteral("1"));
       env.insert(QStringLiteral("__EGL_VENDOR_LIBRARY_FILENAMES"), mesaManifest);
-      const QString intelVkIcd = QStringLiteral("/usr/share/vulkan/icd.d/intel_icd.json");
-      if (gpuSelectionAllowed(QStringLiteral("VK_DRIVER_FILES"), intelVkIcd))
-        env.insert(QStringLiteral("VK_DRIVER_FILES"), intelVkIcd);
+      const QString vkIcd = config.gpuDriver == QLatin1String("amdgpu")
+                                ? QStringLiteral("/usr/share/vulkan/icd.d/radeon_icd.json")
+                                : QStringLiteral("/usr/share/vulkan/icd.d/intel_icd.json");
+      if (gpuSelectionAllowed(QStringLiteral("VK_DRIVER_FILES"), vkIcd))
+        env.insert(QStringLiteral("VK_DRIVER_FILES"), vkIcd);
     }
   } else {
     if (env.value(QStringLiteral("DISPLAY")).isEmpty()) {

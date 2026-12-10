@@ -2,6 +2,20 @@
 
 All notable release-facing changes to DaliNira Browser are documented here.
 
+## [9.1.2] - 2026-12-10
+
+### Changed
+
+- Native Wayland: pages are drawn by the graphics card (Intel and AMD, through Mesa) when it can be used, and by the processor otherwise. `DALINIRA_NATIVE_WAYLAND_GPU=0` keeps the processor path.
+- Native Wayland: dragging a tab out of a window, or a window by its only tab, moves the window with the pointer; dropping it on a tab strip makes it a tab again (needs a compositor with xdg-toplevel-drag, e.g. KDE Plasma 6.1 or later).
+
+### Fixed
+
+- Mouse wheel and touchpad scrolling was uneven on native Wayland: small wheel steps were lost.
+- A tab you came back to could stay frozen until reloaded on native Wayland.
+- The tab search button in a window made by dragging a tab out showed a box of squares instead of its arrow.
+- Dragging a tab across DaliNira windows on native Wayland showed a forbidden cursor instead of the move/hand cursor.
+
 ## [9.1.1] - 2026-12-10
 
 ### Added

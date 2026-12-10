@@ -99,6 +99,11 @@ export class DaliNiraPageChild extends JSWindowActorChild {
       }
       return { state, documentId };
     }
+    if (message.name === "Page:Repaint") {
+      // A full paint (new display list) and composite of this document.
+      win.windowUtils.updateLayerTree();
+      return { documentId };
+    }
     if (message.name === "Page:LifecycleTest" && Services.env.get("DNG_TEST_INPUT") === "1") {
       if (win.document.documentElement.dataset.dngFixture !== "lifecycle") throw new Error("invalid-argument");
       return { ticks: Number(win.document.getElementById("lifecycle-ticks").textContent), url: win.location.href,

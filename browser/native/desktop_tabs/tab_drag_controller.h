@@ -53,6 +53,11 @@ class TabDragController : public QObject {
   // setDetachedWindowFactory. Without it, the detached window will be empty.
   void setDetachTransferDelegate(DetachedTabWindowController::DetachTransferDelegate delegate);
 
+  // Wayland: the compositor offers xdg_toplevel_drag_v1, so a window can be
+  // attached to a drag-and-drop session and follows the pointer (Chrome's
+  // tab dragging on Wayland). Without it the window is moved by the
+  // compositor (startSystemMove) and re-attaching is by dragging its tab.
+  void setWaylandWindowFollowDrag(bool supported) { waylandWindowFollow_ = supported; }
   void setTabTransferDelegate(TabTransferDelegate delegate) { transferDelegate_ = std::move(delegate); }
   void setTabMoveDelegate(TabMoveDelegate delegate) { moveDelegate_ = std::move(delegate); }
 
@@ -108,6 +113,23 @@ class TabDragController : public QObject {
   // once it is exposed, then completes the drag as a detached window.
   void waylandSystemMoveWhenExposed(QWidget *window, quint64 sessionId, int attempt);
   void cancelDrag(bool restoreFocus = true);
+  // Wayland: a window can neither learn where it is nor follow the pointer
+  // outside itself, so moving a window's only tab onto another window's strip
+  // is a drag-and-drop session (wl_data_device) with DaliNira's private MIME
+  // type: the strip under the pointer receives the drop in its own
+  // coordinates. Ends the drag (attached, or the window stays where it is).
+  // attachWindow (may be null): the window that follows the pointer during
+  // the drag (xdg_toplevel_drag), held at offsetInWindow under the pointer.
+  void runWaylandTabDrop(QWidget *attachWindow, const QPoint &offsetInWindow);
+  // Tear-off: once the new window is configured, its drag starts with it
+  // attached (an unmapped toplevel cannot follow the pointer).
+  void waylandDragWhenExposed(QWidget *window, quint64 sessionId, int attempt);
+  bool handleWaylandDropEvent(QObject *watched, QEvent *event);
+  bool waylandWindowFollow_ = false;
+  bool waylandDnd_ = false;
+  QPointer<QWidget> waylandDropWindow_;
+  QPointer<TabStripWidget> waylandDropStrip_;
+  QPoint waylandDropPos_;
   bool finishingDrag_ = false;
   void cleanUpCursorState();
   bool resolveDraggedTab();

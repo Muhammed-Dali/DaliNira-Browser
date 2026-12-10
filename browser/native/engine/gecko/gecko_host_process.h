@@ -59,6 +59,10 @@ class GeckoHostProcess : public QObject {
     QString tokenFile;     // GeckoIpcServer
     Display display = Display::X11;
     QString privateWaylandDisplay;  // absolute socket, private owned directory
+    // GPU Wayland mode: the kernel driver of the render node the compositor
+    // imports from (i915, xe, amdgpu); the host's Vulkan is pinned to the
+    // matching Mesa driver so it never enumerates (and wakes) another GPU.
+    QString gpuDriver;
     // The Gecko profile to keep across launches: created private (0700), or
     // an existing private directory of this user. Empty: a fresh profile in
     // the run directory. Its user.js is DaliNira's (marked) and rewritten at

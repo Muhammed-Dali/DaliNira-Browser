@@ -794,7 +794,10 @@ void BrowserWindow::setupUi() {
   // Tab Search Button (Chrome top-left)
   tabSearchBtn_ = new QToolButton(topBar_);
   tabSearchBtn_->setObjectName(QStringLiteral("tabSearchBtn"));
-  tabSearchBtn_->setText(QString::fromUtf8("⌵"));
+  // Vector icon rather than the "⌵" text glyph so it does not depend on font coverage.
+  tabSearchBtn_->setIcon(BrowserIcons::tintedIcon(BrowserIcon::ChevronDown, QColor(0xc4, 0xc7, 0xc5),
+                                                  QColor(0xfb, 0xfb, 0xfe), QColor(0x80, 0x84, 0x88)));
+  tabSearchBtn_->setIconSize(QSize(16, 16));
   tabSearchBtn_->setToolTip(shortcutTooltip(QStringLiteral("toolbar.search_tabs"), QStringLiteral("tabs.search")));
   // 28 px wide, the bar's full height: the style sheet's margins place the
   // 28 px square level with the tab bodies, as Chrome.
@@ -7231,7 +7234,7 @@ bool BrowserWindow::isCurrentTabNewTab() const {
   const int idx = tabStrip_ ? tabStrip_->currentIndex() : -1;
   if (idx < 0 || idx >= tabs_.size()) return false;
   const auto &info = tabs_[idx];
-  if (info.isInternal) return false;
+  if (info.isInternal && !info.isTransferProxy) return false;
 
   // If the target or pending tab URL is set and is NOT a new tab URL, it cannot be a new tab.
   if (!info.url.isEmpty() && !isNewTabUrl(info.url)) {

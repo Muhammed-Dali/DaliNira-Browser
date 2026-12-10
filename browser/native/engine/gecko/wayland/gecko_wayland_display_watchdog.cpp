@@ -6,8 +6,41 @@
 #include <cstring>
 #include <poll.h>
 #include <wayland-client-core.h>
+#include <wayland-client-protocol.h>
 
 namespace dalinira::engine::wayland {
+
+bool qtWaylandHasGlobal(const char *interfaceName) {
+  if (!qGuiApp || !interfaceName) return false;
+  auto *wlApp = qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>();
+  wl_display *display = wlApp ? wlApp->display() : nullptr;
+  if (!display) return false;
+  wl_event_queue *queue = wl_display_create_queue(display);
+  if (!queue) return false;
+  auto *wrapper = static_cast<wl_display *>(wl_proxy_create_wrapper(display));
+  if (!wrapper) {
+    wl_event_queue_destroy(queue);
+    return false;
+  }
+  wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(wrapper), queue);
+  wl_registry *registry = wl_display_get_registry(wrapper);
+  struct Search {
+    const char *name;
+    bool found = false;
+  } search{interfaceName};
+  static const wl_registry_listener listener = {
+      [](void *data, wl_registry *, uint32_t, const char *interface, uint32_t) {
+        auto *s = static_cast<Search *>(data);
+        if (interface && !std::strcmp(interface, s->name)) s->found = true;
+      },
+      [](void *, wl_registry *, uint32_t) {}};
+  bool ok = registry && wl_registry_add_listener(registry, &listener, &search) == 0;
+  if (ok) ok = wl_display_roundtrip_queue(display, queue) >= 0;
+  if (registry) wl_registry_destroy(registry);
+  wl_proxy_wrapper_destroy(wrapper);
+  wl_event_queue_destroy(queue);
+  return ok && search.found;
+}
 
 WaylandReconnectPolicyResult disableUnsafeQtWaylandReconnect() {
   WaylandReconnectPolicyResult res;

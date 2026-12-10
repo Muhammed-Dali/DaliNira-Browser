@@ -205,6 +205,9 @@ void standardModes() {
   // Default mode: the existing New Tab only behavior.
   w.controller->update(BookmarkBarMode::NewTabOnly, true, false);
   assert(w.state() == BookmarkBarPresentation::Docked && !w.bar->isHidden() && w.inLayout());
+  // A bar that started hidden must already sit under the navigation bar on
+  // first show — never transiently at (0, 0) over the top bar before layout.
+  assert(w.bar->y() >= w.nav->geometry().bottom() + 1);
   const QRect pageWithBar = w.pages->geometry();
   w.controller->update(BookmarkBarMode::NewTabOnly, false, false);
   assert(w.state() == BookmarkBarPresentation::Hidden && w.bar->isHidden() && w.inLayout());

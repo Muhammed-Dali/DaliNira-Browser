@@ -413,7 +413,8 @@ const DngTabs = (() => {
           extension_sidebar: ["tabId", "extensionId", "open"],
           ...(DngDisplays.enabled ? { create_window: ["windowId", "tag", ...(DngDisplays.privateWindows ? ["private"] : [])],
             close_window: ["windowId", "documents", "discard"] } : {}),
-          ...(DngDisplays.embedded ? { present_window: ["windowId", ...(DngDisplays.embeddedSize ? ["width", "height"] : [])] } : {}),
+          ...(DngDisplays.embedded ? { present_window: ["windowId", ...(DngDisplays.embeddedSize ? ["width", "height"] : [])],
+            repaint: ["tabId", "documentId"] } : {}),
           ...(DngDisplays.tabMove ? { move_tab: ["tabId", "windowId", "documentId", "activate"],
             ...(DngKeys.testInput ? { test_move_fault: ["tabId", "fault"] } : {}) } : {}),
           ...(DngNetwork.enabled ? { network_response: ["tabId", "networkId", "action", "redirectUrl"] } : {}),
@@ -766,6 +767,20 @@ const DngTabs = (() => {
           if (msg.active) await DngLifecycle.resume(t);
           ipcReportState(pageState(t.browser), t);
           break;
+        case "repaint": {
+          // The embedder waits for a frame the renderer sealed for this
+          // document (a tab switch, a navigation) and none came: a static
+          // page has nothing to paint. Paint the document and the display
+          // window again; the composite carries a fresh seal. Changes nothing
+          // the page can observe.
+          if (msg.documentId !== documentId(t)) throw Error("stale-document");
+          if (!isActive(t) || t.presented === false) throw Error("tab-busy");
+          const wg = t.browser.browsingContext?.currentWindowGlobal;
+          if (wg?.isCurrentGlobal)
+            await wg.getActor("DaliNiraPage").sendQuery("Page:Repaint", { documentId: msg.documentId }).catch(() => {});
+          try { t.display.window.windowUtils.updateLayerTree(); } catch (e) {}
+          break;
+        }
         // <dng-test-hooks>
         case "test_lifecycle": response.data = await DngLifecycle.test(t, msg); break;
         case "test_lifecycle_case": response.data = await DngLifecycle.testCase(t, msg); break;

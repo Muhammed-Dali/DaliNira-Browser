@@ -33,7 +33,22 @@ QImage composeFrame(const QSize &deviceSize, qreal dpr, const std::vector<FrameL
   QImage frame(deviceSize, QImage::Format_ARGB32_Premultiplied);
   if (frame.isNull()) return {};
   frame.setDevicePixelRatio(dpr);
-  frame.fill(background.isValid() ? background : QColor(Qt::black));
+  // The usual frame is one opaque layer copied 1:1 over the whole page: every
+  // pixel is written by that layer, so filling the frame first was a wasted
+  // full-frame pass. Only that exact case skips it (no scaling, no offset,
+  // no alpha), so no uninitialized pixel can ever be published.
+  const FrameLayer *first = nullptr;
+  for (const FrameLayer &layer : layers)
+    if (!layer.image.isNull() && !layer.source.isEmpty() && !layer.target.isEmpty()) {
+      first = &layer;
+      break;
+    }
+  const bool coveredOpaque1to1 =
+      first && first->image.format() == QImage::Format_RGB32 && first->image.size() == deviceSize &&
+      first->source == QRectF(first->image.rect()) &&
+      first->target == QRectF(QPointF(), QSizeF(deviceSize) / dpr) &&
+      QSizeF(deviceSize) / dpr * dpr == QSizeF(deviceSize);
+  if (!coveredOpaque1to1) frame.fill(background.isValid() ? background : QColor(Qt::black));
   QPainter painter(&frame);
   painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
   for (const FrameLayer &layer : layers) {

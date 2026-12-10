@@ -169,7 +169,7 @@ void BookmarkBarController::update(BookmarkBarMode mode, bool newTabActive, bool
   if (next != presentation_) {
     applyPresentation(next);
   } else if (bar_ && (next == BookmarkBarPresentation::Docked || next == BookmarkBarPresentation::Hidden)) {
-    bar_->setVisible(next == BookmarkBarPresentation::Docked);
+    setDockedVisible(next == BookmarkBarPresentation::Docked);
   }
 }
 
@@ -190,7 +190,7 @@ void BookmarkBarController::applyPresentation(BookmarkBarPresentation next) {
     case BookmarkBarPresentation::Docked:
       stopSlide();
       if (!docked_) dock();
-      bar_->setVisible(next == BookmarkBarPresentation::Docked);
+      setDockedVisible(next == BookmarkBarPresentation::Docked);
       refreshApplicationFilter();
       break;
     case BookmarkBarPresentation::FloatingCollapsed:
@@ -212,6 +212,38 @@ void BookmarkBarController::applyPresentation(BookmarkBarPresentation next) {
       break;
   }
   if (next != previous) emit presentationChanged(next);
+}
+
+void BookmarkBarController::setDockedVisible(bool visible) {
+  if (!bar_) return;
+  if (!visible) {
+    bar_->setVisible(false);
+    return;
+  }
+  const bool wasHidden = bar_->isHidden();
+  if (dockLayout_ && dockParent_) {
+    const int barIndex = dockLayout_->indexOf(bar_);
+    if (barIndex >= 0) {
+      // A bar that started hidden has never been laid out by dockLayout_, so
+      // its default geometry sits at (0, 0) over the top bar / tab-search
+      // button. Place it at its docked row before showing it so it never
+      // paints at (0, 0) ahead of the queued LayoutRequest.
+      int y = 0;
+      for (int i = 0; i < barIndex; ++i) {
+        if (QWidget *w = dockLayout_->itemAt(i)->widget(); w && !w->isHidden())
+          y = qMax(y, w->geometry().bottom() + 1);
+      }
+      const int width = dockParent_->width() > 0 ? dockParent_->width() : bar_->width();
+      const int height = bar_->height() > 0 ? bar_->height() : bar_->sizeHint().height();
+      if (wasHidden || bar_->y() < y) {
+        bar_->setGeometry(0, y, width, height);
+      }
+    }
+  }
+  bar_->setVisible(true);
+  if (wasHidden && dockLayout_ && dockParent_ && dockParent_->isVisible()) {
+    dockLayout_->activate();
+  }
 }
 
 void BookmarkBarController::dock() {

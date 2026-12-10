@@ -47,6 +47,21 @@ class TestWaylandFrame : public QObject {
     QCOMPARE(frame.pixelColor(0, 0), QColor(Qt::red));
     QCOMPARE(frame.pixelColor(frame.width()-1, frame.height()-1), QColor(Qt::black));
   }
+  // An opaque full-page 1:1 layer (no background pass) and its near misses
+  // (offset by one pixel, translucent): every pixel is defined either way.
+  void opaqueFullLayerAndNearMisses() {
+    QImage opaque(8, 8, QImage::Format_RGB32); opaque.fill(Qt::blue);
+    auto frame = composeFrame(QSize(8, 8), 1, {{opaque, QRectF(0, 0, 8, 8), QRectF(0, 0, 8, 8)}}, Qt::green);
+    QVERIFY(!frame.isNull());
+    for (int y = 0; y < 8; ++y)
+      for (int x = 0; x < 8; ++x) QCOMPARE(frame.pixelColor(x, y), QColor(Qt::blue));
+    frame = composeFrame(QSize(8, 8), 1, {{opaque, QRectF(0, 0, 8, 8), QRectF(1, 0, 8, 8)}}, Qt::green);
+    QCOMPARE(frame.pixelColor(0, 0), QColor(Qt::green));
+    QCOMPARE(frame.pixelColor(1, 0), QColor(Qt::blue));
+    QImage translucent(8, 8, QImage::Format_ARGB32_Premultiplied); translucent.fill(Qt::transparent);
+    frame = composeFrame(QSize(8, 8), 1, {{translucent, QRectF(0, 0, 8, 8), QRectF(0, 0, 8, 8)}}, Qt::green);
+    QCOMPARE(frame.pixelColor(3, 3), QColor(Qt::green));
+  }
 };
 QTEST_APPLESS_MAIN(TestWaylandFrame)
 #include "tst_gecko_wayland_frame.moc"

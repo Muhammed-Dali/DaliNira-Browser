@@ -137,6 +137,7 @@ class BookmarkBarController : public QObject {
 
  private:
   void applyPresentation(BookmarkBarPresentation next);
+  void setDockedVisible(bool visible);
   void dock();
   void undock();
   void setFloatingStyle(bool floating);

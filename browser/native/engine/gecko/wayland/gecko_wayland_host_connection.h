@@ -20,6 +20,11 @@ class GeckoWaylandHostConnection final : public QObject, public GeckoNativeDispl
     int maxDescendantDepth = 2;  // JailedHost: depth in [1..8]
     bool brokerClipboard = true; // false for Tor: inert wl_data_device_manager
     bool allowGpu = true;        // false for Tor: software WebRender + SHM Frame Seal v1 only
+    // The product default: an Intel GPU launch whose GPU cannot be used here
+    // (no Intel render node, no dma-buf formats, no Mesa EGL manifest, a
+    // build without GPU support) launches in the software mode instead of
+    // failing. Explicit GPU requests (tests, diagnostics) keep failing.
+    bool gpuFallbackToSoftware = false;
     QString directoryPrefix = QStringLiteral("w-");
   };
   explicit GeckoWaylandHostConnection(QString privateRoot, Mode mode = Mode::NativeWayland);
@@ -42,6 +47,8 @@ class GeckoWaylandHostConnection final : public QObject, public GeckoNativeDispl
   bool isOuterDisplayLost() const noexcept { return outerDisplayLost_; }
   GeckoWaylandCompositor *compositor() { return &compositor_; }
   GeckoWaylandGpuDevice *gpuDevice() const { return gpuDevice_.get(); }
+  // Why the last GPU launch fell back to software (empty: it did not).
+  QString gpuFallbackReason() const { return gpuFallbackReason_; }
   QString socketPath() const { return compositor_.socketPath(); }
 
  signals:
@@ -56,6 +63,8 @@ class GeckoWaylandHostConnection final : public QObject, public GeckoNativeDispl
   int maxDescendantDepth_ = 2;
   bool brokerClipboard_ = true;
   bool allowGpu_ = true;
+  bool gpuFallbackToSoftware_ = false;
+  QString gpuFallbackReason_;
   QString directoryPrefix_ = QStringLiteral("w-");
   std::unique_ptr<QTemporaryDir> directory_;
   std::unique_ptr<GeckoWaylandGpuDevice> gpuDevice_;

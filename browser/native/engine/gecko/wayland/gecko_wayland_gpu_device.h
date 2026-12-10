@@ -25,8 +25,17 @@ class GeckoWaylandGpuDevice final : public QObject {
   explicit GeckoWaylandGpuDevice(QObject *parent=nullptr);
   ~GeckoWaylandGpuDevice() override;
   static int openIntelRenderNode(QString *why=nullptr);
+  // The Mesa render node to use: Intel (i915, xe) first, then AMD (amdgpu,
+  // the firmware's primary display first: an APU before a discrete card).
+  // NVIDIA nodes are never opened (no waking a discrete GPU, and its
+  // proprietary EGL is not the Mesa stack the host is pinned to).
+  // *driver: the kernel driver name of the returned node.
+  static int openPreferredRenderNode(QString *why=nullptr, QString *driver=nullptr);
+  static bool supportedDriver(const QByteArray &kernelDriver);
   bool initializeFromRenderFd(int borrowedFd, QString *why=nullptr);
   bool initializeIntelRenderNode(QString *why=nullptr);
+  bool initializePreferredRenderNode(QString *why=nullptr);
+  QString driverName() const;  // kernel driver of the initialized node
   bool isInitialized() const;
   quint64 renderNodeDevice() const;
   QString rendererName() const;

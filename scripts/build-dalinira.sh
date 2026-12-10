@@ -30,6 +30,9 @@ case "${DALINIRA_NATIVE_WAYLAND:-1}" in
   *) echo "DALINIRA_NATIVE_WAYLAND must be 0 or 1" >&2; exit 2 ;;
 esac
 configure_args=("-DDALINIRA_NATIVE_WAYLAND_PREVIEW=$native_wayland_preview")
+# GPU rendering for the native Wayland transport (the default at run time when
+# built; software fallback when the GPU cannot be used).
+if [ "$native_wayland_preview" = ON ]; then configure_args+=("-DDALINIRA_NATIVE_WAYLAND_GPU=ON"); fi
 # Without an explicit runtime, keep the one this build directory already uses;
 # when there is none or it is gone (a fresh clone, a reinstalled system), use
 # the reviewed release runtime from packaging/gecko-runtime.pin.

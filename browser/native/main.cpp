@@ -443,9 +443,17 @@ int main(int argc, char *argv[]) {
     if (checkDisplayTransport) std::printf("Display fallback: %s\n", kFallbackNote);
   }
   bool useNativeWaylandGpu = false;
+  // GPU rendering is the default in GPU builds: software WebRender plus the
+  // per-frame SHM copies made scrolling heavy. DALINIRA_NATIVE_WAYLAND_GPU=0
+  // forces software; =1 requires the GPU (no fallback, for diagnostics);
+  // unset uses the GPU when it can and falls back to software otherwise.
+  bool nativeWaylandGpuFallback = false;
 #if defined(DALINIRA_NATIVE_WAYLAND_PREVIEW) && defined(DALINIRA_NATIVE_WAYLAND_GPU)
-  useNativeWaylandGpu =
-      useNativeWayland && qEnvironmentVariable("DALINIRA_NATIVE_WAYLAND_GPU") == QLatin1String("1");
+  {
+    const QString gpuChoice = qEnvironmentVariable("DALINIRA_NATIVE_WAYLAND_GPU");
+    useNativeWaylandGpu = useNativeWayland && gpuChoice != QLatin1String("0");
+    nativeWaylandGpuFallback = gpuChoice != QLatin1String("1");
+  }
 #endif
   const QString transportSummary =
       QStringLiteral("Display transport: Qt=%1 Gecko selected=%2")
@@ -454,6 +462,18 @@ int main(int argc, char *argv[]) {
                                                        : QStringLiteral("wayland (software preview)"))
                                 : dalinira::engine::activeDisplayBackend());
   qInfo().noquote() << transportSummary;
+#ifdef DALINIRA_NATIVE_WAYLAND_PREVIEW
+  // Chrome-style window dragging by the tab on Wayland needs the compositor's
+  // xdg_toplevel_drag_v1 (KWin 6.1+, recent Mutter/wlroots).
+  if (QGuiApplication::platformName().startsWith(QLatin1String("wayland")) &&
+      qEnvironmentVariable("DALINIRA_TAB_WINDOW_DRAG") != QLatin1String("0")) {
+    const bool follow = dalinira::engine::wayland::qtWaylandHasGlobal("xdg_toplevel_drag_manager_v1");
+    dalinira::desktop_tabs::TabDragController::instance().setWaylandWindowFollowDrag(follow);
+    qInfo().noquote() << "Tab window dragging:"
+                      << (follow ? "xdg_toplevel_drag (window follows the pointer)"
+                                 : "compositor move (no xdg_toplevel_drag)");
+  }
+#endif
   if (checkDisplayTransport) std::printf("%s\n", qPrintable(transportSummary));
   dalinira::application_identity::apply();
   app.setApplicationVersion(QStringLiteral(DALINIRA_BROWSER_VERSION));
@@ -466,8 +486,11 @@ int main(int argc, char *argv[]) {
     geckoConfig.display = useNativeWaylandGpu
                               ? dalinira::engine::GeckoHostProcess::Display::IntelGpuWaylandPrototype
                               : dalinira::engine::GeckoHostProcess::Display::SoftwareWaylandPrototype;
-    waylandConnection = std::make_shared<dalinira::engine::wayland::GeckoWaylandHostConnection>(
-        QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation));
+    dalinira::engine::wayland::GeckoWaylandHostConnection::Config connectionConfig;
+    connectionConfig.privateRoot = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    connectionConfig.gpuFallbackToSoftware = nativeWaylandGpuFallback;
+    waylandConnection =
+        std::make_shared<dalinira::engine::wayland::GeckoWaylandHostConnection>(std::move(connectionConfig));
     geckoConfig.nativeDisplay = waylandConnection;
   }
 #endif

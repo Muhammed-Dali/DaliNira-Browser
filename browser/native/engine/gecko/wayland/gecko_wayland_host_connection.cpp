@@ -26,6 +26,7 @@ GeckoWaylandHostConnection::GeckoWaylandHostConnection(Config config)
       maxDescendantDepth_(config.maxDescendantDepth),
       brokerClipboard_(config.brokerClipboard),
       allowGpu_(config.allowGpu),
+      gpuFallbackToSoftware_(config.gpuFallbackToSoftware),
       directoryPrefix_(config.directoryPrefix.isEmpty() ? QStringLiteral("w-") : std::move(config.directoryPrefix)) {}
 std::shared_ptr<GeckoWaylandHostConnection> GeckoWaylandHostConnection::createTorJailedSoftware(
     QString privateRoot, QString expectedExecutable, Mode mode, int maxDescendantDepth) {
@@ -60,7 +61,8 @@ bool GeckoWaylandHostConnection::platformUsable(QString *why) const {
 }
 bool GeckoWaylandHostConnection::prepareLaunch(GeckoHostProcess::Config &launch, quint64 generation, QString *why) {
   const bool softwareMode = launch.display == GeckoHostProcess::Display::SoftwareWaylandPrototype;
-  const bool intelGpuMode = launch.display == GeckoHostProcess::Display::IntelGpuWaylandPrototype;
+  bool intelGpuMode = launch.display == GeckoHostProcess::Display::IntelGpuWaylandPrototype;
+  gpuFallbackReason_.clear();
   if (compositor_.isRunning() || generation == 0 || (!softwareMode && !intelGpuMode)) {
     if (why) *why = QStringLiteral("native transport is busy or the launch mode/generation is invalid");
     return false;
@@ -94,21 +96,45 @@ bool GeckoWaylandHostConnection::prepareLaunch(GeckoHostProcess::Config &launch,
     activeExpectedExecutable_ = pinnedCanon;
   }
   if (intelGpuMode) {
+    QString gpuWhy;
+    bool gpuReady = false;
 #if defined(DALINIRA_NATIVE_WAYLAND_GPU)
     auto gpu = std::make_unique<GeckoWaylandGpuDevice>();
-    if (!gpu->initializeIntelRenderNode(why)) return false;
-    auto importer = std::make_unique<GpuImportDevice>(gpu.get());
-    options.policy = AdmissionPolicy::HostAndGlxtestChild;
-    options.dmabuf.enabled = true;
-    options.dmabuf.formats = gpu->formats();
-    options.dmabuf.mainDevice = gpu->renderNodeDevice();
-    gpuDevice_ = std::move(gpu);
-    importDevice_ = std::move(importer);
-    compositor_.setDmabufImportDevice(importDevice_.get());
+    // The host's EGL is pinned to the system Mesa vendor (environmentFor):
+    // without it the GPU launch could only fail later, after this point.
+    const QString mesaManifest = QStringLiteral("/usr/share/glvnd/egl_vendor.d/50_mesa.json");
+    if (!GeckoHostProcess::gpuSelectionAllowed(QStringLiteral("__EGL_VENDOR_LIBRARY_FILENAMES"), mesaManifest)) {
+      gpuWhy = QStringLiteral("no verified root-owned system Mesa EGL manifest");
+    } else if (gpu->initializePreferredRenderNode(&gpuWhy)) {
+      launch.gpuDriver = gpu->driverName();
+      qInfo().noquote() << "gecko-wayland: GPU rendering on" << gpu->rendererName() << "(" + launch.gpuDriver + ")";
+      auto importer = std::make_unique<GpuImportDevice>(gpu.get());
+      options.policy = AdmissionPolicy::HostAndGlxtestChild;
+      options.dmabuf.enabled = true;
+      options.dmabuf.formats = gpu->formats();
+      options.dmabuf.mainDevice = gpu->renderNodeDevice();
+      gpuDevice_ = std::move(gpu);
+      importDevice_ = std::move(importer);
+      compositor_.setDmabufImportDevice(importDevice_.get());
+      gpuReady = true;
+    }
 #else
-    if (why) *why = QStringLiteral("native Wayland GPU support is not enabled in this build");
-    return false;
+    gpuWhy = QStringLiteral("native Wayland GPU support is not enabled in this build");
 #endif
+    if (!gpuReady) {
+      if (!gpuFallbackToSoftware_) {
+        if (why) *why = gpuWhy;
+        return false;
+      }
+      // Same transport, same frame seals, SHM buffers only: what the software
+      // mode always was. The page windows see no import device and present
+      // with the raster path.
+      gpuFallbackReason_ = gpuWhy.isEmpty() ? QStringLiteral("GPU unavailable") : gpuWhy;
+      qWarning().noquote() << "gecko-wayland: GPU rendering unavailable (" + gpuFallbackReason_ +
+                                  "); using software rendering";
+      launch.display = GeckoHostProcess::Display::SoftwareWaylandPrototype;
+      intelGpuMode = false;
+    }
   }
   directory_ = std::make_unique<QTemporaryDir>(root_ + QLatin1Char('/') + directoryPrefix_ + QStringLiteral("XXXXXX"));
   if (!directory_->isValid()) {

@@ -20,6 +20,7 @@ const DngIpc = (() => {
   const MAX_FRAME = 64 * 1024;
   const COMMANDS = new Set(["present_window", "save_link", "print_pdf", "print_document", "snapshot", "set_muted", "set_cookie_policy", "set_preferences", "create_window", "close_window", "move_tab", "network_response", "worker_network_response", "set_privacy_policy", "clear_site_data", "get_site_data_usage", "clear_browsing_data", "set_zoom", "find", "find_clear", "permission_response", "load_internal_page", "internal_state", "internal_suggestions", "commit_internal_action", "retire_internal", "load", "back", "forward", "reload", "stop", "shutdown", "create_tab", "close_tab", "activate_tab", "load_url", "list_tabs", "cancel_request", "recover_tab", "set_shortcuts",
     "request_context_menu", "context_menu_edit", "web_app_icon", "exit_fullscreen", "page_operation", "configure_audio", "set_lifecycle", "set_view_active", "set_inactive_media", "fill_login",
+    "repaint",
     "extension_action_click", "extension_action_dismiss", "extension_update_install", "extension_manage_ubo", "extensions_list", "extension_manage",
     "extension_install_prepare", "extension_install_commit", "extension_install_answer", "extension_policy",
     "extension_theme_images",

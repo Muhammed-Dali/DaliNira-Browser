@@ -48,6 +48,7 @@
 #include <QInputMethod>
 #include <QInputMethodEvent>
 #include <QInputMethodQueryEvent>
+#include <iterator>
 #include "gecko_wayland_frame.h"
 
 // wl_shm formats are little-endian words; QImage's ARGB32/RGB32 are native
@@ -58,6 +59,8 @@
 #endif
 
 namespace dalinira::engine::wayland {
+
+Q_DECLARE_LOGGING_CATEGORY(lcWlTabFrames)
 
 // The page's wl_output. Its global is identified for the compositor's global
 // filter (visible only to clients of the page's host); see
@@ -192,6 +195,15 @@ GeckoWaylandPageWindow::GeckoWaylandPageWindow(
     for (const auto &n : nodes_) setContent(n.get(), QImage());
     frame_ = QImage();
     scheduleRender();
+  });
+  connect(&repaintNudgeTimer_, &QTimer::timeout, this, [this] {
+    if (!awaitingContentReady_ || fenceDocumentId_.isEmpty() || stale_ || presentationFailed_ || !isExposed())
+      return;  // exposeEvent schedules again
+    ++repaintNudges_;
+    ++repaintNudgesSent_;
+    qCInfo(lcWlTabFrames) << "repaint requested for document" << fenceDocumentId_ << "attempt" << repaintNudges_;
+    emit repaintRequested(fenceDocumentId_);
+    scheduleRepaintNudge();
   });
   dmabufPollTimer_.setInterval(4);
   connect(&dmabufPollTimer_, &QTimer::timeout, this, &GeckoWaylandPageWindow::pollDmabufImport);
@@ -1462,6 +1474,7 @@ bool GeckoWaylandPageWindow::certifyFenceFrom(const Node *n) {
 
 void GeckoWaylandPageWindow::liftFence() {
   fenceTimeoutTimer_.stop();
+  repaintNudgeTimer_.stop();
   awaitingContentReady_ = false;
   retainedDropped_ = false;
   fenceRequiresDocument_ = false;
@@ -1554,6 +1567,7 @@ void GeckoWaylandPageWindow::attachToplevel(QWaylandXdgToplevel *toplevel,
 
 void GeckoWaylandPageWindow::detachSurface(const QString &why) {
   fenceTimeoutTimer_.stop();
+  repaintNudgeTimer_.stop();
   dropDmabufImport();
   dismissPopups(0);
   if (dragActive()) compositor_->clipboard()->dragCancel();
@@ -1619,6 +1633,7 @@ void GeckoWaylandPageWindow::markOuterDisplayLost(const QString &reason) {
   stale_ = true;
   ackTimer_.stop();
   fenceTimeoutTimer_.stop();
+  repaintNudgeTimer_.stop();
   dmabufPollTimer_.stop();
   if (watchedTop_) {
     watchedTop_->removeEventFilter(this);
@@ -2046,6 +2061,7 @@ bool GeckoWaylandPageWindow::event(QEvent *event) {
     // paint): exposeEvent restarts it.
     if (awaitingContentReady_) {
       fenceTimeoutTimer_.stop();
+      repaintNudgeTimer_.stop();
       for (const auto &n : nodes_) setContent(n.get(), QImage());
       frame_ = QImage();
       reconfigureOnExpose_ = true;
@@ -2084,6 +2100,7 @@ void GeckoWaylandPageWindow::exposeEvent(QExposeEvent *) {
         reconfigureOnExpose_ = false;
         sendConfigure(true);
       }
+      if (!repaintNudgeTimer_.isActive()) scheduleRepaintNudge();
     } else {
       reconfigureOnExpose_ = false;
     }
@@ -2147,35 +2164,11 @@ void GeckoWaylandPageWindow::armContentReadinessFence(
     // new unique innerWindowId before the slower IPC state poll delivered
     // documentId (so presentationChanging never pre-armed the fence), do not
     // discard that already-verified seal for the exact new document and size.
-    if (!alreadyWaiting && fenceRequiresDocument_ && !documentId.isEmpty() && compositor_ &&
-        compositor_->appliedIndex_) {
-      bool numeric = false;
-      const quint64 expected = documentId.toULongLong(&numeric);
-      if (numeric && expected) {
-        for (const auto &node : nodes_) {
-          if (!node->surface || node->sealSeenAtCommit <= 0)
-            continue;
-          quint32 sealW = 0, sealH = 0;
-          quint64 sealDocument = 0, sealFrame = 0;
-          if (!compositor_->appliedIndex_->currentSeal(node->surface->resource(), &sealW, &sealH,
-                                                       &sealDocument, &sealFrame) ||
-              sealFrame != node->sealFrameSeen || sealDocument != expected)
-            continue;
-          const QSize sealed{int(sealW), int(sealH)};
-          if (sealed.isEmpty() || sealed != node->content.size())
-            continue;
-          const int scale = qMax(1, node->surface->bufferScale());
-          const QSizeF logical = node->destination.isValid() && !node->destination.isEmpty()
-                                     ? node->destination
-                                     : QSizeF(node->content.size()) / scale;
-          if (qAbs(logical.width() - targetSize.width()) <= 1 &&
-              qAbs(logical.height() - targetSize.height()) <= 1) {
-            fenceArmedAtCommit_ = node->sealSeenAtCommit - 1;
-            break;
-          }
-        }
-      }
-    }
+    // The same holds when a fence that was already waiting is re-armed for
+    // another document or size (a tab switch while the previous tab's fence
+    // still waited): the current buffer may already be sealed for it.
+    if (fenceRequiresDocument_ && !documentId.isEmpty())
+      adoptPresentedSeal(documentId, targetSize);
   }
   dropKeyboard();
   grab_ = nullptr;
@@ -2204,6 +2197,48 @@ void GeckoWaylandPageWindow::armContentReadinessFence(
     fenceTimeoutTimer_.setSingleShot(true);
     fenceTimeoutTimer_.start(5000);
   }
+  if (!updatingDocumentFence) repaintNudges_ = 0;
+  scheduleRepaintNudge();
+}
+
+bool GeckoWaylandPageWindow::adoptPresentedSeal(const QString &documentId, const QSize &targetSize) {
+  if (!compositor_ || !compositor_->appliedIndex_ || targetSize.isEmpty()) return false;
+  bool numeric = false;
+  const quint64 expected = documentId.toULongLong(&numeric);
+  if (!numeric || !expected) return false;
+  for (const auto &node : nodes_) {
+    if (!node->surface || node->sealSeenAtCommit <= 0) continue;
+    quint32 sealW = 0, sealH = 0;
+    quint64 sealDocument = 0, sealFrame = 0;
+    if (!compositor_->appliedIndex_->currentSeal(node->surface->resource(), &sealW, &sealH, &sealDocument,
+                                                 &sealFrame) ||
+        sealFrame != node->sealFrameSeen || sealDocument != expected)
+      continue;
+    const QSize sealed{int(sealW), int(sealH)};
+    if (sealed.isEmpty() || sealed != node->content.size()) continue;
+    const int scale = qMax(1, node->surface->bufferScale());
+    const QSizeF logical = node->destination.isValid() && !node->destination.isEmpty()
+                               ? node->destination
+                               : QSizeF(node->content.size()) / scale;
+    if (qAbs(logical.width() - targetSize.width()) <= 1 && qAbs(logical.height() - targetSize.height()) <= 1) {
+      fenceArmedAtCommit_ = qMin(fenceArmedAtCommit_, node->sealSeenAtCommit - 1);
+      return true;
+    }
+  }
+  return false;
+}
+
+void GeckoWaylandPageWindow::scheduleRepaintNudge() {
+  // Bounded: after 250 ms, 1 s and 3 s without certification (the deadline
+  // stays the fail-closed backstop). Only for a known document.
+  static constexpr int kDelaysMs[] = {250, 750, 2000};
+  if (!awaitingContentReady_ || fenceDocumentId_.isEmpty() || stale_ || presentationFailed_ ||
+      repaintNudges_ >= int(std::size(kDelaysMs))) {
+    repaintNudgeTimer_.stop();
+    return;
+  }
+  repaintNudgeTimer_.setSingleShot(true);
+  repaintNudgeTimer_.start(kDelaysMs[repaintNudges_]);
 }
 
 void GeckoWaylandPageWindow::notifyContentReady(const QSize &targetSize,
@@ -2485,13 +2520,43 @@ void GeckoWaylandPageWindow::wheelEvent(QWheelEvent *event) {
   const bool ownPointer = s && std::any_of(nodes_.begin(), nodes_.end(),
       [s](const auto &n) { return s->mouseFocus() == n->view.get(); });
   if (ownPointer) {
-    if (event->angleDelta().y())
-      s->sendMouseWheelEvent(Qt::Vertical, event->angleDelta().y());
-    if (event->angleDelta().x())
-      s->sendMouseWheelEvent(Qt::Horizontal, event->angleDelta().x());
+    // QWaylandPointer::sendMouseWheelEvent sends wl_fixed(-delta / 12) with
+    // integer division: the fractions of a notch that high-resolution wheels
+    // and touchpads deliver (angleDelta 8, 15, 20...) were truncated (8 was
+    // lost, 20 lost 40 %), which made scrolling uneven. Same scale (one notch
+    // = 120 = axis 10 = GDK 1.0), exact value.
+    QWaylandSurface *focus = s->mouseFocus() ? s->mouseFocus()->surface() : nullptr;
+    wl_client *client = focus && focus->client() ? focus->client()->client() : nullptr;
+    const quint32 time = s->compositor() ? s->compositor()->currentTimeMsecs() : 0;
+    const QPoint angle = event->angleDelta();
+    if (client) {
+      if (angle.y()) sendPointerAxis(client, time, WL_POINTER_AXIS_VERTICAL_SCROLL, -angle.y() / 12.0);
+      if (angle.x()) sendPointerAxis(client, time, WL_POINTER_AXIS_HORIZONTAL_SCROLL, -angle.x() / 12.0);
+    }
   }
   flush();
   event->accept();
+}
+
+void GeckoWaylandPageWindow::sendPointerAxis(wl_client *client, quint32 time, quint32 axis, qreal value) {
+  struct Axis {
+    quint32 time, axis;
+    wl_fixed_t value;
+  } data{time, axis, wl_fixed_from_double(value)};
+  if (!data.value) return;
+  // The client's wl_pointer objects (one seat): as Qt sends to the pointer
+  // resources of the client that has the pointer focus.
+  wl_client_for_each_resource(
+      client,
+      [](wl_resource *resource, void *user) -> wl_iterator_result {
+        const char *name = wl_resource_get_class(resource);
+        if (name && !std::strcmp(name, "wl_pointer")) {
+          const auto *d = static_cast<const Axis *>(user);
+          wl_pointer_send_axis(resource, d->time, d->axis, d->value);
+        }
+        return WL_ITERATOR_CONTINUE;
+      },
+      &data);
 }
 
 bool GeckoWaylandPageWindow::ownsKeyboardFocus() const {
@@ -2754,6 +2819,7 @@ QJsonObject GeckoWaylandPageWindow::inspect() const {
   o.insert(QStringLiteral("awaitingContentReady"), awaitingContentReady_);
   o.insert(QStringLiteral("fencesCertified"), fencesCertified_);
   o.insert(QStringLiteral("fenceDeadlinesExpired"), fenceDeadlinesExpired_);
+  o.insert(QStringLiteral("repaintRequests"), repaintNudgesSent_);
   o.insert(QStringLiteral("lastFenceCheck"), lastFenceCheck_);
   o.insert(QStringLiteral("unackedFramesHidden"), unackedFramesHidden_);
   o.insert(QStringLiteral("misSizedFrames"), misSizedFrames_);

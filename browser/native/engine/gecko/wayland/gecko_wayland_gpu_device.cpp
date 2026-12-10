@@ -20,6 +20,7 @@
 #include <cstring>
 #include <limits>
 #include <atomic>
+#include <algorithm>
 
 namespace dalinira::engine::wayland {
 namespace {
@@ -57,6 +58,7 @@ struct GeckoWaylandGpuDevice::Impl {
   EGLContext context=EGL_NO_CONTEXT;bool initialized=false,attempted=false,lost=false,ownsSlot=false;
   quint64 renderDevice=0;
   QString renderer;
+  QString driver;
   QMap<quint64,std::shared_ptr<Image>> images;
   quint64 serial=0;
   QVector<DmaBufFormat> formats;
@@ -169,6 +171,57 @@ int GeckoWaylandGpuDevice::openIntelRenderNode(QString *why){
   if(why)*why=QStringLiteral("no verified Intel i915 DRM render node available");
   return -1;
 }
+bool GeckoWaylandGpuDevice::supportedDriver(const QByteArray &kernelDriver){
+  return kernelDriver=="i915" || kernelDriver=="xe" || kernelDriver=="amdgpu";
+}
+int GeckoWaylandGpuDevice::openPreferredRenderNode(QString *why, QString *driver){
+  struct Candidate { QString node; QByteArray driver; int rank; };
+  QVector<Candidate> candidates;
+  const QDir sysDrm(QStringLiteral("/sys/class/drm"));
+  const QStringList nodes=sysDrm.entryList({QStringLiteral("renderD*")},QDir::Dirs|QDir::System|QDir::NoDotAndDotDot,QDir::Name);
+  const auto readSmall=[](const QString &path){
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly)?f.read(32).trimmed().toLower():QByteArray();
+  };
+  for(const QString &node:nodes){
+    const QString sysNode=sysDrm.filePath(node);
+    // Decided from sysfs only: a node that is not chosen is never opened.
+    const QByteArray kernelDriver=QFile::encodeName(QFileInfo(QFile::symLinkTarget(sysNode+QStringLiteral("/device/driver"))).fileName());
+    if(!supportedDriver(kernelDriver))continue;
+    const QByteArray vendor=readSmall(sysNode+QStringLiteral("/device/vendor"));
+    const bool intel=kernelDriver!="amdgpu";
+    if(!vendor.isEmpty() && vendor!=(intel?QByteArray("0x8086"):QByteArray("0x1002")))continue;
+    const bool primary=readSmall(sysNode+QStringLiteral("/device/boot_vga"))=="1";
+    candidates.append({node,kernelDriver,(intel?0:2)+(primary?0:1)});
+  }
+  std::stable_sort(candidates.begin(),candidates.end(),[](const Candidate &a,const Candidate &b){return a.rank<b.rank;});
+  for(const Candidate &c:candidates){
+    const QString devPath=QStringLiteral("/dev/dri/")+c.node;
+    const int fd=::open(QFile::encodeName(devPath).constData(),O_RDWR|O_CLOEXEC|O_NOFOLLOW);
+    if(fd<0)continue;
+    struct stat st{};
+    auto *version=(fstat(fd,&st)==0 && S_ISCHR(st.st_mode) && major(st.st_rdev)==226 && minor(st.st_rdev)>=128)
+                      ? drmGetVersion(fd)
+                      : nullptr;
+    const QByteArray name=version && version->name?QByteArray(version->name,int(version->name_len)):QByteArray();
+    if(version)drmFreeVersion(version);
+    if(name==c.driver){
+      if(driver)*driver=QString::fromLatin1(name);
+      return fd;
+    }
+    ::close(fd);
+  }
+  if(why)*why=QStringLiteral("no Intel or AMD (Mesa) DRM render node available");
+  return -1;
+}
+bool GeckoWaylandGpuDevice::initializePreferredRenderNode(QString *why){
+  const int fd=openPreferredRenderNode(why);
+  if(fd<0)return false;
+  const bool ok=initializeFromRenderFd(fd,why);
+  ::close(fd);
+  return ok;
+}
+QString GeckoWaylandGpuDevice::driverName()const{return d->initialized?d->driver:QString();}
 bool GeckoWaylandGpuDevice::initializeIntelRenderNode(QString *why){
   const int fd=openIntelRenderNode(why);
   if(fd<0)return false;
@@ -182,7 +235,7 @@ bool GeckoWaylandGpuDevice::initializeFromRenderFd(int fd,QString *why){
     if(d->display!=EGL_NO_DISPLAY){eglTerminate(d->display);d->display=EGL_NO_DISPLAY;}
     if(d->gbm){gbm_device_destroy(d->gbm);d->gbm=nullptr;}
     if(d->fd>=0){close(d->fd);d->fd=-1;}
-    d->renderDevice=0;d->renderer.clear();d->formats.clear();
+    d->renderDevice=0;d->renderer.clear();d->driver.clear();d->formats.clear();
     if(d->ownsSlot){d->ownsSlot=false;nativeInUse.store(false);}
     if(why)*why=QString::fromLatin1(s);
     return false;
@@ -194,9 +247,10 @@ bool GeckoWaylandGpuDevice::initializeFromRenderFd(int fd,QString *why){
   if(fd<0 || fstat(fd,&st) || !S_ISCHR(st.st_mode) || major(st.st_rdev)!=226 || minor(st.st_rdev)<128)
     return fail("an authorized DRM render-node FD is required");
   auto *version=drmGetVersion(fd);
-  const bool i915=version && version->name && QByteArray(version->name,int(version->name_len))=="i915";
+  const QByteArray kernelDriver=version && version->name?QByteArray(version->name,int(version->name_len)):QByteArray();
   if(version)drmFreeVersion(version);
-  if(!i915)return fail("unverified target DRM driver (i915 required)");
+  if(!supportedDriver(kernelDriver))return fail("unverified target DRM driver (i915, xe or amdgpu required)");
+  const bool amd=kernelDriver=="amdgpu";
   bool available=false;
   if(!nativeInUse.compare_exchange_strong(available,true))return fail("native GPU already in use");
   d->ownsSlot=true;
@@ -236,9 +290,11 @@ bool GeckoWaylandGpuDevice::initializeFromRenderFd(int fd,QString *why){
   const QByteArray vendorName=vendor?QByteArray(reinterpret_cast<const char *>(vendor)).toLower():QByteArray();
   if(name.isEmpty() || name.contains("llvmpipe") || name.contains("softpipe") || name.contains("software"))
     return fail("software/unknown renderer is not native GPU support");
-  if(name.contains("nvidia") || name.contains("nouveau") || vendorName.contains("nvidia") ||
-     (!name.contains("intel") && !vendorName.contains("intel")))
-    return fail("non-Intel renderer is not permitted on the Intel i915 path");
+  // The renderer must be the vendor of the node that was opened.
+  const bool rendererMatches=amd ? (name.contains("amd") || name.contains("radeon") || vendorName.contains("amd"))
+                                 : (name.contains("intel") || vendorName.contains("intel"));
+  if(name.contains("nvidia") || name.contains("nouveau") || vendorName.contains("nvidia") || !rendererMatches)
+    return fail("renderer does not match the Intel/AMD render node");
   for(quint32 format:{DmaBufArgb8888,DmaBufXrgb8888}){
     EGLint n=0;
     if(!modifiers(d->display,EGLint(format),0,nullptr,nullptr,&n) || n<=0 || n>4096)continue;
@@ -251,6 +307,7 @@ bool GeckoWaylandGpuDevice::initializeFromRenderFd(int fd,QString *why){
   if(d->formats.isEmpty())return fail("native linear RGB import unavailable");
   d->renderDevice=quint64(st.st_rdev);
   d->renderer=QString::fromUtf8(reinterpret_cast<const char *>(renderer));
+  d->driver=QString::fromLatin1(kernelDriver);
   d->initialized=true;return true;
 }
 bool GeckoWaylandGpuDevice::isInitialized()const{return d->initialized;}

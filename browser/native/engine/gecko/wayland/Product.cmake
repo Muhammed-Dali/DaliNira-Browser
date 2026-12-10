@@ -48,7 +48,17 @@ target_link_libraries(dalinira-native-wayland PUBLIC dalinira-gecko-adapter Qt6:
           Qt6::WaylandCompositorPrivate   # gecko_wayland_qt_buffer_registry.cpp only
           Qt6::WaylandClientPrivate)      # gecko_wayland_subsurface_stacking.cpp only
 target_compile_options(dalinira-native-wayland PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra>)
-option(DALINIRA_NATIVE_WAYLAND_GPU "Build the native GPU device; does not enable transport/defaults" OFF)
+# GPU rendering (dma-buf import, GL presentation) is built whenever its
+# libraries are present: at run time it is the default with a software
+# fallback (main.cpp). -DDALINIRA_NATIVE_WAYLAND_GPU=OFF builds without it.
+pkg_check_modules(_DNG_PRODUCT_GPU_PROBE QUIET gbm egl glesv2 libdrm)
+if(_DNG_PRODUCT_GPU_PROBE_FOUND)
+  set(_dng_product_gpu_default ON)
+else()
+  set(_dng_product_gpu_default OFF)
+endif()
+option(DALINIRA_NATIVE_WAYLAND_GPU "Build the native GPU device (default: ON when gbm, egl, glesv2 and libdrm are found)"
+       ${_dng_product_gpu_default})
 if(DALINIRA_NATIVE_WAYLAND_GPU)
   pkg_check_modules(DNG_PRODUCT_GPU REQUIRED IMPORTED_TARGET gbm egl glesv2 libdrm)
   target_sources(dalinira-native-wayland PRIVATE gecko_wayland_gpu_device.cpp gecko_wayland_gpu_device.h

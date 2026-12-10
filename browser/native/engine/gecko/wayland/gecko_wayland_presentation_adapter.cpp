@@ -138,6 +138,17 @@ QWidget *GeckoWaylandPresentationAdapter::attach(qint64 pid, const QString &titl
   connect(session_, &GeckoSession::presentationChanging, page, [page, checkIdentity](const QString &) {
     QTimer::singleShot(kSameDocumentSettleMs + 50, page, checkIdentity);
   });
+  // The fence waits for a sealed frame of the presented document that a
+  // static page never paints on its own (a tab switch back to it): ask the
+  // host to paint it. Only for the document that is presented now.
+  connect(page, &GeckoWaylandPageWindow::repaintRequested, this, [this](const QString &documentId) {
+    if (!session_ || session_->state() != GeckoSession::State::Ready || generation_ != session_->generation())
+      return;
+    const QString tab = session_->supportsMultiWindow() ? session_->activeTabId(windowId_) : session_->activeTabId();
+    const auto *view = session_->view(tab);
+    if (tab.isEmpty() || !view || view->documentId() != documentId) return;
+    session_->submit(QStringLiteral("repaint"), {{QStringLiteral("tabId"), tab}, {QStringLiteral("documentId"), documentId}});
+  });
   page->setKeyFilter(keyFilter_);
   // A keyboard request still pending when the client acks completes only if
   // the same rules as focusEmbedded() hold then (the X11 pending page focus

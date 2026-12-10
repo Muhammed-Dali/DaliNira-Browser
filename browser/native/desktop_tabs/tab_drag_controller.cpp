@@ -2,7 +2,10 @@
 #include "tab_strip_widget.h"
 
 #include <QApplication>
+#include <QDataStream>
+#include <QDrag>
 #include <QDropEvent>
+#include <QPixmap>
 #include <QGuiApplication>
 #include <QKeyEvent>
 #include <QLayout>
@@ -145,6 +148,9 @@ void TabDragController::endPointerCapture() {
 
 bool TabDragController::eventFilter(QObject *watched, QEvent *event) {
   if (!session_.isActive() || finishingDrag_) return QObject::eventFilter(watched, event);
+  // The drag-and-drop session owns the pointer: no focus or mouse handling
+  // until it returns (runWaylandTabDrop completes or cancels the drag).
+  if (waylandDnd_) return handleWaylandDropEvent(watched, event);
   if (event->type() == QEvent::ApplicationDeactivate ||
       (event->type() == QEvent::FocusOut && watched == pointerCaptureOwner_)) {
     g_cancelReason = event->type() == QEvent::ApplicationDeactivate ? "ApplicationDeactivate"
@@ -439,6 +445,19 @@ void TabDragController::performDetach(const QPoint &globalPos) {
     emit stateChanged(session_.state());
   }
 
+  if (movingLastTab && !redetaching && QGuiApplication::platformName().startsWith(QLatin1String("wayland"))) {
+    // Dragging a window's only tab drags the window (Chrome): the compositor
+    // moves it with the pointer (xdg_toplevel_drag) and a drop on another
+    // window's strip makes it a tab there. A maximized or fullscreen window
+    // stays as it is; then only the tab follows the pointer.
+    session_.setDetached(true);
+    session_.setState(DragState::DraggingDetachedWindow);
+    emit stateChanged(session_.state());
+    const bool floating = originWindow && !originWindow->isMaximized() && !originWindow->isFullScreen() &&
+                          !(originWindow->windowState() & (Qt::WindowMaximized | Qt::WindowFullScreen));
+    runWaylandTabDrop(waylandWindowFollow_ && floating ? originWindow : nullptr, session_.heldPointInWindow());
+    return;
+  }
   if (movingLastTab) {
     // The source window IS the dragged window — no new shell, no transfer.
     // Dragging the only tab moves the window itself. If maximized,
@@ -538,8 +557,15 @@ void TabDragController::performDetach(const QPoint &globalPos) {
     // The move is requested only once the compositor configured the new
     // window: xdg_toplevel.move on an unconfigured surface is a protocol
     // error that ends the whole Wayland connection.
-    if (QGuiApplication::platformName().startsWith(QLatin1String("wayland")))
-      waylandSystemMoveWhenExposed(detachedWindow, session_.sessionId(), 0);
+    // With xdg_toplevel_drag the new window is attached to a drag-and-drop
+    // session instead: it follows the pointer and a drop on a strip (the
+    // original window's included) makes it a tab there again.
+    if (QGuiApplication::platformName().startsWith(QLatin1String("wayland"))) {
+      if (waylandWindowFollow_)
+        waylandDragWhenExposed(detachedWindow, session_.sessionId(), 0);
+      else
+        waylandSystemMoveWhenExposed(detachedWindow, session_.sessionId(), 0);
+    }
   } else {
     // Transfer failed — stay in strip
     if (isDiagnosticsEnabled()) {
@@ -575,6 +601,11 @@ void TabDragController::updateDetachedDrag(const QPoint &globalPos) {
   }
 
   session_.setState(DragState::SearchingAttachTarget);
+
+  // Wayland: global positions are not real there (every window believes it
+  // is at 0,0), so a point-based target search could attach to the wrong
+  // strip. Targets come from the drag-and-drop session's drop instead.
+  if (platformBackend_->isWayland()) return;
 
   // Search for candidate target window
   const auto target = TabWindowRegistry::instance().findTargetAt(
@@ -724,6 +755,177 @@ void TabDragController::waylandSystemMoveWhenExposed(QWidget *window, quint64 se
     }
     if (handle->startSystemMove()) completeDrag(QCursor::pos());
   });
+}
+
+namespace {
+constexpr char kWaylandTabMime[] = "application/x-dalinira-tab-drag";
+
+bool carriesSession(const QMimeData *mime, quint64 sessionId) {
+  return mime && mime->hasFormat(QLatin1String(kWaylandTabMime)) &&
+         mime->data(QLatin1String(kWaylandTabMime)) == QByteArray::number(sessionId);
+}
+}  // namespace
+
+bool TabDragController::handleWaylandDropEvent(QObject *watched, QEvent *event) {
+  const QEvent::Type type = event->type();
+  if (type != QEvent::DragEnter && type != QEvent::DragMove && type != QEvent::Drop) return false;
+  auto *drop = static_cast<QDropEvent *>(event);
+  if (!carriesSession(drop->mimeData(), session_.sessionId())) return false;  // URL/file drops stay as they are
+  // Let QWidgetWindow dispatch to the child widget under the pointer so Drop
+  // still distinguishes another window's TabStripWidget from the rest of the
+  // window. Non-widget QWindows (such as GeckoWaylandPageWindow) are handled
+  // directly here.
+  if (qobject_cast<QWindow *>(watched) && watched->inherits("QWidgetWindow")) return false;
+  // On Wayland (KWin), the compositor owns the pointer cursor during
+  // wl_data_device.start_drag and draws ForbiddenCursor whenever the surface
+  // under the pointer rejects the offer. Accept our private tab-drag offer
+  // with MoveAction across our entire browser chrome and page surface so the
+  // compositor keeps the move/closed-hand cursor; only a Drop on another
+  // window's TabStripWidget attaches the tab there.
+  drop->setDropAction(Qt::MoveAction);
+  drop->accept();
+  if (type == QEvent::Drop) {
+    TabStripWidget *strip = nullptr;
+    for (QObject *o = watched; o && !strip; o = o->parent()) {
+      if (auto *candidate = qobject_cast<TabStripWidget *>(o)) strip = candidate;
+    }
+    if (strip) {
+      QPoint local = drop->position().toPoint();
+      if (auto *widget = qobject_cast<QWidget *>(watched); widget && widget != strip) {
+        local = widget->mapTo(strip, local);
+      }
+      QWidget *window = strip->window();
+      if (window && window != session_.currentWindow()) {
+        // Applied after the drag-and-drop session returns: the transfer can close
+        // the dragged window, which owns the QDrag running right now.
+        waylandDropWindow_ = window;
+        waylandDropStrip_ = strip;
+        waylandDropPos_ = local;
+      }
+    }
+  }
+  return true;
+}
+
+void TabDragController::waylandDragWhenExposed(QWidget *window, quint64 sessionId, int attempt) {
+  QPointer<QWidget> guard(window);
+  QTimer::singleShot(attempt == 0 ? 0 : 16, this, [this, guard, sessionId, attempt] {
+    // The button may have been released (a detached window where it opened)
+    // or the drag cancelled meanwhile.
+    if (!guard || !session_.isActive() || session_.sessionId() != sessionId ||
+        session_.currentWindow() != guard ||
+        (session_.state() != DragState::DraggingDetachedWindow &&
+         session_.state() != DragState::SearchingAttachTarget))
+      return;
+    QWindow *handle = guard->windowHandle();
+    if (!handle || !handle->isExposed()) {
+      if (attempt < 30) waylandDragWhenExposed(guard, sessionId, attempt + 1);
+      else runWaylandTabDrop(nullptr, {});  // never configured: drag the tab alone
+      return;
+    }
+    runWaylandTabDrop(guard, session_.heldPointInWindow());
+  });
+}
+
+void TabDragController::runWaylandTabDrop(QWidget *attachWindow, const QPoint &offsetInWindow) {
+  const quint64 sessionId = session_.sessionId();
+  TabStripWidget *strip = session_.currentStrip();
+  if (!strip) {
+    completeDrag(QCursor::pos());
+    return;
+  }
+  waylandDropWindow_ = nullptr;
+  waylandDropStrip_ = nullptr;
+  waylandDropPos_ = {};
+  endPointerCapture();
+  if (!QGuiApplication::overrideCursor()) {
+    QGuiApplication::setOverrideCursor(QCursor(Qt::ClosedHandCursor));
+  }
+
+  // Temporarily allow drops on every browser window while our private Wayland
+  // tab drag is active so QWidgetWindow delivers DragEnter/DragMove to
+  // handleWaylandDropEvent across the entire chrome (not just TabStripWidget).
+  struct RestoreAcceptDrops {
+    QVector<std::pair<QPointer<QWidget>, bool>> saved;
+    ~RestoreAcceptDrops() {
+      for (const auto &entry : saved) {
+        if (entry.first) entry.first->setAcceptDrops(entry.second);
+      }
+    }
+  } dropGuard;
+  for (const auto &entry : TabWindowRegistry::instance().registeredWindows()) {
+    if (entry.window && !entry.window->acceptDrops()) {
+      dropGuard.saved.append({entry.window, false});
+      entry.window->setAcceptDrops(true);
+    }
+  }
+
+  auto *drag = new QDrag(strip);
+  auto *mime = new QMimeData;
+  mime->setData(QLatin1String(kWaylandTabMime), QByteArray::number(sessionId));
+  QWindow *attachHandle = attachWindow ? attachWindow->windowHandle() : nullptr;
+  if (attachHandle && attachHandle->isExposed()) {
+    // Qt's Wayland data device attaches this window to the drag-and-drop
+    // session (xdg_toplevel_drag_v1.attach) when these two keys are present;
+    // the format is the one QtWaylandClient reads (QDataStream: the
+    // QWindow pointer as qint64, then the offset as a QPoint). The compositor
+    // then moves the window with the pointer; the window itself is never a
+    // drop target while attached.
+    QByteArray window;
+    {
+      QDataStream stream(&window, QIODevice::WriteOnly);
+      stream << qint64(reinterpret_cast<qintptr>(attachHandle));
+    }
+    QByteArray position;
+    {
+      QDataStream stream(&position, QIODevice::WriteOnly);
+      stream << offsetInWindow;
+    }
+    mime->setData(QStringLiteral("application/x-qt-mainwindowdrag-window"), window);
+    mime->setData(QStringLiteral("application/x-qt-mainwindowdrag-position"), position);
+    // The window is the drag image: no tab picture beside it.
+    QPixmap none(1, 1);
+    none.fill(Qt::transparent);
+    drag->setPixmap(none);
+  } else {
+    const QRect tabRect = strip->tabRect(std::max(0, session_.currentTabIndex()));
+    if (tabRect.isValid()) {
+      drag->setPixmap(strip->grab(tabRect));
+      drag->setHotSpot(session_.pressOffsetInTab());
+    }
+  }
+  drag->setMimeData(mime);
+  if (isDiagnosticsEnabled())
+    std::fprintf(stderr, "[WAYLAND_DND] sessionId=%llu start\n", static_cast<unsigned long long>(sessionId));
+  waylandDnd_ = true;
+  const Qt::DropAction result = drag->exec(Qt::MoveAction);
+  waylandDnd_ = false;
+  if (isDiagnosticsEnabled())
+    std::fprintf(stderr, "[WAYLAND_DND] sessionId=%llu end action=%d target=%p\n",
+                 static_cast<unsigned long long>(sessionId), int(result),
+                 static_cast<void *>(waylandDropStrip_.data()));
+  // The drag may have been cancelled meanwhile (the window went away).
+  if (!session_.isActive() || session_.sessionId() != sessionId) {
+    cleanUpCursorState();
+    return;
+  }
+  if (!resolveDraggedTab()) {
+    g_cancelReason = "resolveDraggedTab(waylandDrop)";
+    cancelDrag(false);
+    return;
+  }
+  QPointer<QWidget> targetWindow = waylandDropWindow_;
+  QPointer<TabStripWidget> targetStrip = waylandDropStrip_;
+  waylandDropWindow_ = nullptr;
+  waylandDropStrip_ = nullptr;
+  if (targetWindow && targetStrip && targetWindow != session_.currentWindow()) {
+    const QPoint local = waylandDropPos_;
+    // Inserted at the drop slot (computed from the drop position).
+    attachToTargetAt(targetWindow, targetStrip, local, targetStrip->mapToGlobal(local));
+    if (!session_.isActive() || session_.sessionId() != sessionId) return;
+    if (auto *w = targetWindow.data()) platformBackend_->bringToFront(w);
+  }
+  completeDrag(QCursor::pos());
 }
 
 void TabDragController::completeDrag(const QPoint &globalPos) {
