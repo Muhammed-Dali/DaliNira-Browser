@@ -446,6 +446,8 @@ struct PipeWireAudioBridge::Impl {
 #endif
 };
 
+// The keys are the values of PipeWire's PW_KEY_* / SPA_KEY_* macros, spelled
+// out so that builds without libpipewire (the bridge then stays off) compile.
 QList<QPair<QByteArray, QByteArray>> PipeWireAudioBridge::streamProperties(bool sink, const QByteArray &nodeName,
                                                                          const QByteArray &group) {
   QList<QPair<QByteArray, QByteArray>> properties;
@@ -453,34 +455,35 @@ QList<QPair<QByteArray, QByteArray>> PipeWireAudioBridge::streamProperties(bool 
     properties.append({QByteArray(key), value});
   };
   if (sink) {
-    add(PW_KEY_MEDIA_CLASS, "Audio/Sink");
-    add(PW_KEY_NODE_DESCRIPTION, "DaliNira Audio Effects");
+    add("media.class", "Audio/Sink");
+    add("node.description", "DaliNira Audio Effects");
   } else {
-    add(PW_KEY_MEDIA_TYPE, "Audio");
-    add(PW_KEY_MEDIA_CATEGORY, "Playback");
-    add(PW_KEY_MEDIA_ROLE, "Music");
-    add(PW_KEY_MEDIA_CLASS, "Stream/Output/Audio");
-    add(PW_KEY_NODE_DESCRIPTION, "DaliNira");
+    add("media.type", "Audio");
+    add("media.category", "Playback");
+    add("media.role", "Music");
+    add("media.class", "Stream/Output/Audio");
+    add("node.description", "DaliNira");
   }
-  add(PW_KEY_NODE_NAME, nodeName);
-  add(PW_KEY_APP_NAME, "DaliNira");
-  add(PW_KEY_APP_ICON_NAME, "dalinira");
-  add(PW_KEY_NODE_GROUP, group);
-  add(PW_KEY_NODE_LINK_GROUP, group);
-  add(PW_KEY_NODE_VIRTUAL, "true");
-  add(PW_KEY_NODE_PASSIVE, "true");
+  add("node.name", nodeName);
+  add("application.name", "DaliNira");
+  add("application.icon-name", "dalinira");
+  add("node.group", group);
+  add("node.link-group", group);
+  add("node.virtual", "true");
+  add("node.passive", "true");
   if (sink) {
-    add(PW_KEY_PRIORITY_SESSION, "0");
-    add(PW_KEY_PRIORITY_DRIVER, "0");
+    add("priority.session", "0");
+    add("priority.driver", "0");
   }
-  add(PW_KEY_AUDIO_CHANNELS, "2");
-  add(SPA_KEY_AUDIO_POSITION, "FL,FR");
+  add("audio.channels", "2");
+  add("audio.position", "FL,FR");
   // WirePlumber keys saved volumes by application.id, which Gecko's page
   // streams share; these two nodes must always start at unity.
   add("state.restore-props", "false");
   return properties;
 }
 
+#ifdef DALINIRA_HAS_PIPEWIRE
 namespace {
 pw_properties *toPipeWireProperties(const QList<QPair<QByteArray, QByteArray>> &properties) {
   pw_properties *result = pw_properties_new(nullptr, nullptr);
@@ -489,6 +492,7 @@ pw_properties *toPipeWireProperties(const QList<QPair<QByteArray, QByteArray>> &
   return result;
 }
 }  // namespace
+#endif
 
 PipeWireAudioBridge::PipeWireAudioBridge(QObject *parent)
     : QObject(parent), impl_(std::make_unique<Impl>()) {}

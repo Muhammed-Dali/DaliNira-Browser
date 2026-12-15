@@ -51,7 +51,7 @@ jobs:
             apparmor apparmor-profiles build-essential bubblewrap ca-certificates cmake ffmpeg git ninja-build nodejs python3 \
             libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
             qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
-            qt6-declarative-dev libglib2.0-dev dbus
+            qt6-declarative-dev libglib2.0-dev libpipewire-0.3-dev dbus
       - name: Verify required sandbox namespaces
         shell: bash
         run: |
@@ -117,7 +117,7 @@ jobs:
             build-essential bubblewrap ca-certificates cmake ffmpeg git ninja-build nodejs python3 zstd \
             libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
             qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
-            qt6-declarative-dev libglib2.0-dev dbus
+            qt6-declarative-dev libglib2.0-dev libpipewire-0.3-dev dbus
 
       - name: Install Fedora build dependencies
         if: ${{ matrix.package_family == 'dnf' }}
@@ -127,7 +127,7 @@ jobs:
             bubblewrap cmake ffmpeg-free gcc-c++ git ninja-build nodejs python3 zstd \
             sqlite-devel openssl-devel libpsl-devel libxcb-devel pkgconf-pkg-config \
             qt6-qtbase-devel qt6-qtimageformats qt6-qtsvg-devel \
-            qt6-qtdeclarative-devel glib2-devel dbus
+            qt6-qtdeclarative-devel glib2-devel pipewire-devel dbus
 
       - name: Install Arch build dependencies
         if: ${{ matrix.package_family == 'pacman' }}
@@ -136,7 +136,7 @@ jobs:
           pacman -Syu --noconfirm --needed \
             bubblewrap cmake ffmpeg git ninja nodejs python zstd sqlite openssl libpsl libxcb pkgconf \
             qt6-base qt6-declarative qt6-imageformats qt6-svg qt6-wayland wayland-protocols libxkbcommon \
-            glib2 libsecret dbus
+            glib2 libsecret libpipewire dbus
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
