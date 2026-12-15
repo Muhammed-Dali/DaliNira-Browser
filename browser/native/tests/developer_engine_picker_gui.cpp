@@ -5202,6 +5202,7 @@ void checkPrivacyRestoreDefaults() {
   profile.setCookiePolicy(QStringLiteral("allow_all"));
   profile.setInsecureContentPolicy(QStringLiteral("allow"));
   profile.setSiteDataPolicy(QStringLiteral("delete_on_exit"));
+  profile.setProtectedContentEnabled(!privacy::kDefaultProtectedContentEnabled);
   profile.setSecureDnsMode(QStringLiteral("secure"));
   site->setAutoReload(false);
   site->setHttpsByDefault(false);
@@ -5370,6 +5371,7 @@ void checkPrivacyRestoreDefaults() {
               profile.cookiePolicy() == privacy::defaultCookiePolicy() &&
               profile.insecureContentPolicy() == privacy::defaultInsecureContentPolicy() &&
               profile.siteDataPolicy() == privacy::defaultSiteDataPolicy() &&
+              profile.isProtectedContentEnabled() == privacy::kDefaultProtectedContentEnabled &&
               profile.secureDnsMode() == privacy::defaultSecureDnsMode(),
           "a reset preference is not at its audited default");
   require(trackingSignals > 0 && contentSignals > 0 && dnsSignals > 0 && policySignals > 0 && adultSignals == 1,
