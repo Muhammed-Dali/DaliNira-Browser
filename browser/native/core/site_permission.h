@@ -21,6 +21,7 @@ class SitePermission {
     Geolocation,
     ClipboardReadWrite,
     LocalFontsAccess,
+    ProtectedContent,
   };
   enum class State { Invalid, Ask, Granted, Denied };
 

@@ -13,8 +13,25 @@
 #include <QStyleOption>
 #include <QScrollBar>
 #include "i18n/i18n.h"
+#include "glow_toggle_switch.h"
+#include <QCheckBox>
+#include <QProgressBar>
+#include <QTimer>
+#include <QToolButton>
+#include <QDateTime>
+#include <QLocale>
+#include <cmath>
 
 namespace {
+
+// Camera C2: "<date> tarihine kadar izin verildi" for a timed allow rule
+// ("24 saat", "1 hafta"); "" for a rule without an end.
+QString allowedUntilText(BrowserProfileService *profile, const QString &key, const QString &origin) {
+  const qint64 expiry = profile ? profile->sitePermissionExpiry(key, origin) : 0;
+  if (expiry <= 0) return {};
+  return I18n::text(QStringLiteral("site.permission_allowed_until"))
+      .arg(QLocale().toString(QDateTime::fromSecsSinceEpoch(expiry), QLocale::ShortFormat));
+}
 
 QPushButton *createNavRowButton(BrowserIcon iconId, const QString &title, const QString &subtitle, QLabel **outSubLabel, QLabel **outIconLabel = nullptr, QLabel **outTitleLabel = nullptr) {
   auto *btn = new QPushButton();
@@ -123,6 +140,20 @@ void SiteControlsBubble::initializeUi() {
   stack_->addWidget(createCookiesPage());      // Index 2
   stack_->addWidget(createPermissionsPage());  // Index 3
   stack_->addWidget(createAboutPage());        // Index 4
+  micPageIndex_ = stack_->addWidget(createMicrophonePage());  // Index 5
+  camPageIndex_ = stack_->addWidget(createCameraPage());      // Index 6
+  // The bubble is as tall as the page it shows: QStackedLayout skips pages
+  // whose size policy is Ignored when it sizes itself.
+  const auto fitToPage = [this](int index) {
+    for (int i = 0; i < stack_->count(); ++i) {
+      const auto policy = i == index ? QSizePolicy::Preferred : QSizePolicy::Ignored;
+      stack_->widget(i)->setSizePolicy(policy, policy);
+    }
+    stack_->adjustSize();
+    adjustSize();
+  };
+  connect(stack_, &QStackedWidget::currentChanged, this, fitToPage);
+  fitToPage(0);
 
   rootLayout->addWidget(stack_);
 }
@@ -159,6 +190,11 @@ QWidget *SiteControlsBubble::createMainPage() {
     stack_->setCurrentIndex(1);
   });
   layout->addWidget(mainSecurityRow_);
+
+  // Mikrofon row: shown while the site records or has a microphone choice.
+  layout->addWidget(createMicrophoneRow());
+  // Kamera row (camera C1): the same, for the camera.
+  layout->addWidget(createCameraRow());
 
   // Row 2: Cookies and site data
   mainCookiesRow_ = createNavRowButton(
@@ -429,7 +465,7 @@ QWidget *SiteControlsBubble::createPermissionsPage() {
 
   // Bottom action: Reset all site permissions
   resetAllPermsBtn_ = new QPushButton(I18n::text(QStringLiteral("site.reset_all_permissions")), page);
-  resetAllPermsBtn_->setObjectName(QStringLiteral("site-controls-action-btn"));
+  resetAllPermsBtn_->setObjectName(QStringLiteral("site-controls-reset-link"));
   resetAllPermsBtn_->setCursor(Qt::PointingHandCursor);
   connect(resetAllPermsBtn_, &QPushButton::clicked, this, [this] {
     if (canonicalOrigin_.isEmpty()) return;
@@ -654,6 +690,31 @@ void SiteControlsBubble::refreshAppearance() {
         "  background: transparent;"
         "  border: none;"
         "}"
+        // Reset: understated neutral button, no accent glow.
+        "QPushButton#site-controls-reset-link {"
+        "  background-color: transparent;"
+        "  border: 1px solid #cfd8e3;"
+        "  border-radius: 6px;"
+        "  color: #475569;"
+        "  font-size: 11px;"
+        "  font-weight: 500;"
+        "  padding: 3px 10px;"
+        "}"
+        "QPushButton#site-controls-reset-link:hover {"
+        "  background-color: #edf2f7;"
+        "  border-color: #b6c4d4;"
+        "  color: #17212b;"
+        "}"
+        "QPushButton#site-controls-reset-link:pressed {"
+        "  background-color: #e2e8f0;"
+        "}"
+        "QPushButton#site-controls-reset-link:focus {"
+        "  border-color: #8899ad;"
+        "}"
+        "QPushButton#site-controls-reset-link:disabled {"
+        "  border-color: #e2e8f0;"
+        "  color: #9aa7b6;"
+        "}"
     ).arg(accentHex, accentTextHex, accentSoftBg, accentSoftHover, accentSoftBorder));
   } else {
     setStyleSheet(QStringLiteral(
@@ -785,6 +846,31 @@ void SiteControlsBubble::refreshAppearance() {
         "  background: transparent;"
         "  border: none;"
         "}"
+        // Reset: understated neutral button, no accent glow.
+        "QPushButton#site-controls-reset-link {"
+        "  background-color: transparent;"
+        "  border: 1px solid #324050;"
+        "  border-radius: 6px;"
+        "  color: #b8c4d4;"
+        "  font-size: 11px;"
+        "  font-weight: 500;"
+        "  padding: 3px 10px;"
+        "}"
+        "QPushButton#site-controls-reset-link:hover {"
+        "  background-color: #222d3b;"
+        "  border-color: #46586c;"
+        "  color: #e4ebf5;"
+        "}"
+        "QPushButton#site-controls-reset-link:pressed {"
+        "  background-color: #273444;"
+        "}"
+        "QPushButton#site-controls-reset-link:focus {"
+        "  border-color: #6b7d92;"
+        "}"
+        "QPushButton#site-controls-reset-link:disabled {"
+        "  border-color: #24303e;"
+        "  color: #5d6a7a;"
+        "}"
     ).arg(accentHex, accentTextHex, accentSoftBg, accentSoftHover, accentSoftBorder));
   }
 }
@@ -796,6 +882,10 @@ void SiteControlsBubble::updateForTab(uint64_t tabId,
                                       bool hasActiveMic,
                                       const std::function<bool(const QString &permKey)> &hasTempGrant) {
   refreshAppearance();
+  if (tabId != tabId_ || BrowserProfileService::canonicalOrigin(url) != canonicalOrigin_) {
+    micRowPinned_ = false;
+    camRowPinned_ = false;
+  }
   tabId_ = tabId;
   url_ = url;
   host_ = url.host().toLower();
@@ -815,6 +905,8 @@ void SiteControlsBubble::updateForTab(uint64_t tabId,
   updateSecurityPageContent();
   updateCookiesPageContent();
   updatePermissionsPageContent();
+  updateMicrophoneRow();
+  updateCameraRow();
   updateAboutPageContent();
 
   stack_->setCurrentIndex(0);
@@ -995,6 +1087,8 @@ void SiteControlsBubble::keyPressEvent(QKeyEvent *event) {
 
 void SiteControlsBubble::hideEvent(QHideEvent *event) {
   hasTempGrantCallback_ = nullptr;
+  micRowPinned_ = false;
+  camRowPinned_ = false;
   QFrame::hideEvent(event);
 }
 
@@ -1065,4 +1159,462 @@ void SiteControlsBubble::setStackIndex(int idx) {
   if (stack_) {
     stack_->setCurrentIndex(idx);
   }
+}
+
+QWidget *SiteControlsBubble::createMicrophoneRow() {
+  micRow_ = new QWidget();
+  micRow_->setObjectName(QStringLiteral("site-controls-mic-row"));
+  auto *column = new QVBoxLayout(micRow_);
+  column->setContentsMargins(12, 4, 12, 6);
+  column->setSpacing(6);
+
+  auto *row = new QHBoxLayout();
+  row->setSpacing(12);
+  auto *iconLbl = new QLabel(micRow_);
+  iconLbl->setFixedSize(20, 20);
+  iconLbl->setPixmap(BrowserIcons::icon(BrowserIcon::Microphone).pixmap(QSize(18, 18)));
+  row->addWidget(iconLbl);
+
+  auto *text = new QVBoxLayout();
+  text->setSpacing(1);
+  auto *title = new QLabel(I18n::text(QStringLiteral("settings.site.microphone")), micRow_);
+  title->setObjectName(QStringLiteral("site-controls-row-title"));
+  text->addWidget(title);
+  micSubtitleLabel_ = new QLabel(micRow_);
+  micSubtitleLabel_->setObjectName(QStringLiteral("site-controls-row-subtitle"));
+  text->addWidget(micSubtitleLabel_);
+  row->addLayout(text, 1);
+
+  micSwitch_ = new GlowToggleSwitch(micRow_);
+  micSwitch_->setAccessibleName(I18n::text(QStringLiteral("settings.site.microphone")));
+  connect(micSwitch_, &QCheckBox::toggled, this, [this](bool on) { setMicrophoneRule(on ? 1 : 2); });
+  row->addWidget(micSwitch_);
+  auto *more = new QToolButton(micRow_);
+  more->setObjectName(QStringLiteral("site-controls-mic-more"));
+  more->setAutoRaise(true);
+  more->setCursor(Qt::PointingHandCursor);
+  more->setIcon(BrowserIcons::icon(BrowserIcon::ChevronRight));
+  more->setIconSize(QSize(14, 14));
+  more->setAccessibleName(I18n::text(QStringLiteral("settings.site.microphone")));
+  connect(more, &QToolButton::clicked, this, &SiteControlsBubble::openMicrophonePage);
+  row->addWidget(more);
+  column->addLayout(row);
+
+  micResetBtn_ = new QPushButton(I18n::text(QStringLiteral("site.mic_reset")), micRow_);
+  micResetBtn_->setObjectName(QStringLiteral("site-controls-reset-link"));
+  micResetBtn_->setCursor(Qt::PointingHandCursor);
+  micResetBtn_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+  connect(micResetBtn_, &QPushButton::clicked, this, [this] { setMicrophoneRule(0); });
+  auto *resetRow = new QHBoxLayout();
+  resetRow->setContentsMargins(32, 0, 0, 0);
+  resetRow->addWidget(micResetBtn_);
+  resetRow->addStretch(1);
+  column->addLayout(resetRow);
+
+  micRow_->hide();
+  return micRow_;
+}
+
+void SiteControlsBubble::updateMicrophoneRow() {
+  if (!micRow_) return;
+  const QString key = QStringLiteral("microphone");
+  const bool usable = microphoneRulesSupported_ && profileService_ && !canonicalOrigin_.isEmpty();
+  const bool allowed = usable && profileService_->allowedOrigins(key).contains(canonicalOrigin_);
+  const bool denied = usable && profileService_->deniedOrigins(key).contains(canonicalOrigin_);
+  const bool visit = usable && hasTempGrantCallback_ && hasTempGrantCallback_(key);
+  // Once shown, the row keeps its place while the bubble stays open (a reset
+  // must not slide "Çerezler" under the pointer).
+  micRowPinned_ = micRowPinned_ || hasActiveMic_ || allowed || denied || visit;
+  micRow_->setVisible(micRowPinned_);
+  {
+    const QSignalBlocker blocker(micSwitch_);
+    micSwitch_->setChecked(!denied && (allowed || visit || hasActiveMic_));
+  }
+  micSwitch_->setEnabled(usable);
+  micResetBtn_->setEnabled(usable && (allowed || denied || visit));
+  const QString micUntil = allowed ? allowedUntilText(profileService_, key, canonicalOrigin_) : QString();
+  micSubtitleLabel_->setText(denied    ? I18n::text(QStringLiteral("site.mic_blocked"))
+                             : !micUntil.isEmpty() ? micUntil
+                             : allowed ? I18n::text(QStringLiteral("site.mic_always"))
+                             : visit || hasActiveMic_ ? I18n::text(QStringLiteral("site.mic_once"))
+                                                      : I18n::text(QStringLiteral("site.ask")));
+  // The Mikrofon page mirrors the row.
+  if (micPageSwitch_) {
+    const QSignalBlocker pageBlocker(micPageSwitch_);
+    micPageSwitch_->setChecked(micSwitch_->isChecked());
+    micPageSwitch_->setEnabled(usable);
+  }
+  if (micAlwaysBox_) {
+    const QSignalBlocker boxBlocker(micAlwaysBox_);
+    micAlwaysBox_->setChecked(allowed);
+    micAlwaysBox_->setEnabled(usable && !denied);
+  }
+  if (micPageSubtitleLabel_)
+    micPageSubtitleLabel_->setText(denied ? I18n::text(QStringLiteral("site.mic_blocked"))
+                                   : (allowed || visit || hasActiveMic_) ? I18n::text(QStringLiteral("site.mic_allowed"))
+                                                                         : I18n::text(QStringLiteral("site.ask")));
+  if (micPageHostLabel_) micPageHostLabel_->setText(host_);
+}
+
+void SiteControlsBubble::setMicrophoneRule(int choice) {
+  if (!microphoneRulesSupported_ || !profileService_ || canonicalOrigin_.isEmpty()) return;
+  const QString key = QStringLiteral("microphone");
+  if (choice == 1) {
+    profileService_->addSitePermissionRule(key, canonicalOrigin_, true);
+  } else if (choice == 2) {
+    profileService_->addSitePermissionRule(key, canonicalOrigin_, false);
+    emit permissionGrantRevoked(key, canonicalOrigin_);
+  } else if (choice == 3) {
+    // "Her ziyarette izin ver" unticked: no rule, this visit stays allowed.
+    profileService_->removeSitePermissionRule(key, canonicalOrigin_);
+    emit permissionVisitGrantRequested(key, canonicalOrigin_);
+  } else {
+    profileService_->removeSitePermissionRule(key, canonicalOrigin_);
+    emit permissionGrantRevoked(key, canonicalOrigin_);
+  }
+  emit permissionRuleChanged(key, canonicalOrigin_, choice == 3 ? 0 : choice);
+  refreshPermissions();
+  updateMicrophoneRow();
+  adjustSize();
+}
+
+bool SiteControlsBubble::isMicrophoneRowVisible() const { return micRow_ && !micRow_->isHidden(); }
+bool SiteControlsBubble::microphoneSwitchChecked() const { return micSwitch_ && micSwitch_->isChecked(); }
+bool SiteControlsBubble::microphoneSwitchEnabled() const { return micSwitch_ && micSwitch_->isEnabled(); }
+void SiteControlsBubble::setMicrophoneRulesSupported(bool supported) {
+  microphoneRulesSupported_ = supported;
+}
+QString SiteControlsBubble::microphoneRowSubtitle() const {
+  return micSubtitleLabel_ ? micSubtitleLabel_->text() : QString();
+}
+void SiteControlsBubble::setMicrophoneSwitch(bool on) {
+  if (micSwitch_) micSwitch_->setChecked(on);
+}
+void SiteControlsBubble::triggerMicrophoneReset() {
+  if (micResetBtn_) micResetBtn_->click();
+}
+
+QWidget *SiteControlsBubble::createMicrophonePage() {
+  auto *page = new QWidget();
+  auto *layout = new QVBoxLayout(page);
+  layout->setContentsMargins(10, 10, 10, 12);
+  layout->setSpacing(10);
+  layout->addWidget(createSubpageHeader(I18n::text(QStringLiteral("settings.site.microphone")), &micPageHostLabel_,
+                                        [this] { stack_->setCurrentIndex(0); }));
+
+  // Switch row: the same choice as the main page's row.
+  auto *switchRow = new QHBoxLayout();
+  switchRow->setContentsMargins(12, 0, 12, 0);
+  switchRow->setSpacing(12);
+  auto *icon = new QLabel(page);
+  icon->setFixedSize(20, 20);
+  icon->setPixmap(BrowserIcons::icon(BrowserIcon::Microphone).pixmap(QSize(18, 18)));
+  switchRow->addWidget(icon);
+  auto *text = new QVBoxLayout();
+  text->setSpacing(1);
+  auto *title = new QLabel(I18n::text(QStringLiteral("settings.site.microphone")), page);
+  title->setObjectName(QStringLiteral("site-controls-row-title"));
+  text->addWidget(title);
+  micPageSubtitleLabel_ = new QLabel(page);
+  micPageSubtitleLabel_->setObjectName(QStringLiteral("site-controls-row-subtitle"));
+  text->addWidget(micPageSubtitleLabel_);
+  switchRow->addLayout(text, 1);
+  micPageSwitch_ = new GlowToggleSwitch(page);
+  micPageSwitch_->setAccessibleName(I18n::text(QStringLiteral("settings.site.microphone")));
+  connect(micPageSwitch_, &QCheckBox::toggled, this, [this](bool on) { setMicrophoneRule(on ? 1 : 2); });
+  switchRow->addWidget(micPageSwitch_);
+  layout->addLayout(switchRow);
+
+  micAlwaysBox_ = new QCheckBox(I18n::text(QStringLiteral("site.mic_every_visit")), page);
+  micAlwaysBox_->setCursor(Qt::PointingHandCursor);
+  connect(micAlwaysBox_, &QCheckBox::toggled, this, [this](bool on) { setMicrophoneRule(on ? 1 : 3); });
+  auto *alwaysRow = new QHBoxLayout();
+  alwaysRow->setContentsMargins(44, 0, 12, 0);
+  alwaysRow->addWidget(micAlwaysBox_);
+  layout->addLayout(alwaysRow);
+
+  // What the site hears (after DaliNira's microphone effects) and from where.
+  auto *meterRow = new QHBoxLayout();
+  meterRow->setContentsMargins(12, 4, 12, 0);
+  meterRow->setSpacing(12);
+  auto *meterIcon = new QLabel(page);
+  meterIcon->setFixedSize(20, 20);
+  meterIcon->setPixmap(BrowserIcons::icon(BrowserIcon::Microphone).pixmap(QSize(18, 18)));
+  meterRow->addWidget(meterIcon);
+  micLevelBar_ = new QProgressBar(page);
+  micLevelBar_->setObjectName(QStringLiteral("site-controls-mic-level"));
+  micLevelBar_->setRange(0, 100);
+  micLevelBar_->setValue(0);
+  micLevelBar_->setTextVisible(false);
+  micLevelBar_->setFixedHeight(6);
+  micLevelBar_->setStyleSheet(QStringLiteral(
+      "QProgressBar#site-controls-mic-level { border: none; border-radius: 3px; background: rgba(128,128,128,0.35); }"
+      "QProgressBar#site-controls-mic-level::chunk { border-radius: 3px; background: #8ab4f8; }"));
+  meterRow->addWidget(micLevelBar_, 1);
+  layout->addLayout(meterRow);
+  micDeviceLabel_ = new QLabel(I18n::text(QStringLiteral("site.mic_system_default")), page);
+  micDeviceLabel_->setObjectName(QStringLiteral("site-controls-row-subtitle"));
+  micDeviceLabel_->setContentsMargins(44, 0, 12, 0);
+  layout->addWidget(micDeviceLabel_);
+
+  micManageBtn_ = new QPushButton(I18n::text(QStringLiteral("site.mic_manage")), page);
+  micManageBtn_->setObjectName(QStringLiteral("site-controls-nav-row"));
+  micManageBtn_->setCursor(Qt::PointingHandCursor);
+  micManageBtn_->setIcon(BrowserIcons::icon(BrowserIcon::Settings));
+  connect(micManageBtn_, &QPushButton::clicked, this, &SiteControlsBubble::manageMicrophoneRequested);
+  layout->addWidget(micManageBtn_);
+  layout->addStretch(1);
+
+  micLevelTimer_ = new QTimer(page);
+  micLevelTimer_->setInterval(80);
+  connect(micLevelTimer_, &QTimer::timeout, this, &SiteControlsBubble::pollMicrophoneLevel);
+  connect(stack_, &QStackedWidget::currentChanged, this, [this](int index) {
+    if (index == micPageIndex_) {
+      pollMicrophoneLevel();
+      micLevelTimer_->start();
+    } else {
+      micLevelTimer_->stop();
+    }
+  });
+  return page;
+}
+
+void SiteControlsBubble::openMicrophonePage() {
+  if (!stack_ || micPageIndex_ < 0) return;
+  updateMicrophoneRow();
+  stack_->setCurrentIndex(micPageIndex_);
+  adjustSize();
+}
+
+bool SiteControlsBubble::isMicrophonePageShown() const {
+  return stack_ && micPageIndex_ >= 0 && stack_->currentIndex() == micPageIndex_;
+}
+
+bool SiteControlsBubble::microphoneAlwaysChecked() const { return micAlwaysBox_ && micAlwaysBox_->isChecked(); }
+
+void SiteControlsBubble::setMicrophoneAlways(bool always) {
+  if (micAlwaysBox_) micAlwaysBox_->setChecked(always);
+}
+
+void SiteControlsBubble::setMicrophoneLevelProvider(std::function<float()> provider) {
+  micLevelProvider_ = std::move(provider);
+}
+
+void SiteControlsBubble::pollMicrophoneLevel() {
+  if (!micLevelBar_) return;
+  const float db = micLevelProvider_ ? micLevelProvider_() : NAN;
+  // -60 dB (silence) .. 0 dB (full scale), as the Ses Efektleri meters.
+  const int percent = std::isfinite(db) ? std::clamp(qRound((db + 60.0f) * 100.0f / 60.0f), 0, 100) : 0;
+  micLevelBar_->setValue(percent);
+}
+
+int SiteControlsBubble::microphoneLevelPercent() const { return micLevelBar_ ? micLevelBar_->value() : 0; }
+
+QString SiteControlsBubble::microphoneDeviceText() const { return micDeviceLabel_ ? micDeviceLabel_->text() : QString(); }
+
+void SiteControlsBubble::triggerMicrophoneManage() {
+  if (micManageBtn_) micManageBtn_->click();
+}
+
+// ---- Kamera (camera C1) ----------------------------------------------------
+// The Mikrofon row and page, for the camera: the same rules and strings,
+// without the level meter and device line. Kept apart from the microphone
+// code so the user-confirmed microphone controls stay as they are.
+
+QWidget *SiteControlsBubble::createCameraRow() {
+  camRow_ = new QWidget();
+  camRow_->setObjectName(QStringLiteral("site-controls-cam-row"));
+  auto *column = new QVBoxLayout(camRow_);
+  column->setContentsMargins(12, 4, 12, 6);
+  column->setSpacing(6);
+
+  auto *row = new QHBoxLayout();
+  row->setSpacing(12);
+  auto *iconLbl = new QLabel(camRow_);
+  iconLbl->setFixedSize(20, 20);
+  iconLbl->setPixmap(BrowserIcons::icon(BrowserIcon::Camera).pixmap(QSize(18, 18)));
+  row->addWidget(iconLbl);
+
+  auto *text = new QVBoxLayout();
+  text->setSpacing(1);
+  auto *title = new QLabel(I18n::text(QStringLiteral("settings.site.camera")), camRow_);
+  title->setObjectName(QStringLiteral("site-controls-row-title"));
+  text->addWidget(title);
+  camSubtitleLabel_ = new QLabel(camRow_);
+  camSubtitleLabel_->setObjectName(QStringLiteral("site-controls-row-subtitle"));
+  text->addWidget(camSubtitleLabel_);
+  row->addLayout(text, 1);
+
+  camSwitch_ = new GlowToggleSwitch(camRow_);
+  camSwitch_->setAccessibleName(I18n::text(QStringLiteral("settings.site.camera")));
+  connect(camSwitch_, &QCheckBox::toggled, this, [this](bool on) { setCameraRule(on ? 1 : 2); });
+  row->addWidget(camSwitch_);
+  auto *more = new QToolButton(camRow_);
+  more->setObjectName(QStringLiteral("site-controls-cam-more"));
+  more->setAutoRaise(true);
+  more->setCursor(Qt::PointingHandCursor);
+  more->setIcon(BrowserIcons::icon(BrowserIcon::ChevronRight));
+  more->setIconSize(QSize(14, 14));
+  more->setAccessibleName(I18n::text(QStringLiteral("settings.site.camera")));
+  connect(more, &QToolButton::clicked, this, &SiteControlsBubble::openCameraPage);
+  row->addWidget(more);
+  column->addLayout(row);
+
+  camResetBtn_ = new QPushButton(I18n::text(QStringLiteral("site.mic_reset")), camRow_);
+  camResetBtn_->setObjectName(QStringLiteral("site-controls-reset-link"));
+  camResetBtn_->setCursor(Qt::PointingHandCursor);
+  camResetBtn_->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+  connect(camResetBtn_, &QPushButton::clicked, this, [this] { setCameraRule(0); });
+  auto *resetRow = new QHBoxLayout();
+  resetRow->setContentsMargins(32, 0, 0, 0);
+  resetRow->addWidget(camResetBtn_);
+  resetRow->addStretch(1);
+  column->addLayout(resetRow);
+
+  camRow_->hide();
+  return camRow_;
+}
+
+void SiteControlsBubble::updateCameraRow() {
+  if (!camRow_) return;
+  const QString key = QStringLiteral("camera");
+  const bool usable = cameraRulesSupported_ && profileService_ && !canonicalOrigin_.isEmpty();
+  const bool allowed = usable && profileService_->allowedOrigins(key).contains(canonicalOrigin_);
+  const bool denied = usable && profileService_->deniedOrigins(key).contains(canonicalOrigin_);
+  const bool visit = usable && hasTempGrantCallback_ && hasTempGrantCallback_(key);
+  // As the Mikrofon row: once shown it keeps its place while the bubble is open.
+  camRowPinned_ = camRowPinned_ || hasActiveCam_ || allowed || denied || visit;
+  camRow_->setVisible(camRowPinned_);
+  {
+    const QSignalBlocker blocker(camSwitch_);
+    camSwitch_->setChecked(!denied && (allowed || visit || hasActiveCam_));
+  }
+  camSwitch_->setEnabled(usable);
+  camResetBtn_->setEnabled(usable && (allowed || denied || visit));
+  const QString camUntil = allowed ? allowedUntilText(profileService_, key, canonicalOrigin_) : QString();
+  camSubtitleLabel_->setText(denied    ? I18n::text(QStringLiteral("site.mic_blocked"))
+                             : !camUntil.isEmpty() ? camUntil
+                             : allowed ? I18n::text(QStringLiteral("site.mic_always"))
+                             : visit || hasActiveCam_ ? I18n::text(QStringLiteral("site.mic_once"))
+                                                      : I18n::text(QStringLiteral("site.ask")));
+  if (camPageSwitch_) {
+    const QSignalBlocker pageBlocker(camPageSwitch_);
+    camPageSwitch_->setChecked(camSwitch_->isChecked());
+    camPageSwitch_->setEnabled(usable);
+  }
+  if (camAlwaysBox_) {
+    const QSignalBlocker boxBlocker(camAlwaysBox_);
+    camAlwaysBox_->setChecked(allowed);
+    camAlwaysBox_->setEnabled(usable && !denied);
+  }
+  if (camPageSubtitleLabel_)
+    camPageSubtitleLabel_->setText(denied ? I18n::text(QStringLiteral("site.mic_blocked"))
+                                   : (allowed || visit || hasActiveCam_) ? I18n::text(QStringLiteral("site.mic_allowed"))
+                                                                         : I18n::text(QStringLiteral("site.ask")));
+  if (camPageHostLabel_) camPageHostLabel_->setText(host_);
+}
+
+void SiteControlsBubble::setCameraRule(int choice) {
+  if (!cameraRulesSupported_ || !profileService_ || canonicalOrigin_.isEmpty()) return;
+  const QString key = QStringLiteral("camera");
+  if (choice == 1) {
+    profileService_->addSitePermissionRule(key, canonicalOrigin_, true);
+  } else if (choice == 2) {
+    profileService_->addSitePermissionRule(key, canonicalOrigin_, false);
+    emit permissionGrantRevoked(key, canonicalOrigin_);
+  } else if (choice == 3) {
+    // "Her ziyarette izin ver" unticked: no rule, this visit stays allowed.
+    profileService_->removeSitePermissionRule(key, canonicalOrigin_);
+    emit permissionVisitGrantRequested(key, canonicalOrigin_);
+  } else {
+    profileService_->removeSitePermissionRule(key, canonicalOrigin_);
+    emit permissionGrantRevoked(key, canonicalOrigin_);
+  }
+  emit permissionRuleChanged(key, canonicalOrigin_, choice == 3 ? 0 : choice);
+  refreshPermissions();
+  updateCameraRow();
+  adjustSize();
+}
+
+bool SiteControlsBubble::isCameraRowVisible() const { return camRow_ && !camRow_->isHidden(); }
+bool SiteControlsBubble::cameraSwitchChecked() const { return camSwitch_ && camSwitch_->isChecked(); }
+bool SiteControlsBubble::cameraSwitchEnabled() const { return camSwitch_ && camSwitch_->isEnabled(); }
+void SiteControlsBubble::setCameraRulesSupported(bool supported) { cameraRulesSupported_ = supported; }
+QString SiteControlsBubble::cameraRowSubtitle() const {
+  return camSubtitleLabel_ ? camSubtitleLabel_->text() : QString();
+}
+void SiteControlsBubble::setCameraSwitch(bool on) {
+  if (camSwitch_) camSwitch_->setChecked(on);
+}
+void SiteControlsBubble::triggerCameraReset() {
+  if (camResetBtn_) camResetBtn_->click();
+}
+
+QWidget *SiteControlsBubble::createCameraPage() {
+  auto *page = new QWidget();
+  auto *layout = new QVBoxLayout(page);
+  layout->setContentsMargins(10, 10, 10, 12);
+  layout->setSpacing(10);
+  layout->addWidget(createSubpageHeader(I18n::text(QStringLiteral("settings.site.camera")), &camPageHostLabel_,
+                                        [this] { stack_->setCurrentIndex(0); }));
+
+  auto *switchRow = new QHBoxLayout();
+  switchRow->setContentsMargins(12, 0, 12, 0);
+  switchRow->setSpacing(12);
+  auto *icon = new QLabel(page);
+  icon->setFixedSize(20, 20);
+  icon->setPixmap(BrowserIcons::icon(BrowserIcon::Camera).pixmap(QSize(18, 18)));
+  switchRow->addWidget(icon);
+  auto *text = new QVBoxLayout();
+  text->setSpacing(1);
+  auto *title = new QLabel(I18n::text(QStringLiteral("settings.site.camera")), page);
+  title->setObjectName(QStringLiteral("site-controls-row-title"));
+  text->addWidget(title);
+  camPageSubtitleLabel_ = new QLabel(page);
+  camPageSubtitleLabel_->setObjectName(QStringLiteral("site-controls-row-subtitle"));
+  text->addWidget(camPageSubtitleLabel_);
+  switchRow->addLayout(text, 1);
+  camPageSwitch_ = new GlowToggleSwitch(page);
+  camPageSwitch_->setAccessibleName(I18n::text(QStringLiteral("settings.site.camera")));
+  connect(camPageSwitch_, &QCheckBox::toggled, this, [this](bool on) { setCameraRule(on ? 1 : 2); });
+  switchRow->addWidget(camPageSwitch_);
+  layout->addLayout(switchRow);
+
+  camAlwaysBox_ = new QCheckBox(I18n::text(QStringLiteral("site.mic_every_visit")), page);
+  camAlwaysBox_->setCursor(Qt::PointingHandCursor);
+  connect(camAlwaysBox_, &QCheckBox::toggled, this, [this](bool on) { setCameraRule(on ? 1 : 3); });
+  auto *alwaysRow = new QHBoxLayout();
+  alwaysRow->setContentsMargins(44, 0, 12, 0);
+  alwaysRow->addWidget(camAlwaysBox_);
+  layout->addLayout(alwaysRow);
+
+  camManageBtn_ = new QPushButton(I18n::text(QStringLiteral("site.mic_manage")), page);
+  camManageBtn_->setObjectName(QStringLiteral("site-controls-nav-row"));
+  camManageBtn_->setCursor(Qt::PointingHandCursor);
+  camManageBtn_->setIcon(BrowserIcons::icon(BrowserIcon::Settings));
+  connect(camManageBtn_, &QPushButton::clicked, this, &SiteControlsBubble::manageCameraRequested);
+  layout->addWidget(camManageBtn_);
+  layout->addStretch(1);
+  return page;
+}
+
+void SiteControlsBubble::openCameraPage() {
+  if (!stack_ || camPageIndex_ < 0) return;
+  updateCameraRow();
+  stack_->setCurrentIndex(camPageIndex_);
+  adjustSize();
+}
+
+bool SiteControlsBubble::isCameraPageShown() const {
+  return stack_ && camPageIndex_ >= 0 && stack_->currentIndex() == camPageIndex_;
+}
+
+bool SiteControlsBubble::cameraAlwaysChecked() const { return camAlwaysBox_ && camAlwaysBox_->isChecked(); }
+
+void SiteControlsBubble::setCameraAlways(bool always) {
+  if (camAlwaysBox_) camAlwaysBox_->setChecked(always);
+}
+
+void SiteControlsBubble::triggerCameraManage() {
+  if (camManageBtn_) camManageBtn_->click();
 }

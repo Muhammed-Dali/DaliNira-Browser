@@ -133,6 +133,43 @@ void cacheNewTabFavicon(const dalinira::core::IBrowserProfileDataProvider *profi
   ++faviconRevisions[profileData];
 }
 
+void evictNewTabFavicon(const dalinira::core::IBrowserProfileDataProvider *profileData,
+                        const QUrl &page, bool removeFromDisk) {
+  if (!profileData || !page.isValid()) return;
+  const QString exact = faviconKey(page);
+  const QString origin = faviconOriginKey(page);
+  const QString host = faviconHostKey(page);
+  const QString stripped = faviconStrippedHostKey(page);
+
+  const auto profileIt = sharedFavicons.find(profileData);
+  if (profileIt != sharedFavicons.end()) {
+    auto &cache = profileIt.value();
+    if (!exact.isEmpty()) cache.remove(exact);
+    if (!origin.isEmpty()) cache.remove(origin);
+    if (!host.isEmpty()) cache.remove(host);
+    if (!stripped.isEmpty()) cache.remove(stripped);
+    if (cache.isEmpty()) cache.squeeze();
+  }
+
+  if (removeFromDisk) {
+    const QString profileDir = profileData->profilePath();
+    if (!profileDir.isEmpty()) {
+      const QString faviconsDir = QDir(profileDir).filePath(QStringLiteral("newtab_favicons"));
+      for (const QString &key : {stripped, host}) {
+        if (key.isEmpty()) continue;
+        const QString hash = QString::fromUtf8(
+            QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Sha256).toHex());
+        const QString filePath = QDir(faviconsDir).filePath(hash + QLatin1String(".png"));
+        if (QFile::exists(filePath)) {
+          QFile::remove(filePath);
+        }
+      }
+    }
+  }
+
+  ++faviconRevisions[profileData];
+}
+
 QIcon cachedNewTabFavicon(const dalinira::core::IBrowserProfileDataProvider *profileData,
                           const QUrl &page) {
   if (!profileData) return {};

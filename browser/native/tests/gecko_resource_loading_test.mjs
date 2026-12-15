@@ -29,7 +29,7 @@ function harness({diagnostics=false, sendResult=true, webAppNavigation=false}={}
     DngPrivacy:{enabled:false}, DngNetProbe:null,
     DngIpc:{send:(type,data)=>{messages.push({type,...data});return sendResult;}},
     setTimeout:fn=>{timers.set(++timer,fn);return timer;},clearTimeout:id=>timers.delete(id),
-    dump:s=>logs.push(s),
+    dump:s=>logs.push(s), performance:{now:()=>0},
   });
   vm.runInContext(source+'\nglobalThis.api = DngNetwork;',context);
   const api = context.api;
@@ -144,6 +144,40 @@ function harness({diagnostics=false, sendResult=true, webAppNavigation=false}={}
   assert.equal(h.messages.length,160); assert(channels.every(c=>!c.cancelled && c.suspended===0));
   assert(h.request('FETCH','/unknown',{browsingContext:null}).cancelled);
 }
+// A service worker's same-origin GET for a document (navigation preload, or
+// fetch(event.request)) is judged by the native site policy as a navigation,
+// never cancelled outright: cancelling it pushed sites onto slow fallbacks.
+// Cross-origin, non-GET or frame documents from a worker stay cancelled.
+{
+  const h=harness();
+  const owner={browsingContext:null, loadingPrincipal:{isContentPrincipal:true,originNoSuffix:'https://fixture.invalid'}};
+  const preload=h.request('DOCUMENT','/watch?v=1',owner);
+  assert.equal(preload.cancelled,false,'same-origin worker document must reach the policy');
+  assert.equal(preload.suspended,1);
+  const m=h.messages.at(-1);
+  assert.equal(m.type,'worker-network-request'); assert.equal(m.destination,'document');
+  assert.equal(m.url,'https://fixture.invalid/watch?v=1'); assert.equal(m.firstPartyUrl,'https://fixture.invalid/');
+  assert(!('tabId' in m));
+  h.answer(m); assert(!preload.cancelled && preload.suspended===0);
+  const blocked=h.request('DOCUMENT','/watch?v=2',owner); h.answer(h.messages.at(-1),'block'); assert(blocked.cancelled);
+  const count=h.messages.length;
+  const other={browsingContext:null, loadingPrincipal:{isContentPrincipal:true,originNoSuffix:'https://other.invalid'}};
+  assert(h.request('DOCUMENT','/watch?v=3',other).cancelled,'cross-origin worker document');
+  assert(h.request('SUBDOCUMENT','/frame',owner).cancelled,'worker frame document');
+  assert.equal(h.messages.length,count,'rejected worker documents never reach the policy');
+}
+{
+  const h=harness();
+  const owner={browsingContext:null, loadingPrincipal:{isContentPrincipal:true,originNoSuffix:'https://fixture.invalid'}};
+  const uri=h.uri('https://fixture.invalid/form');
+  const c={URI:uri, requestMethod:'POST',status:0,
+    loadInfo:{innerWindowID:0, externalContentPolicyType:1, ...owner},
+    suspended:0,cancelled:false, QueryInterface(){return this;},
+    suspend(){this.suspended++;},resume(){this.suspended--;},cancel(s){this.cancelled=true;this.status=s;}};
+  h.observers.get('http-on-modify-request').observe(c,'http-on-modify-request');
+  assert(c.cancelled,'non-GET worker document');
+  assert.equal(h.messages.length,0);
+}
 // Diagnostic payloads cannot reveal URL credentials, paths, queries, hosts,
 // arbitrary MIME strings, headers or response bodies. Cache/HTTP/stop outcomes
 // remain visible through a session-local ordinal and fixed categories.
@@ -158,9 +192,9 @@ function harness({diagnostics=false, sendResult=true, webAppNavigation=false}={}
   const log=h.logs.join('');
   assert(!/fixture|private-account|token|secret/.test(log));
   assert(log.includes('cached-response') && log.includes('404') && log.includes('text/css') && log.includes('other'));
-  for(let i=0;i<200;i++) h.request('SCRIPT','/private');
+  for(let i=0;i<600;i++) h.request('SCRIPT','/private');
   h.tick(); assert(h.logs.at(-1).includes('"dropped":'));
-  assert(JSON.parse(h.logs.at(-1).slice('DNG-RESOURCE '.length)).events.length<=128);
+  assert(JSON.parse(h.logs.at(-1).slice('DNG-RESOURCE '.length)).events.length<=1024);
 }
 {
   const h=harness(); const c=h.request(); h.answer(h.messages[0]); h.tick();

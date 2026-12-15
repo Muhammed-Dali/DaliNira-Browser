@@ -131,7 +131,18 @@ static gboolean on_scroll(GtkWidget *widget, GdkEventScroll *event, gpointer dat
   else if (event->direction == GDK_SCROLL_DOWN) dy = 1;
   else if (event->direction == GDK_SCROLL_LEFT) dx = -1;
   else if (event->direction == GDK_SCROLL_RIGHT) dx = 1;
-  EMIT("{\"ev\":\"scroll\",\"dx\":%.3f,\"dy\":%.3f,\"x\":%.2f,\"y\":%.2f}", dx, dy, event->x, event->y);
+  // smooth: GDK_SCROLL_SMOOTH (0 = a discrete notch event); source: the
+  // GdkInputSource of the device (GDK_SOURCE_MOUSE 0, TOUCHPAD 6...);
+  // stop: the end of a kinetic sequence. Gecko picks its wheel handling
+  // from these, so tests can compare them with what a desktop compositor gives.
+  GdkDevice *source = gdk_event_get_source_device((GdkEvent *)event);
+  // time: the event's Wayland timestamp; mono: CLOCK_MONOTONIC ms truncated
+  // like it (Gecko converts event times assuming that clock).
+  EMIT("{\"ev\":\"scroll\",\"dx\":%.3f,\"dy\":%.3f,\"x\":%.2f,\"y\":%.2f,\"smooth\":%d,\"source\":%d,\"stop\":%d,"
+       "\"time\":%u,\"mono\":%u}",
+       dx, dy, event->x, event->y, event->direction == GDK_SCROLL_SMOOTH,
+       source ? (int)gdk_device_get_source(source) : -1, event->is_stop ? 1 : 0, event->time,
+       (unsigned)(guint32)(g_get_monotonic_time() / 1000));
   return TRUE;
 }
 

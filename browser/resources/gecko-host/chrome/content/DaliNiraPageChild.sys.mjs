@@ -148,6 +148,12 @@ export class DaliNiraPageChild extends JSWindowActorChild {
         return { documentId, value };
       });
     }
+    // The parent sends this only with the negotiated audio-effects feature, to
+    // a playing tab of a host that plays into DaliNira's PipeWire sink.
+    if (message.name === "Page:AudioReopen") {
+      const { reseekPlayingMedia } = ChromeUtils.importESModule("chrome://dng/content/DaliNiraAudio.sys.mjs");
+      return { seeked: reseekPlayingMedia(win.document) };
+    }
     if (message.name === "Page:Operation" && operation?.startsWith("translation-"))
       return { documentId, value: this.translationData(win, operation, message.data.arguments) };
     // The parent offers these only with the negotiated audio-effects feature;

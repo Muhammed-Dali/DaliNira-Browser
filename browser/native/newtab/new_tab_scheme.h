@@ -14,6 +14,8 @@ void retainNewTabFaviconProfile(const dalinira::core::IBrowserProfileDataProvide
 void releaseNewTabFaviconProfile(const dalinira::core::IBrowserProfileDataProvider *profileData);
 void cacheNewTabFavicon(const dalinira::core::IBrowserProfileDataProvider *profileData,
                         const QUrl &page, const QIcon &icon);
+void evictNewTabFavicon(const dalinira::core::IBrowserProfileDataProvider *profileData,
+                        const QUrl &page, bool removeFromDisk = false);
 QIcon cachedNewTabFavicon(const dalinira::core::IBrowserProfileDataProvider *profileData,
                           const QUrl &page);
 QIcon platformPresetFavicon(const QUrl &url);

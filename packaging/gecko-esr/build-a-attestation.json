@@ -1,12 +1,12 @@
 {
-  "buildId": "build-a-0d5d96cf3d21273c",
-  "buildTimeUtc": "2026-12-06T22:48:05Z",
+  "buildId": "build-a-9267a06b421472e4",
+  "buildTimeUtc": "2026-12-15T19:21:00Z",
   "builderId": "local-cachyos-i5-9300h",
-  "environmentId": "local-9b556367-20261206T2133Z",
+  "environmentId": "local-7ebb4da3-20261215T1803Z",
   "recipeSha256": "1736b95a3e229bbcd27a2041d69922bdc6c27e3bf0f292c1b7381b717e135967",
-  "runtimeTreeSha256": "46ab3f20b9d95597b1dc15f62b4a452dc287411ba7b1f672f405cfb712a36035",
-  "sourceArchiveSha256": "7f8715ee7de2cf36a156216a9b1c7f26d1653010e65793bb2fce66e12edb6ea0",
-  "sourceRevision": "a9effd9e521653405f0ffd311e8edf90bde92237",
+  "runtimeTreeSha256": "b9df775d9320ac552dc3610f990c135e5e6ce238a963e1ab28ab6cc804635f56",
+  "sourceArchiveSha256": "ddfc6ee6a3c1ee1af70630a09e1273325dfaec3de3ee42dd56e0c5397b04fd56",
+  "sourceRevision": "f358a201fbf6d2eac0fbb60c7b3cc5a44a864fc2",
   "toolchainSha256": "46929fd5682693325e6da602042c6ec5e90bb758c099dd3c023ab917dbf87793",
-  "workerEnvironmentSha256": "778aa46dec01bf102cf6ea3fe3f1e7f601fa13b38b910ba32ecd276f031d89e8"
+  "workerEnvironmentSha256": "7538801ae94ea50f466b975f6075eb9d06ca1427fa25bac4fd33dcabaf2654ea"
 }

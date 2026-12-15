@@ -165,6 +165,13 @@ void GeckoEngineView::configureAudioBootstrap(const QJsonObject &config, const Q
     backend_->session()->submit(QStringLiteral("configure_audio"), {{"tabId", view_->tabId()}, {"bootstrap", bootstrap}});
 }
 
+void GeckoEngineView::reopenAudioOutput() {
+  // A fixed host command for this tab: the host seeks its playing media to
+  // where it is, only when it plays into DaliNira's PipeWire sink.
+  if (view_ && backend_ && !closing_ && backend_->session()->supportsAudioEffects())
+    backend_->session()->submit(QStringLiteral("reopen_audio_output"), {{"tabId", view_->tabId()}}, 5000);
+}
+
 void GeckoEngineView::requestAudioOperation(AudioOperation operation, const QJsonObject &arguments,
                                             const QString &referenceScript, std::function<void(const QVariant &)> callback) {
   Q_UNUSED(referenceScript); // Never send or evaluate embedder source in Gecko.
@@ -545,6 +552,12 @@ GeckoEngineView::GeckoEngineView(GeckoBackend *backend, QWidget *parent) : Engin
 }
 
 GeckoEngineView::~GeckoEngineView() {
+  // The session view outlives this widget. Cut its signals first: QObject
+  // only drops them in ~QObject, after ~QWidget has already emitted
+  // destroyed() for a half-destroyed view, so a late audible/url/permission
+  // signal could otherwise reach slots (audio effects, tabs) that call
+  // virtuals on it, the shutdown SIGSEGV class seen on 2026-12-11.
+  if (view_) QObject::disconnect(view_.data(), nullptr, this, nullptr);
   if (!backend_) return;
   // Nobody is left to answer: denied.
   invalidatePermissions();
@@ -846,7 +859,8 @@ void GeckoEngineView::bind(GeckoSessionView *view) {
     });
   });
   connect(view, &GeckoSessionView::permissionRequested, this,
-          [this](const QString &permissionId, const QString &kind, const QUrl &origin, const QString &documentId) {
+          [this](const QString &permissionId, const QString &kind, const QUrl &origin, const QString &documentId,
+                 const QStringList &cameras, const QStringList &microphones) {
     static const QMetaMethod requested = QMetaMethod::fromSignal(&GeckoEngineView::permissionRequested);
     // No browser window decides for this view: denied, never left waiting.
     if (!view_ || documentId != view_->documentId() || !isSignalConnected(requested)) {
@@ -854,10 +868,16 @@ void GeckoEngineView::bind(GeckoSessionView *view) {
       return;
     }
     pendingPermissions_.insert(permissionId, documentId);
-    emit permissionRequested(permissionId, kind, origin);
+    emit permissionRequested(permissionId, kind, origin, cameras, microphones);
   });
   connect(view, &GeckoSessionView::permissionCancelled, this, [this](const QString &permissionId) {
     if (pendingPermissions_.remove(permissionId)) emit permissionCancelled(permissionId);
+  });
+  connect(view, &GeckoSessionView::mediaCaptureChanged, this, &GeckoEngineView::mediaCaptureChanged);
+  connect(view, &GeckoSessionView::drmEventReported, this,
+          [this](const QString &documentId, const QUrl &origin, const QString &keySystem, const QString &status) {
+    if (!view_ || documentId != view_->documentId()) return;
+    emit drmEventReported(origin, keySystem, status);
   });
   connect(view, &GeckoSessionView::loadStarted, this, &EngineView::loadStarted);
   connect(view, &GeckoSessionView::loadFinished, this, &EngineView::loadFinished);
@@ -1003,10 +1023,16 @@ void GeckoEngineView::invalidatePermissions() {
   }
 }
 
-void GeckoEngineView::answerPermission(const QString &permissionId, bool grant, bool remember) {
+void GeckoEngineView::answerPermission(const QString &permissionId, bool grant, bool remember,
+                                       const QString &camera, const QString &microphone) {
   const bool current = hasCurrentPermission(permissionId);
+  const bool granted = grant && current;
   if (view_ && pendingPermissions_.remove(permissionId))
-    view_->answerPermission(permissionId, grant && current, remember && current);
+    view_->answerPermission(permissionId, granted, remember && current, granted ? camera : QString(),
+                            granted ? microphone : QString());
+}
+void GeckoEngineView::stopMediaCapture() {
+  if (view_) view_->stopCapture();
 }
 bool GeckoEngineView::isLoading() const { return view_ && view_->isLoading(); }
 bool GeckoEngineView::canGoBack() const { return view_ && view_->canGoBack(); }
@@ -1230,6 +1256,8 @@ void GeckoEngineView::forward() {
   ++presentationEpoch_;
   navigate(QStringLiteral("forward"));
 }
+
+QString GeckoEngineView::sessionTabId() const { return view_ ? view_->tabId() : QString(); }
 
 void GeckoEngineView::setEngineActive(bool active) {
   if (!active) emit contextMenuDismissRequested();

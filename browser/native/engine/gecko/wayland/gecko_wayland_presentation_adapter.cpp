@@ -68,18 +68,8 @@ QWidget *GeckoWaylandPresentationAdapter::attach(qint64 pid, const QString &titl
   // therefore are never connected to presentation authority.
   connect(session_, &GeckoSession::presentationChanging, page,
           [this, page, windowId](const QString &id) {
-            if (page->hasSurface() && (id == windowId || (!session_->supportsMultiWindow() && id.isEmpty()))) {
-              page->armDocumentFence(QString());
-              // What the presented document was when this navigation began
-              // (see the same-document rule in checkIdentity).
-              const QString tab = session_->supportsMultiWindow() ? session_->activeTabId(windowId_)
-                                                                  : session_->activeTabId();
-              const auto *view = session_->view(tab);
-              unknownFenceTab_ = tab;
-              unknownFenceUrl_ = view ? view->url() : QUrl();
-              unknownFenceSawLoading_ = false;
-              unknownFenceClock_.start();
-            }
+            if (page->hasSurface() && (id == windowId || (!session_->supportsMultiWindow() && id.isEmpty())))
+              armSwitchFence();
           });
   auto checkIdentity = [this, page] {
     if (!session_ || generation_ != session_->generation()) {
@@ -239,6 +229,23 @@ void GeckoWaylandPresentationAdapter::forget() {
   }
   forgetting_ = false;
 }
+void GeckoWaylandPresentationAdapter::armSwitchFence() {
+  if (!page_ || !session_) return;
+  page_->armDocumentFence(QString());
+  // What the presented document was when this navigation began
+  // (see the same-document rule in checkIdentity).
+  const QString tab = session_->supportsMultiWindow() ? session_->activeTabId(windowId_) : session_->activeTabId();
+  const auto *view = session_->view(tab);
+  unknownFenceTab_ = tab;
+  unknownFenceUrl_ = view ? view->url() : QUrl();
+  unknownFenceSawLoading_ = false;
+  unknownFenceClock_.start();
+}
+void GeckoWaylandPresentationAdapter::holdForTabSwitch() {
+  // The same fence activate_tab arms when it is sent, armed before the
+  // surface is shown: the previously presented tab's frame never appears.
+  if (page_ && page_->hasSurface() && session_ && generation_ == session_->generation()) armSwitchFence();
+}
 bool GeckoWaylandPresentationAdapter::hasSurface() const {
   return page_ && session_ && connection_ && connection_->matches(session_->hostPid(), generation_) && page_->hasSurface();
 }
@@ -259,7 +266,19 @@ bool GeckoWaylandPresentationAdapter::focusEmbedded() {
   return page_->focusEmbedded();
 }
 void GeckoWaylandPresentationAdapter::focusQt(QWidget *owner) {
-  if (owner == owner_ && ownsKeyboardFocus()) page_->focusQt(owner);
+  if (owner != owner_ || !ownsKeyboardFocus()) return;
+  // When another Qt widget inside this window already holds focus (such as the
+  // address bar or a dialog field), release the page's Wayland keyboard focus
+  // without calling owner->setFocus() and stealing Qt focus back to the window.
+  QWidget *focused = QApplication::focusWidget();
+  if (focused && focused->window() == owner_ && focused != container_ && focused != owner_ &&
+      focused != container_->parentWidget()) {
+    page_->focusQt(nullptr);
+    if (owner_->windowHandle() && QGuiApplication::focusWindow() != owner_->windowHandle())
+      owner_->activateWindow();
+    return;
+  }
+  page_->focusQt(owner);
 }
 bool GeckoWaylandPresentationAdapter::keepBelowOverlay(QWidget *overlay) {
   if (!overlay || !owner_ || overlay->window() != owner_ || !container_) return false;

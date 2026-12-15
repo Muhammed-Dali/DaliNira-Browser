@@ -276,6 +276,129 @@ void checkLaunchEnvironment() {
           clean.value(QStringLiteral("PIPEWIRE_PROPS")) == pipeWireProps);
   }
 
+  // Opt-in resource timing diagnostics (no URLs/hosts): only DaliNira's own
+  // explicit switch turns them on; the host variable is never inherited.
+  {
+    CHECK(!x11.contains(QStringLiteral("DNG_RESOURCE_DIAGNOSTICS")));
+    const auto withSwitch = [&](const char *name, const char *value) {
+      QProcessEnvironment opted = system;
+      opted.insert(QString::fromLatin1(name), QString::fromLatin1(value));
+      return GeckoHostProcess::environmentFor(opted, config, QStringLiteral("/run/s1/home"), &error);
+    };
+    CHECK(withSwitch("DALINIRA_GECKO_RESOURCE_DIAGNOSTICS", "1").value(QStringLiteral("DNG_RESOURCE_DIAGNOSTICS")) ==
+          QStringLiteral("1"));
+    CHECK(!withSwitch("DALINIRA_GECKO_RESOURCE_DIAGNOSTICS", "yes").contains(QStringLiteral("DNG_RESOURCE_DIAGNOSTICS")));
+    CHECK(!withSwitch("DNG_RESOURCE_DIAGNOSTICS", "1").contains(QStringLiteral("DNG_RESOURCE_DIAGNOSTICS")));
+  }
+
+  // Opt-in Gecko profiler capture for a performance measurement: only with
+  // DaliNira's own diagnostics switch and profile switch, written into the
+  // persistent Gecko profile; inherited MOZ_PROFILER_* never reaches the host.
+  {
+    auto profiled = config;
+    profiled.profileDirectory = QStringLiteral("/data/gecko/profile");
+    QProcessEnvironment opted = system;
+    opted.insert(QStringLiteral("DALINIRA_GECKO_RESOURCE_DIAGNOSTICS"), QStringLiteral("1"));
+    opted.insert(QStringLiteral("DALINIRA_GECKO_PROFILE"), QStringLiteral("1"));
+    const auto on = GeckoHostProcess::environmentFor(opted, profiled, QStringLiteral("/run/s1/home"), &error);
+    CHECK(on.value(QStringLiteral("MOZ_PROFILER_STARTUP")) == QStringLiteral("1"));
+    CHECK(on.value(QStringLiteral("MOZ_PROFILER_SHUTDOWN")) ==
+          QStringLiteral("/data/gecko/profile/dng-gecko-profile.json"));
+    CHECK(!on.value(QStringLiteral("MOZ_PROFILER_STARTUP_FEATURES")).isEmpty());
+    // As Firefox: 128M entries (1 GiB); 16M held only ~36 s of a busy page.
+    CHECK(on.value(QStringLiteral("MOZ_PROFILER_STARTUP_ENTRIES")) == QStringLiteral("134217728"));
+
+    QProcessEnvironment noDiagnostics = opted;
+    noDiagnostics.remove(QStringLiteral("DALINIRA_GECKO_RESOURCE_DIAGNOSTICS"));
+    CHECK(!GeckoHostProcess::environmentFor(noDiagnostics, profiled, QStringLiteral("/run/s1/home"), &error)
+               .contains(QStringLiteral("MOZ_PROFILER_STARTUP")));
+
+    // No persistent profile: nowhere to keep the capture, so none.
+    auto ephemeral = config;
+    ephemeral.profileDirectory.clear();
+    CHECK(!GeckoHostProcess::environmentFor(opted, ephemeral, QStringLiteral("/run/s1/home"), &error)
+               .contains(QStringLiteral("MOZ_PROFILER_STARTUP")));
+
+    QProcessEnvironment inherited = system;
+    inherited.insert(QStringLiteral("MOZ_PROFILER_STARTUP"), QStringLiteral("1"));
+    inherited.insert(QStringLiteral("MOZ_PROFILER_SHUTDOWN"), QStringLiteral("/tmp/x.json"));
+    const auto leak = GeckoHostProcess::environmentFor(inherited, profiled, QStringLiteral("/run/s1/home"), &error);
+    CHECK(!leak.contains(QStringLiteral("MOZ_PROFILER_STARTUP")) && !leak.contains(QStringLiteral("MOZ_PROFILER_SHUTDOWN")));
+  }
+
+  // The desktop's pointer theme: the host's private home hides the user's
+  // GSettings, so GTK fell back to Adwaita over the page. Only DaliNira's own
+  // validated value selects the private keyfile backend; the system's
+  // GSETTINGS_BACKEND is never inherited.
+  {
+    CHECK(!x11.contains(QStringLiteral("GSETTINGS_BACKEND")));
+    QProcessEnvironment inherited = system;
+    inherited.insert(QStringLiteral("GSETTINGS_BACKEND"), QStringLiteral("memory"));
+    CHECK(!GeckoHostProcess::environmentFor(inherited, config, QStringLiteral("/run/s1/home"), &error)
+               .contains(QStringLiteral("GSETTINGS_BACKEND")));
+    auto themed = config;
+    themed.cursorTheme = QStringLiteral("breeze_cursors");
+    themed.cursorSize = 24;
+    CHECK(GeckoHostProcess::environmentFor(system, themed, QStringLiteral("/run/s1/home"), &error)
+              .value(QStringLiteral("GSETTINGS_BACKEND")) == QStringLiteral("keyfile"));
+    CHECK(GeckoHostProcess::cursorSettingsKeyfile(QStringLiteral("breeze_cursors"), 24) ==
+          QByteArrayLiteral("[org/gnome/desktop/interface]\ncursor-theme='breeze_cursors'\ncursor-size=24\n"));
+    CHECK(GeckoHostProcess::cursorSettingsKeyfile(QStringLiteral("Bibata-Modern Ice+2.0"), 0) ==
+          QByteArrayLiteral("[org/gnome/desktop/interface]\ncursor-theme='Bibata-Modern Ice+2.0'\n"));
+    for (const QString &bad : {QString(), QStringLiteral("../evil"), QStringLiteral(".hidden"),
+                               QStringLiteral("a'\ncursor-size=999"), QStringLiteral("x/y"),
+                               QString(129, QLatin1Char('a'))}) {
+      CHECK(GeckoHostProcess::cursorSettingsKeyfile(bad, 24).isEmpty());
+      auto rejected = config;
+      rejected.cursorTheme = bad;
+      CHECK(!GeckoHostProcess::environmentFor(system, rejected, QStringLiteral("/run/s1/home"), &error)
+                 .contains(QStringLiteral("GSETTINGS_BACKEND")));
+    }
+    // An out-of-range size keeps the theme and drops only the size.
+    CHECK(GeckoHostProcess::cursorSettingsKeyfile(QStringLiteral("breeze_cursors"), 4096) ==
+          QByteArrayLiteral("[org/gnome/desktop/interface]\ncursor-theme='breeze_cursors'\n"));
+
+    // Themes the user installed (~/.local/share/icons, ~/.icons) stay
+    // visible to GTK despite the private HOME: XCURSOR_PATH lists the user's
+    // and the system's icon directories, only with a themed host.
+    CHECK(!x11.contains(QStringLiteral("XCURSOR_PATH")));
+    const auto themedEnv = GeckoHostProcess::environmentFor(system, themed, QStringLiteral("/run/s1/home"), &error);
+    CHECK(themedEnv.value(QStringLiteral("XCURSOR_PATH")) ==
+          QStringLiteral("/home/user/.local/share/icons:/home/user/.icons:/usr/local/share/icons:"
+                         "/usr/share/icons:/usr/share/pixmaps"));
+    QProcessEnvironment dataDirs = system;
+    dataDirs.insert(QStringLiteral("XDG_DATA_HOME"), QStringLiteral("/data/me"));
+    dataDirs.insert(QStringLiteral("XDG_DATA_DIRS"), QStringLiteral("/opt/share:relative:/usr/share"));
+    dataDirs.insert(QStringLiteral("XCURSOR_PATH"), QStringLiteral("/session/cursors:rel/x:/usr/share/icons"));
+    CHECK(GeckoHostProcess::environmentFor(dataDirs, themed, QStringLiteral("/run/s1/home"), &error)
+              .value(QStringLiteral("XCURSOR_PATH")) ==
+          QStringLiteral("/session/cursors:/usr/share/icons:/data/me/icons:/home/user/.icons:/opt/share/icons:"
+                         "/usr/share/pixmaps"));
+    CHECK(!GeckoHostProcess::environmentFor(dataDirs, config, QStringLiteral("/run/s1/home"), &error)
+               .contains(QStringLiteral("XCURSOR_PATH")));
+
+    // A change of the desktop's theme while the host runs: the keyfile is
+    // replaced whole (GTK's keyfile backend reloads it); an unsafe name
+    // leaves the current one in place.
+    QTemporaryDir cursorHome;
+    CHECK(cursorHome.isValid());
+    const QString keyfile = cursorHome.path() + QStringLiteral("/.config/glib-2.0/settings/keyfile");
+    CHECK(QDir().mkpath(cursorHome.path() + QStringLiteral("/.config")));
+    const auto readKeyfile = [&] {
+      QFile file(keyfile);
+      return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    };
+    CHECK(GeckoHostProcess::writeCursorSettings(cursorHome.path(), QStringLiteral("breeze_cursors"), 24));
+    CHECK(readKeyfile() == GeckoHostProcess::cursorSettingsKeyfile(QStringLiteral("breeze_cursors"), 24));
+    CHECK((QFileInfo(keyfile).permissions() & (QFile::ReadGroup | QFile::ReadOther)) == 0);
+    CHECK(GeckoHostProcess::writeCursorSettings(cursorHome.path(), QStringLiteral("Breeze_Light"), 32));
+    CHECK(readKeyfile() == GeckoHostProcess::cursorSettingsKeyfile(QStringLiteral("Breeze_Light"), 32));
+    CHECK(!GeckoHostProcess::writeCursorSettings(cursorHome.path(), QStringLiteral("../evil"), 24));
+    CHECK(readKeyfile() == GeckoHostProcess::cursorSettingsKeyfile(QStringLiteral("Breeze_Light"), 32));
+    CHECK(QDir(cursorHome.path() + QStringLiteral("/.config/glib-2.0/settings"))
+              .entryList(QDir::Files | QDir::Hidden) == QStringList{QStringLiteral("keyfile")});
+  }
+
   // Test extension (tests only): never inherited from the system environment,
   // passed only with testInput, only as an absolute canonical regular .xpi file.
   {
@@ -708,19 +831,84 @@ void checkCoreProtocol(const QString &base) {
   const QString id(32, QLatin1Char('a'));
   const QJsonObject permission{{"documentId", "42"}, {"permissionId", id}, {"kind", "geolocation"},
                                {"origin", "https://maps.example.com"}};
-  CHECK(valid("permission-request", permission) && valid("permission-request", with(permission, "kind", "notifications")));
+  CHECK(valid("permission-request", permission) && valid("permission-request", with(permission, "kind", "notifications")) &&
+        valid("permission-request", with(permission, "kind", "protected-content")));
   CHECK(valid("permission-request", with(permission, "origin", "http://127.0.0.1:8080")));
-  for (const char *kind : {"camera", "microphone", "screen", "midi", "persistent-storage", ""})
+  // Meeting microphone (A1) and camera (C1): the microphone and the camera,
+  // alone or together, are offered; screen sharing is not.
+  for (const char *kind : {"microphone", "camera", "camera-microphone"})
+    CHECK(valid("permission-request", with(permission, "kind", QString::fromLatin1(kind))));
+  for (const char *kind : {"screen", "camera+microphone", "Camera", "midi", "persistent-storage", ""})
     CHECK(!valid("permission-request", with(permission, "kind", QString::fromLatin1(kind))));
+  // The tab's capture state: exactly two booleans, microphone and camera.
+  CHECK(valid("media-capture", {{"microphone", true}, {"camera", false}}) &&
+        valid("media-capture", {{"microphone", false}, {"camera", true}}) &&
+        valid("media-capture", {{"microphone", false}, {"camera", false}}));
+  CHECK(!valid("media-capture", {}) && !valid("media-capture", {{"microphone", true}}) &&
+        !valid("media-capture", {{"camera", true}}) &&
+        !valid("media-capture", {{"microphone", "yes"}, {"camera", false}}) &&
+        !valid("media-capture", {{"microphone", true}, {"camera", "yes"}}) &&
+        !valid("media-capture", {{"microphone", 1}, {"camera", 0}}) &&
+        !valid("media-capture", {{"microphone", true}, {"camera", true}, {"screen", true}}));
+  CHECK(GeckoIpcServer::isCoreEvent(QStringLiteral("media-capture")));
   for (const char *origin : {"https://example.com/path", "https://example.com/?q", "https://u:p@example.com",
                              "file:///", "chrome://browser", "about:blank", "https://"})
     CHECK(!valid("permission-request", with(permission, "origin", QString::fromLatin1(origin))));
   CHECK(!valid("permission-request", with(permission, "permissionId", "../" + id.left(29))));
+  // Camera C2: a media request names its cameras and microphones (at most 16
+  // names each, 1..256 characters, no control characters).
+  const QJsonObject media = with(permission, "kind", "camera-microphone");
+  CHECK(valid("permission-request", with(with(media, "cameras", QJsonArray{"DaliNira Test"}), "microphones", QJsonArray{})));
+  CHECK(valid("permission-request", with(with(permission, "kind", "microphone"), "microphones", QJsonArray{"Mic A", "Mic B"})));
+  QJsonArray sixteen, seventeen;
+  for (int i = 0; i < 16; ++i) sixteen.append(QStringLiteral("cam %1").arg(i));
+  seventeen = sixteen;
+  seventeen.append(QStringLiteral("one more"));
+  CHECK(valid("permission-request", with(media, "cameras", sixteen)));
+  CHECK(valid("permission-request", with(media, "cameras", QJsonArray{QString(256, QLatin1Char('x'))})));
+  for (const QJsonValue &bad : {QJsonValue("DaliNira Test"), QJsonValue(QJsonArray{7}), QJsonValue(QJsonArray{""}),
+                                QJsonValue(QJsonArray{QString(257, QLatin1Char('x'))}), QJsonValue(QJsonArray{"a\nb"}),
+                                QJsonValue(QJsonArray{QStringLiteral("del\x7f")}), QJsonValue(seventeen)}) {
+    CHECK(!valid("permission-request", with(media, "cameras", bad)));
+    CHECK(!valid("permission-request", with(media, "microphones", bad)));
+  }
+  CHECK(!valid("permission-request", with(permission, "cameras", QJsonArray{"DaliNira Test"})));
+  CHECK(!valid("permission-request", with(with(permission, "kind", "notifications"), "microphones", QJsonArray{})));
   // A host Qt cannot parse: kept (the session denies it), never fatal.
   CHECK(valid("permission-request", with(permission, "origin", "https://odd!host.example")) &&
         !isGeckoPageWebUrl(QStringLiteral("https://odd!host.example")));
   CHECK(valid("permission-cancelled", {{"permissionId", id}}) && !valid("permission-cancelled", {{"permissionId", "x"}}));
   CHECK(!valid("something-else", favicon) && !GeckoIpcServer::isCoreEvent(QStringLiteral("state")));
+
+  // drm-v1 schema validation: strict fields, bounded strings, valid enums and origins.
+  {
+    const QJsonObject drmStatus{
+        {"type", "drm-status"}, {"sessionId", id}, {"sequence", 1},
+        {"supported", true}, {"enabled", true}, {"widevineEnabled", true},
+        {"installed", true}, {"valid", true}, {"state", "installed"},
+        {"version", "4.10.3050.0"}, {"availableVersion", "4.10.3050.0"},
+        {"updateAvailable", false}, {"sandboxed", true}, {"lastError", ""},
+        {"lastUpdated", 1700000000}, {"lastChecked", 1700000100}};
+    CHECK(GeckoIpcServer::isValidDrmStatusEvent(drmStatus));
+    QJsonObject badState = drmStatus;
+    badState.insert("state", "compromised");
+    CHECK(!GeckoIpcServer::isValidDrmStatusEvent(badState));
+    QJsonObject extraField = drmStatus;
+    extraField.insert("extra", true);
+    CHECK(!GeckoIpcServer::isValidDrmStatusEvent(extraField));
+
+    const QJsonObject drmEvent{
+        {"type", "drm-event"}, {"tabId", QStringLiteral("tab-") + id}, {"sessionId", id}, {"sequence", 2},
+        {"documentId", "42"}, {"origin", "https://www.netflix.com"},
+        {"keySystem", "com.widevine.alpha"}, {"status", "api-disabled"}};
+    CHECK(GeckoIpcServer::isValidDrmEvent(drmEvent));
+    QJsonObject badStatus = drmEvent;
+    badStatus.insert("status", "arbitrary");
+    CHECK(!GeckoIpcServer::isValidDrmEvent(badStatus));
+    QJsonObject badOrigin = drmEvent;
+    badOrigin.insert("origin", "file:///etc/passwd");
+    CHECK(!GeckoIpcServer::isValidDrmEvent(badOrigin));
+  }
 
   // Negotiated in hello/welcome: without it a core event ends the session.
   for (const bool negotiated : {false, true}) {
@@ -748,7 +936,7 @@ void checkCoreProtocol(const QString &base) {
       continue;
     }
     CHECK(waitUntil([&] { return received == 1; }) && f.closedReason.isEmpty());
-    QJsonObject bad = with(with(permission, "kind", "camera"), "type", "permission-request");
+    QJsonObject bad = with(with(permission, "kind", "screen"), "type", "permission-request");
     bad.insert("tabId", event.value("tabId"));
     bad.insert("sessionId", welcome.value("sessionId"));
     bad.insert("sequence", 2);
@@ -788,7 +976,9 @@ void checkCoreProtocol(const QString &base) {
   // Phase C: a request no tab owns (a service or shared worker's), its own
   // negotiated capability. Its first party must be a bare web origin (the
   // worker's), it carries no tab and no document, and it is never a document.
-  for (int fault = -1; fault < 9; ++fault) {
+  // A document only as the worker's own same-origin GET (navigation preload):
+  // fault 9 (POST) is rejected, fault 10 is accepted.
+  for (int fault = -1; fault < 11; ++fault) {
     IpcFixture f(base + QStringLiteral("/worker%1").arg(fault));
     f.server.setNetworkFilterEnabled(true);
     IpcClient client(f.server.socketPath());
@@ -805,13 +995,18 @@ void checkCoreProtocol(const QString &base) {
     if (fault == 1) message.insert("firstPartyUrl", "https://news.example/page");   // not an origin
     if (fault == 2) message.insert("firstPartyUrl", "https://news.example/?q=1");   // not an origin
     if (fault == 3) message.insert("tabId", QStringLiteral("tab-") + QString(32, QLatin1Char('b')));  // claims a tab
-    if (fault == 4) message.insert("destination", "document");                        // never a document
+    if (fault == 4) message.insert("destination", "document");                        // cross-origin document
     if (fault == 5) message.insert("url", "file:///etc/passwd");
     if (fault == 6) message.insert("firstPartyUrl", "moz-extension://abc/");
     if (fault == 7) message.insert("method", "GET\r\nInjected");
     if (fault == 8) message.insert("firstPartyUrl", "https://user@news.example/");
+    if (fault == 9 || fault == 10) {
+      message.insert("destination", "document");
+      message.insert("url", "https://news.example/watch?v=1");
+      message.insert("method", fault == 9 ? "POST" : "GET");
+    }
     client.send(message);
-    if (fault == -1) CHECK(waitUntil([&] { return received == 1; }) && f.closedReason.isEmpty());
+    if (fault == -1 || fault == 10) CHECK(waitUntil([&] { return received == 1; }) && f.closedReason.isEmpty());
     else CHECK(f.closed("invalid worker-network-request event") && received == 0);
   }
   // Page-chosen URL syntax Qt rejects strictly ('|' '^' '[' or '!' in a host,
@@ -899,6 +1094,46 @@ QJsonObject tabCreated(const QString &tabId, const QString &windowId) {
                       {"loading", false}, {"active", true}, {"source", "startup"}};
   if (!windowId.isEmpty()) message.insert("windowId", windowId);
   return message;
+}
+
+// Camera C2: a media permission request carries its device names to Qt, and
+// DaliNira's answer carries the chosen names back; engine-free, no host.
+void checkMediaDeviceNames() {
+  const QString tabId = QStringLiteral("tab-") + QString(32, QLatin1Char('c'));
+  GeckoSession session;
+  Access::markReady(session);
+  Access::receive(session, session.generation(), tabCreated(tabId, {}));
+  View *view = session.view(tabId);
+  CHECK(view);
+  QStringList cameras, microphones;
+  QString kind;
+  QObject::connect(view, &View::permissionRequested,
+                   [&](const QString &, const QString &k, const QUrl &, const QString &, const QStringList &c,
+                       const QStringList &m) { kind = k; cameras = c; microphones = m; });
+  const QString id(32, QLatin1Char('d'));
+  Access::receive(session, session.generation(),
+                  {{"type", "permission-request"}, {"tabId", tabId}, {"documentId", "7"}, {"permissionId", id},
+                   {"kind", "camera-microphone"}, {"origin", "https://meet.example"},
+                   {"cameras", QJsonArray{"DaliNira Test", "Cam B"}}, {"microphones", QJsonArray{"Mic A"}}});
+  CHECK(kind == QLatin1String("camera-microphone") && cameras == QStringList({"DaliNira Test", "Cam B"}) &&
+        microphones == QStringList({"Mic A"}));
+  // Without lists (geolocation, or an older host): empty.
+  Access::receive(session, session.generation(),
+                  {{"type", "permission-request"}, {"tabId", tabId}, {"documentId", "7"},
+                   {"permissionId", QString(32, QLatin1Char('e'))}, {"kind", "geolocation"},
+                   {"origin", "https://maps.example"}});
+  CHECK(kind == QLatin1String("geolocation") && cameras.isEmpty() && microphones.isEmpty());
+  // The answer: chosen names are sent; empty names are not.
+  GeckoRequest *chosen = view->answerPermission(id, true, false, QStringLiteral("Cam B"), QStringLiteral("Mic A"));
+  CHECK(chosen);
+  const QJsonObject sent = Access::pendingMessage(session, chosen->id());
+  CHECK(sent.value("camera").toString() == QLatin1String("Cam B") && sent.value("microphone").toString() == QLatin1String("Mic A") &&
+        sent.value("grant").toBool() && !sent.value("remember").toBool());
+  GeckoRequest *plain = view->answerPermission(id, false);
+  CHECK(plain);
+  const QJsonObject plainSent = Access::pendingMessage(session, plain->id());
+  CHECK(!plainSent.contains("camera") && !plainSent.contains("microphone"));
+  std::cout << "PASS media device names: permission-request lists reach Qt, the chosen names reach the answer" << std::endl;
 }
 
 // One loadStarted ... loadFinished pair per load, whichever of the host's
@@ -2672,6 +2907,7 @@ void checkUserJsPreferences(const QString &base) {
   CHECK(projected.contains("user_pref(\"dom.disable_open_during_load\", false);"));
   CHECK(projected.contains("user_pref(\"media.autoplay.default\", 5);"));
   CHECK(projected.contains("user_pref(\"media.eme.enabled\", false);"));
+  CHECK(projected.contains("user_pref(\"media.gmp-widevinecdm.enabled\", false);"));
   CHECK(projected.contains("user_pref(\"security.mixed_content.block_active_content\", false);"));
   CHECK(projected.contains("user_pref(\"privacy.sanitize.sanitizeOnShutdown\", true);"));
   CHECK(projected.contains("user_pref(\"privacy.clearOnShutdown_v2.cookiesAndStorage\", true);"));
@@ -2703,6 +2939,25 @@ void checkUserJsPreferences(const QString &base) {
   const QByteArray proxied = GeckoHostProcess::buildUserJs(policy, iniPath, &appPrefs, true);
   CHECK(proxied.contains("user_pref(\"network.trr.mode\", 5);"));
   CHECK(!proxied.contains("network.trr.uri"));
+
+  // Opt-in DRM default: unset content/protectedContentEnabled must project false.
+  const QString freshIni = base + QStringLiteral("/drm-default.ini");
+  {
+    QSettings fresh(freshIni, QSettings::IniFormat);
+    fresh.setValue(QStringLiteral("content/javascriptEnabled"), true);
+    fresh.sync();
+  }
+  const QJsonObject defaultDrm = GeckoHostProcess::livePreferencesFor(freshIni, nullptr, false);
+  CHECK(defaultDrm.value(QStringLiteral("media.eme.enabled")).toBool(true) == false);
+  CHECK(defaultDrm.value(QStringLiteral("media.gmp-widevinecdm.enabled")).toBool(true) == false);
+  {
+    QSettings enabledPrefs(freshIni, QSettings::IniFormat);
+    enabledPrefs.setValue(QStringLiteral("content/protectedContentEnabled"), true);
+    enabledPrefs.sync();
+  }
+  const QJsonObject optInDrm = GeckoHostProcess::livePreferencesFor(freshIni, nullptr, false);
+  CHECK(optInDrm.value(QStringLiteral("media.eme.enabled")).toBool(false) == true);
+  CHECK(optInDrm.value(QStringLiteral("media.gmp-widevinecdm.enabled")).toBool(false) == true);
 
   // Non-HTTPS or malformed DoH template is rejected back to mode 5.
   {
@@ -3558,6 +3813,7 @@ int main(int argc, char *argv[]) {
   checkPrivacyDataProtocol(makePrivateDirectory(base + QStringLiteral("/privacy-data-tests")));
   checkCoreProtocol(makePrivateDirectory(base + QStringLiteral("/core-tests")));
   checkLoadSignals();
+  checkMediaDeviceNames();
   checkContextMenuProtocol(makePrivateDirectory(base + QStringLiteral("/menu-tests")));
   checkFullscreenProtocol(makePrivateDirectory(base + QStringLiteral("/fullscreen-tests")));
   checkWebAppProtocol(makePrivateDirectory(base + QStringLiteral("/webapp-tests")));

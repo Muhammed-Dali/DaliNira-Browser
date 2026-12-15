@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run DaliNira's --release Gecko ESR 153.7.0esr build inside a SHA-256-verified
+# Run DaliNira's --release Gecko ESR build (packaging/gecko-esr/version.env) inside a SHA-256-verified
 # Debian 12 (glibc 2.36) rootfs using bubblewrap (--unshare-net), at an
 # identical canonical path on both Build A (local PC) and Build B (GitHub Actions).
 #
@@ -9,7 +9,7 @@
 #     --label <a|b> \
 #     --rootfs-archive <path/to/gecko-esr-builder-debian12-x86_64.tar.zst> \
 #     --rootfs-sha256 <64-hex> \
-#     --source-archive <path/to/firefox-153.7.0esr.source.tar.xz> \
+#     --source-archive <path/to/firefox-<version>esr.source.tar.xz> \
 #     --workdir <new-host-staging-dir> \
 #     --out-dir <new-host-output-dir> \
 #     [--preflight-only]
@@ -20,7 +20,6 @@ set -euo pipefail
 
 CANONICAL_WORKDIR="/var/tmp/dalinira-gecko-release"
 CANONICAL_REPO="/src/DaliNira"
-SOURCE_REVISION="a9effd9e521653405f0ffd311e8edf90bde92237"
 
 label=""
 rootfs_archive=""
@@ -65,6 +64,18 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 recipe="$repo/packaging/gecko-esr"
 expected_source_sha="$(tr -d ' \n' < "$recipe/source.sha256")"
 [[ "$expected_source_sha" =~ ^[0-9a-f]{64}$ ]] || die "invalid packaging/gecko-esr/source.sha256"
+# The pinned ESR release, read (not sourced) from packaging/gecko-esr/version.env.
+version_value() {
+  local value
+  value="$(sed -n "s/^$1=//p" "$recipe/version.env")"
+  [[ "$value" =~ $2 ]] || die "invalid $1 in packaging/gecko-esr/version.env"
+  printf '%s' "$value"
+}
+esr_version="$(version_value GECKO_ESR_VERSION '^[0-9]+\.[0-9]+\.[0-9]+$')"
+SOURCE_REVISION="$(version_value GECKO_ESR_SOURCE_REVISION '^[0-9a-f]{40}$')"
+source_date_epoch="$(version_value GECKO_ESR_SOURCE_DATE_EPOCH '^[0-9]{10}$')"
+source_name="firefox-${esr_version}esr.source.tar.xz"
+runtime_archive="dalinira-gecko-runtime-${esr_version}esr-x86_64.tar.zst"
 
 host_workdir="$(realpath -m "$host_workdir")"
 out_dir="$(realpath -m "$out_dir")"
@@ -87,7 +98,7 @@ actual_rootfs_sha="$(sha256sum "$rootfs_archive" | cut -d' ' -f1)"
 [[ "$actual_rootfs_sha" == "$rootfs_sha256" ]] || \
   die "rootfs SHA-256 mismatch: expected $rootfs_sha256 got $actual_rootfs_sha"
 
-echo "Verifying Mozilla ESR 153.7.0esr source archive SHA-256..."
+echo "Verifying Mozilla ESR ${esr_version}esr source archive SHA-256..."
 actual_source_sha="$(sha256sum "$source_archive" | cut -d' ' -f1)"
 [[ "$actual_source_sha" == "$expected_source_sha" ]] || \
   die "source archive SHA-256 mismatch: expected $expected_source_sha got $actual_source_sha"
@@ -105,7 +116,7 @@ tar --zstd --no-same-owner --delay-directory-restore -C "$host_workdir/rootfs" -
   die "rootfs is missing pinned Rust toolchain"
 
 echo "Staging canonical WORKDIR inputs..."
-cp -p "$source_archive" "$host_workdir/gecko-work/upstream/firefox-153.7.0esr.source.tar.xz"
+cp -p "$source_archive" "$host_workdir/gecko-work/upstream/$source_name"
 cp -a "$host_workdir/rootfs/opt/dalinira-toolchains/wasi-toolchain" "$host_workdir/gecko-work/wasi-toolchain"
 cp -a "$host_workdir/rootfs/opt/dalinira-toolchains/wasi-bin" "$host_workdir/gecko-work/wasi-bin"
 cp -a "$host_workdir/rootfs/opt/dalinira-toolchains/rustup" "$host_workdir/gecko-work/rustup"
@@ -164,7 +175,7 @@ echo "Toolchain record SHA-256: $toolchain_sha"
 
 if [[ "$preflight_only" == true ]]; then
   echo "Running offline bwrap preflight checks (no Gecko build started)..."
-  bwrap "${bwrap_args[@]}" bash -euo pipefail -c '
+  bwrap "${bwrap_args[@]}" --setenv DALINIRA_GECKO_SOURCE_NAME "$source_name" bash -euo pipefail -c '
     clang --version | head -n 2
     ld.lld --version | head -n 1
     rustc --version
@@ -175,7 +186,7 @@ if [[ "$preflight_only" == true ]]; then
     command -v ionice nice pkill perl make ninja pkg-config >/dev/null
     "$DALINIRA_WASI_ROOT/wasi-bin/wasm-cc" --version | head -n 1
     test -d "$DALINIRA_WASI_ROOT/wasi-toolchain/usr/share/wasi-sysroot"
-    test -f /var/tmp/dalinira-gecko-release/upstream/firefox-153.7.0esr.source.tar.xz
+    test -f "/var/tmp/dalinira-gecko-release/upstream/$DALINIRA_GECKO_SOURCE_NAME"
     printf "#include <vector>\nint main() { return 0; }\n" | clang++ -x c++ - -fsyntax-only
     pkg-config --exists gtk+-3.0 gtk+-wayland-3.0 xkbcommon x11 xcb xcb-shm x11-xcb xext xfixes xrandr xcomposite xcursor xdamage xi ice sm dbus-1 alsa libpulse pango fontconfig freetype2
     python3 -c "import multiprocessing; q = multiprocessing.Queue(); q.put(42); assert q.get() == 42"
@@ -206,9 +217,9 @@ cp -p "$host_workdir/gecko-work/build/build.log" "$out_dir/build.log"
 cp -a "$host_workdir/gecko-work/build/runtime" "$out_dir/runtime"
 
 echo "Packing deterministic Gecko runtime archive..."
-tar --sort=name --mtime=@1793731867 --owner=0 --group=0 --numeric-owner \
+tar --sort=name --mtime=@"$source_date_epoch" --owner=0 --group=0 --numeric-owner \
   -C "$out_dir/runtime" -cf - . \
-  | zstd -T1 -19 -o "$out_dir/dalinira-gecko-runtime-153.7.0esr-x86_64.tar.zst"
-(cd "$out_dir" && sha256sum dalinira-gecko-runtime-153.7.0esr-x86_64.tar.zst > SHA256SUMS)
+  | zstd -T1 -19 -o "$out_dir/$runtime_archive"
+(cd "$out_dir" && sha256sum "$runtime_archive" > SHA256SUMS)
 
 echo "Done: outputs written to $out_dir"

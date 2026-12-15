@@ -223,6 +223,18 @@ std::optional<QByteArray> buildTorUserJs(const TorGeckoProfileConfig &config, QS
     appendPrefBool(js, "media.navigator.enabled", false);
   }
 
+  // --- DRM / EME / Widevine strictly disabled in Tor sessions ---
+  // Proprietary Widevine CDM exposes device/environment signals and downloads
+  // third-party binaries; Tor mode enforces fail-closed DRM isolation.
+  appendPrefBool(js, "media.eme.enabled", false);
+  appendPrefBool(js, "media.eme.require-app-approval", true);
+  appendPrefBool(js, "media.gmp-provider.enabled", false);
+  appendPrefBool(js, "media.gmp-widevinecdm.enabled", false);
+  appendPrefBool(js, "media.gmp-widevinecdm.visible", false);
+  appendPrefBool(js, "media.gmp-widevinecdm.autoupdate", false);
+  appendPrefBool(js, "media.gmp-widevinecdm.allow-chromium-update", false);
+  appendPrefBool(js, "media.gmp-manager.updateEnabled", false);
+
   // --- Preserve Gecko Sandbox Level 6 & seccomp ---
   appendPrefInt(js, "security.sandbox.content.level", 6);
   appendPrefString(js, "security.sandbox.content.write_path_whitelist", QString());

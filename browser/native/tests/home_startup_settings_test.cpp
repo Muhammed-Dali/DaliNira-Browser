@@ -606,8 +606,8 @@ void testThemeGalleryHexagonsAndWallpaperStore(const QString &profileDir) {
   // 5. Hexagonal cards & 9 wallpaper categories present in generated New Tab HTML
   const QString html = newTabHtml(QStringLiteral("Google"), {}, {}, 0, false, {},
                                   NewTabTransport::GeckoDocument);
-  check(html.contains(QStringLiteral("clip-path:polygon(50% 0%,93.3% 25%,93.3% 75%,50% 100%,6.7% 75%,6.7% 25%)")),
-        "true regular hexagon clip-path present for theme cards");
+  check(html.contains(QStringLiteral("clip-path:polygon(25% 0%,75% 0%,100% 50%,75% 100%,25% 100%,0% 50%)")),
+        "true regular flat-top hexagon clip-path present for theme cards");
   check(html.contains(QStringLiteral("id=\"quick-hex-themes\"")) &&
             html.contains(QStringLiteral("id=\"open-themes-gallery\"")) &&
             html.contains(QStringLiteral("data-category-panel=\"themes\"")) &&

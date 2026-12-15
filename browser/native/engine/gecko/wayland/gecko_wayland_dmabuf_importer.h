@@ -7,10 +7,11 @@
 // Rules (each has a test):
 //  * No acquire fence (not a dma-buf, old kernel, error): the commit is
 //    refused; the buffer is never read unsynchronized.
-//  * A newer commit supersedes an older one that has not reached the GPU:
-//    the older lease is dropped at once (nothing reads it).
-//  * At most one commit waits for its acquire fence and at most
-//    maxCopiesInFlight copies run; beyond that a commit is refused.
+//  * At most two commits wait (for their acquire fence or a copy slot) and at
+//    most maxCopiesInFlight copies run. The oldest waiting commit is never
+//    replaced, or a client rendering slower than it commits would starve the
+//    screen; a third commit supersedes the newer waiting one, whose lease is
+//    dropped at once (nothing reads it).
 //  * Images become current strictly in commit order; once a newer image is
 //    current, every older image is released (never presented later).
 //  * The source lease (the client's wl_buffer reference) is the device's
@@ -72,6 +73,12 @@ class DmabufCommitImporter {
   std::optional<OwnedDmaBufDescriptors> exportCurrent();
   // A commit waits for its acquire fence or a copy is running: poll() again.
   bool busy() const { return waiting_.has_value() || !copies_.isEmpty() || !releasing_.isEmpty(); }
+  // A commit's copy has not become current yet (releases do not count).
+  bool importing() const { return waiting_.has_value() || !copies_.isEmpty(); }
+  // The oldest commit not yet copied; every earlier one was issued or dropped.
+  std::optional<quint64> oldestWaiting() const {
+    return waiting_ ? std::optional<quint64>(waiting_->serial) : std::nullopt;
+  }
   // A device failure: everything dropped, later commits refused.
   void deviceLost(const QString &why);
   bool isLost() const { return lost_; }
@@ -80,7 +87,7 @@ class DmabufCommitImporter {
   bool drain();
 
   struct Counters {
-    int refusedNoFence = 0, refusedBusy = 0, refusedLost = 0, superseded = 0, copyRejected = 0,
+    int refusedNoFence = 0, refusedLost = 0, superseded = 0, issued = 0, copyRejected = 0,
         copyFailed = 0, releaseFailed = 0, presentedOutOfOrderPrevented = 0;
     QString firstCopyRejection;
   };
@@ -110,7 +117,8 @@ class DmabufCommitImporter {
   int maxCopies_;
   bool lost_ = false;
   quint64 lastSerial_ = 0;
-  std::optional<Waiting> waiting_;
+  std::optional<Waiting> waiting_;  // the oldest uncopied commit
+  std::optional<Waiting> queued_;   // the newest one behind it
   QVector<Copy> copies_;          // submitted, in serial order
   std::optional<Current> current_;
   QVector<quint64> releasing_;    // release returned Pending

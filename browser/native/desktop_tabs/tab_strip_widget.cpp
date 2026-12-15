@@ -266,6 +266,17 @@ void TabStripWidget::setTabAudible(int index, bool audible) {
   }
 }
 
+void TabStripWidget::setTabRecording(int index, bool recording) {
+  if (index >= 0 && index < items_.size() && items_[index].isRecording != recording) {
+    items_[index].isRecording = recording;
+    recomputeLayout(false);  // the mark takes a slot from the title
+  }
+}
+
+bool TabStripWidget::isTabRecording(int index) const {
+  return index >= 0 && index < items_.size() && items_[index].isRecording;
+}
+
 void TabStripWidget::setTabSleeping(int index, bool sleeping) {
   if (index >= 0 && index < items_.size() && items_[index].isSleeping != sleeping) {
     items_[index].isSleeping = sleeping;
@@ -912,7 +923,33 @@ void TabStripWidget::paintEvent(QPaintEvent *) {
     }
 
     // 4. Audio Indicator
-    if (!g.audioIconRect.isEmpty() && g.isAudible) {
+    if (!g.audioIconRect.isEmpty() && g.isRecording) {
+      // A site uses the microphone: a small red microphone (wins over audio).
+      painter.save();
+      painter.setRenderHint(QPainter::Antialiasing, true);
+      const QColor red(0xe5, 0x48, 0x4d);
+      const QRectF box = QRectF(g.audioIconRect).adjusted(1, 0, -1, 0);
+      const qreal w = box.width();
+      if (g.isPinned) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(red);
+        painter.drawEllipse(box.center(), 3.5, 3.5);
+      } else {
+        const QRectF capsule(box.center().x() - w * 0.18, box.top(), w * 0.36, box.height() * 0.62);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(red);
+        painter.drawRoundedRect(capsule, capsule.width() / 2, capsule.width() / 2);
+        QPen pen(red, 1.4);
+        pen.setCapStyle(Qt::RoundCap);
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        const QRectF cup(box.center().x() - w * 0.32, box.top() + box.height() * 0.22, w * 0.64, box.height() * 0.56);
+        painter.drawArc(cup, 180 * 16, 180 * 16);
+        const qreal stemTop = cup.bottom();
+        painter.drawLine(QPointF(box.center().x(), stemTop), QPointF(box.center().x(), box.bottom()));
+      }
+      painter.restore();
+    } else if (!g.audioIconRect.isEmpty() && g.isAudible) {
       painter.save();
       painter.setPen(Qt::NoPen);
       painter.setBrush(QColor(0x8a, 0xb4, 0xf8));

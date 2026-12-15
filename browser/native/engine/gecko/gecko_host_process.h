@@ -90,6 +90,17 @@ class GeckoHostProcess : public QObject {
     // prepends standardFontsRoot to XDG_DATA_DIRS (the content sandbox reads
     // fonts only from <XDG_DATA_DIRS entry>/fonts).
     QString standardFontsConfFile;
+    // Optional private PipeWire/PulseAudio sink name for DaliNira's native DSP bridge
+    // (normal non-Tor desktop sessions only; empty leaves system default routing).
+    QString audioSinkName;
+    QString microphoneName;  // DNG_MICROPHONE_NAME (meeting microphone A2)
+    // The desktop's pointer theme and size, as GTK applications of the user's
+    // session see them. The host's private home hides the user's GSettings
+    // (GTK then draws Adwaita over the page); a valid theme is written to the
+    // private home's GSettings keyfile (cursorSettingsKeyfile) and selected
+    // with GSETTINGS_BACKEND=keyfile. Empty: GTK's own default.
+    QString cursorTheme;
+    int cursorSize = 0;  // 0 or out of range: the theme's default size
   };
 
   enum class StandardFontsState {
@@ -104,6 +115,19 @@ class GeckoHostProcess : public QObject {
     QString confFile;  // Active only
   };
   static QString standardFontsStateName(StandardFontsState state);
+  // The GSettings keyfile holding only the pointer theme (and a size within
+  // 1..256); empty for a missing or unsafe theme name (letters, digits,
+  // space and ._+- only, at most 128, not starting with a dot).
+  static QByteArray cursorSettingsKeyfile(const QString &theme, int size);
+  // Writes that keyfile under <homeDirectory>/.config/glib-2.0/settings,
+  // replacing any previous one whole (a temporary file renamed over it, so
+  // GTK's keyfile backend never reads a partial file). False for an unsafe
+  // theme name or a write failure; the previous keyfile then stays.
+  static bool writeCursorSettings(const QString &homeDirectory, const QString &theme, int size);
+  // The desktop's pointer theme changed while the host runs: GTK reloads the
+  // keyfile and redraws the page's pointer. False when the host was started
+  // without a pointer theme (its GSettings are not the keyfile) or not running.
+  bool updateCursorTheme(const QString &theme, int size);
   // Decides and, when Active, writes <runDirectory>/fontconfig/fonts.conf
   // (dirs 0700, file 0600) from <root>/fonts.conf.in. The bundle must have
   // its root, template and every MANIFEST.sha256 entry as regular files
@@ -213,6 +237,7 @@ class GeckoHostProcess : public QObject {
   bool stopping_ = false;
   bool signalled_ = false;
   StandardFontsResult standardFonts_;
+  QString cursorHome_;  // the private home whose keyfile GTK reads; empty without one
 };
 
 }  // namespace dalinira::engine

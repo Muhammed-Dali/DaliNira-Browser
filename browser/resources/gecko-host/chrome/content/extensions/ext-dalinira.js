@@ -29,6 +29,9 @@ var { DaliNiraHostRegistry } = ChromeUtils.importESModule(
 var { ExtensionUtils } = ChromeUtils.importESModule(
   "resource://gre/modules/ExtensionUtils.sys.mjs"
 );
+var { effectiveTabUrl } = ChromeUtils.importESModule(
+  "chrome://dng/content/DaliNiraTabUrl.sys.mjs"
+);
 var { DefaultWeakMap } = ExtensionUtils;
 var { defineLazyGetter } = ExtensionCommon;
 
@@ -391,6 +394,21 @@ const tabTracker = new DngTabTracker();
 Object.assign(global, { tabTracker, windowTracker });
 
 class Tab extends TabBase {
+  // A tab's first load still in flight (start-up): the pending web address,
+  // so extensions such as uBO register that site's early rules before it
+  // commits. See DaliNiraTabUrl.sys.mjs.
+  get _url() {
+    const current = this.browser.currentURI;
+    const url = effectiveTabUrl(current?.spec ?? "about:blank", this.nativeTab.lastUrl,
+      !!this.browser.webProgress?.isLoadingDocument);
+    return url;
+  }
+  get _uri() {
+    const current = this.browser.currentURI;
+    const url = this._url;
+    if (current && url === current.spec) return current;
+    try { return Services.io.newURI(url); } catch (e) { return current; }
+  }
   get _favIconUrl() {
     return undefined;
   }

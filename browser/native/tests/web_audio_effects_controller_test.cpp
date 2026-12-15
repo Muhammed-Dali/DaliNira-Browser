@@ -1,6 +1,12 @@
+#include "audio_dsp_engine.h"
 #include "audio_effects_page.h"
 #include "core/glow_toggle_switch.h"
+#include "engine/engine_view.h"
 #include "eq_preset_page.h"
+#include "pipewire_audio_bridge.h"
+#include "pipewire_stream_recovery.h"
+#include "microphone_effects_controller.h"
+#include "pipewire_microphone_bridge.h"
 #include "web_audio_effects_controller.h"
 
 #include <QApplication>
@@ -12,6 +18,7 @@
 #include <QDial>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QJsonObject>
 #include <QListWidget>
 #include <QListView>
 #include <QMouseEvent>
@@ -23,11 +30,45 @@
 #include <QSlider>
 #include <QTemporaryDir>
 
+#include <cmath>
 #include <functional>
+#include <vector>
 #include <limits>
 
 
 namespace {
+// A tab page whose audibility the test drives.
+class FakeAudiblePage final : public dalinira::engine::EngineView {
+ public:
+  explicit FakeAudiblePage(const QUrl &url) : url_(url) {}
+  QUrl url() const override { return url_; }
+  bool isAudible() const override { return audible_; }
+  void setAudible(bool audible) {
+    audible_ = audible;
+    emit audibleChanged(audible);
+  }
+  void requestAudioOperation(dalinira::engine::AudioOperation operation, const QJsonObject &arguments,
+                             const QString &referenceScript, std::function<void(const QVariant &)> callback) override {
+    Q_UNUSED(operation);
+    Q_UNUSED(arguments);
+    Q_UNUSED(referenceScript);
+    ++audioOperations;
+    if (callback) callback(QVariant());
+  }
+  void configureAudioBootstrap(const QJsonObject &config, const QUrl &localPlayer) override {
+    Q_UNUSED(localPlayer);
+    bootstrapConfig = config;
+  }
+  void reopenAudioOutput() override { ++reopenRequests; }
+  QJsonObject bootstrapConfig;
+  int audioOperations = 0;
+  int reopenRequests = 0;
+
+ private:
+  QUrl url_;
+  bool audible_ = false;
+};
+
 QDial *dialWithName(AudioEffectsPage &page, const QString &name) {
   for (QDial *dial : page.findChildren<QDial *>()) {
     if (dial->accessibleName() == name) return dial;
@@ -63,6 +104,181 @@ bool clickListIndex(QListView *view, const QModelIndex &index) {
 
 int main(int argc, char *argv[]) {
   QApplication app(argc, argv);
+  {
+    // WirePlumber saves one volume per application.id; Gecko's page streams
+    // carry the same id, so a quiet page volume (Spotify at 30%) came back on
+    // the bridge's master output at the next start. Both bridge streams opt
+    // out of volume restore.
+    for (const bool sink : {true, false}) {
+      const auto properties = dalinira::audio::PipeWireAudioBridge::streamProperties(
+          sink, QByteArrayLiteral("dalinira-test-node"), QByteArrayLiteral("dalinira-test-group"));
+      QHash<QByteArray, QByteArray> byKey;
+      for (const auto &property : properties) byKey.insert(property.first, property.second);
+      if (byKey.value(QByteArrayLiteral("state.restore-props")) != QByteArrayLiteral("false")
+          || byKey.value(QByteArrayLiteral("node.name")) != QByteArrayLiteral("dalinira-test-node")
+          || byKey.value(QByteArrayLiteral("media.class"))
+                 != (sink ? QByteArrayLiteral("Audio/Sink") : QByteArrayLiteral("Stream/Output/Audio"))) {
+        std::cerr << "bridge stream properties: " << (sink ? "sink" : "playback") << " does not opt out of restore\n";
+        return 1;
+      }
+    }
+  }
+  {
+    // PipeWire daemon lost (docs/plans/2026-12-12-pipewire-reconnect-design.md):
+    // one teardown per loss, back-off 1 -> 2 -> 5 s, then reconnected. The
+    // starter stands in for start(), so the test never touches a real daemon.
+    const auto fail = [](const char *what) {
+      std::cerr << "bridge reconnect: " << what << '\n';
+      return 1;
+    };
+    dalinira::audio::PipeWireAudioBridge bridge;
+    int lost = 0;
+    int reconnected = 0;
+    int starts = 0;
+    int failuresBeforeSuccess = 2;
+    QObject::connect(&bridge, &dalinira::audio::PipeWireAudioBridge::connectionLost, [&lost] { ++lost; });
+    QObject::connect(&bridge, &dalinira::audio::PipeWireAudioBridge::reconnected, [&reconnected] { ++reconnected; });
+    bridge.setStarterForTest([&] {
+      ++starts;
+      if (failuresBeforeSuccess > 0) {
+        --failuresBeforeSuccess;
+        return false;
+      }
+      return true;
+    });
+    bridge.setActiveForTest(true);
+    bridge.simulateCoreLostForTest();
+    bridge.simulateCoreLostForTest();  // repeated core errors for one loss
+    QCoreApplication::processEvents();
+    if (lost != 1) return fail("one loss must emit connectionLost exactly once");
+    if (bridge.isActive() || !bridge.isReconnecting()) return fail("a lost bridge is inactive and reconnecting");
+    if (bridge.pendingRetryDelayMsForTest() != 250) return fail("first retry after 0.25 s");
+    bridge.fireRetryForTest();
+    if (bridge.pendingRetryDelayMsForTest() != 500) return fail("second retry after 0.5 s");
+    bridge.fireRetryForTest();
+    if (bridge.pendingRetryDelayMsForTest() != 1000) return fail("third retry after 1 s");
+    bridge.fireRetryForTest();
+    if (starts != 3 || reconnected != 1 || bridge.isReconnecting() || bridge.pendingRetryDelayMsForTest() != -1)
+      return fail("third attempt succeeds and reconnects once");
+
+    // A later loss starts the schedule again.
+    bridge.setActiveForTest(true);
+    bridge.simulateCoreLostForTest();
+    QCoreApplication::processEvents();
+    if (lost != 2 || bridge.pendingRetryDelayMsForTest() != 250) return fail("a new loss restarts at 0.25 s");
+
+    // Quit during back-off: no retry may run after shutdown().
+    bridge.shutdown();
+    const int startsAtShutdown = starts;
+    QElapsedTimer quiet;
+    quiet.start();
+    while (quiet.elapsed() < 50) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    if (bridge.pendingRetryDelayMsForTest() != -1 || starts != startsAtShutdown || bridge.isReconnecting())
+      return fail("shutdown cancels the pending retry");
+  }
+  {
+    // While the bridge is down the controller stays in native mode: no page
+    // may get a Web Audio graph (routing cannot be undone, so the audio would
+    // be processed twice once the bridge returns).
+    const auto fail = [](const char *what) {
+      std::cerr << "native outage: " << what << '\n';
+      return 1;
+    };
+    QTemporaryDir outageDir;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, outageDir.path());
+    QCoreApplication::setOrganizationName(QStringLiteral("DaliNiraTest"));
+    QCoreApplication::setApplicationName(QStringLiteral("WebAudioEffectsNativeOutage"));
+    dalinira::audio::PipeWireAudioBridge bridge;
+    // Like a real start(): a successful rebuild leaves the bridge active.
+    bridge.setStarterForTest([&bridge] {
+      bridge.setActiveForTest(true);
+      return true;
+    });
+    bridge.setActiveForTest(true);
+    WebAudioEffectsController controller;
+    controller.setEnabled(true);
+    controller.attachNativePipeWireBridge(&bridge);
+    const QUrl youtube(QStringLiteral("https://www.youtube.com/watch?v=outage"));
+
+    bridge.simulateCoreLostForTest();
+    QCoreApplication::processEvents();
+    if (controller.status().detailKey != QStringLiteral("audio.status_native_reconnecting"))
+      return fail("status shows reconnecting");
+    if (controller.audioConfiguration(true, youtube).value(QStringLiteral("enabled")).toBool())
+      return fail("in-page effects stay off during the outage");
+    const quint64 bootstrapsBefore = controller.diagnostics().bootstrapsSent;
+    {
+      FakeAudiblePage page(youtube);
+      controller.registerEngineView(&page, youtube);
+      page.setAudible(true);
+      QElapsedTimer settle;
+      settle.start();
+      while (settle.elapsed() < 200) QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+      if (page.bootstrapConfig.value(QStringLiteral("enabled")).toBool() || page.audioOperations != 0
+          || controller.diagnostics().bootstrapsSent != bootstrapsBefore)
+        return fail("a page that becomes audible gets no Web Audio graph");
+      controller.unregisterEngineView(&page);
+    }
+    // Gecko does not reopen an output stream it lost (live tests 2026-12-13),
+    // and one reopen right after the rebuild can stay silent: tabs are asked
+    // again on a schedule until audio reaches the sink. The host acts only on
+    // a playing tab.
+    {
+      using dalinira::audio::pipewire_recovery::reopenOutputDelayMs;
+      FakeAudiblePage playing(youtube);
+      controller.registerEngineView(&playing, youtube);
+      bridge.setLinkedInputForTest(false);
+      bridge.fireRetryForTest();
+      QCoreApplication::processEvents();
+      if (controller.status().detailKey == QStringLiteral("audio.status_native_reconnecting"))
+        return fail("reconnected clears the reconnecting status");
+      if (playing.reopenRequests != 0) return fail("the first reopen waits");
+      if (!controller.nativeReopenPendingForTest() || controller.nativeReopenIntervalForTest() != reopenOutputDelayMs(0))
+        return fail("the first reopen is scheduled 0.25 s after the rebuild");
+      controller.fireNativeReopenForTest();
+      if (playing.reopenRequests != 1) return fail("no audio in the sink: the tab is asked to reopen");
+      if (!controller.nativeReopenPendingForTest() || controller.nativeReopenIntervalForTest() != reopenOutputDelayMs(1))
+        return fail("still no audio: asked again 0.5 s later");
+      bridge.setLinkedInputForTest(true);
+      controller.fireNativeReopenForTest();
+      if (playing.reopenRequests != 1 || controller.nativeReopenPendingForTest())
+        return fail("audio reached the sink: no more reopening");
+
+      // A new loss cancels a pending reopen; with audio never arriving the
+      // tab is asked six times, then the controller gives up.
+      bridge.setLinkedInputForTest(false);
+      bridge.simulateCoreLostForTest();
+      QCoreApplication::processEvents();
+      bridge.fireRetryForTest();
+      QCoreApplication::processEvents();
+      bridge.simulateCoreLostForTest();
+      QCoreApplication::processEvents();
+      if (controller.nativeReopenPendingForTest()) return fail("a new loss cancels the pending reopen");
+      bridge.fireRetryForTest();
+      QCoreApplication::processEvents();
+      playing.reopenRequests = 0;
+      for (int attempt = 0; attempt < 10 && controller.nativeReopenPendingForTest(); ++attempt)
+        controller.fireNativeReopenForTest();
+      if (playing.reopenRequests != 6 || controller.nativeReopenPendingForTest())
+        return fail("without audio the tab is asked six times, then no more");
+      controller.unregisterEngineView(&playing);
+    }
+
+    // A tab that stops leaves no stale site profile behind.
+    controller.setSiteProfile(QStringLiteral("youtube"), QStringLiteral("off"));
+    {
+      FakeAudiblePage page(youtube);
+      controller.registerEngineView(&page, youtube);
+      page.setAudible(true);
+      if (controller.nativeDspParamsForTest().enabled) return fail("the audible YouTube tab's off profile applies");
+      page.setAudible(false);
+      if (!controller.nativeDspParamsForTest().enabled)
+        return fail("no audible tab: the old site's profile must not stick");
+      controller.unregisterEngineView(&page);
+    }
+    bridge.shutdown();
+  }
   QTemporaryDir directory;
   if (!directory.isValid()) return 1;
   QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -601,7 +817,7 @@ int main(int argc, char *argv[]) {
         || bassEnhancerToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-bass-enhancer-header")
         || autoGainToggle->text() != QStringLiteral("Etkinleştir")
         || autoGainToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-auto-gain-header")
-        || stack->count() != 13 || navigation->count() != 13) return 1;
+        || stack->count() != 15 || navigation->count() != 15) return 1;
     auto *youtubeProfile = page.findChild<QComboBox *>(QStringLiteral("audio-effects-site-profile-youtube"));
     auto *tiktokProfile = page.findChild<QComboBox *>(QStringLiteral("audio-effects-site-profile-tiktok"));
     if (!youtubeProfile || !tiktokProfile || youtubeProfile->count() != 5
@@ -610,30 +826,30 @@ int main(int argc, char *argv[]) {
     const QList<QDial *> dialogueDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-dialogue-dial"));
     if (!dialogueToggle || dialogueToggle->isChecked() || dialogueDials.size() != 1
         || dialogueToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-dialogue-header")
-        || stack->widget(11)->findChild<QCheckBox *>(QStringLiteral("audio-effects-dialogue-toggle")) != dialogueToggle)
+        || stack->widget(page.moduleRow("dialogue"))->findChild<QCheckBox *>(QStringLiteral("audio-effects-dialogue-toggle")) != dialogueToggle)
       return 1;
     auto *levellingToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-levelling-toggle"));
     const QList<QDial *> levellingDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-levelling-dial"));
     if (!levellingToggle || levellingToggle->isChecked() || levellingDials.size() != 2
         || levellingToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-levelling-header")
-        || stack->widget(10)->findChild<QCheckBox *>(QStringLiteral("audio-effects-levelling-toggle")) != levellingToggle)
+        || stack->widget(page.moduleRow("levelling"))->findChild<QCheckBox *>(QStringLiteral("audio-effects-levelling-toggle")) != levellingToggle)
       return 1;
     auto *exciterToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-exciter-toggle"));
     const QList<QDial *> exciterDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-exciter-dial"));
     if (!exciterToggle || exciterToggle->isChecked() || exciterDials.size() != 3
         || exciterToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-exciter-header")
-        || stack->widget(9)->findChild<QCheckBox *>(QStringLiteral("audio-effects-exciter-toggle")) != exciterToggle)
+        || stack->widget(page.moduleRow("exciter"))->findChild<QCheckBox *>(QStringLiteral("audio-effects-exciter-toggle")) != exciterToggle)
       return 1;
     auto *nightToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-night-toggle"));
     const QList<QDial *> nightDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-night-dial"));
     if (!nightToggle || nightToggle->isChecked() || nightDials.size() != 1
         || nightToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-night-header")
-        || stack->widget(10)->findChild<QCheckBox *>(QStringLiteral("audio-effects-night-toggle")) != nightToggle)
+        || stack->widget(page.moduleRow("levelling"))->findChild<QCheckBox *>(QStringLiteral("audio-effects-night-toggle")) != nightToggle)
       return 1;
     auto *loudnessToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-loudness-toggle"));
     auto *loudnessDial = page.findChild<QDial *>(QStringLiteral("audio-effects-loudness-dial"));
     if (!loudnessToggle || loudnessToggle->isChecked() || !loudnessDial || loudnessDial->value() != 50
-        || stack->widget(10)->findChild<QCheckBox *>(QStringLiteral("audio-effects-loudness-toggle")) != loudnessToggle)
+        || stack->widget(page.moduleRow("levelling"))->findChild<QCheckBox *>(QStringLiteral("audio-effects-loudness-toggle")) != loudnessToggle)
       return 1;
     {
       // A click must leave the switch clean; keyboard focus still shows the ring.
@@ -662,14 +878,14 @@ int main(int argc, char *argv[]) {
     const QList<QDial *> crossfeedDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-crossfeed-dial"));
     if (!crossfeedToggle || crossfeedToggle->isChecked() || crossfeedDials.size() != 3
         || crossfeedToggle->parentWidget()->objectName() != QStringLiteral("audio-effects-crossfeed-header")
-        || stack->widget(8)->findChild<QCheckBox *>(QStringLiteral("audio-effects-crossfeed-toggle")) != crossfeedToggle)
+        || stack->widget(page.moduleRow("crossfeed"))->findChild<QCheckBox *>(QStringLiteral("audio-effects-crossfeed-toggle")) != crossfeedToggle)
       return 1;
-    if (stack->widget(0)->findChild<QCheckBox *>() || stack->widget(1)->findChild<QCheckBox *>()) return 1;
-    if (stack->widget(2)->findChild<QCheckBox *>(QStringLiteral("audio-effects-reverb-toggle")) != reverbToggle) return 1;
-    if (stack->widget(3)->findChild<QCheckBox *>(QStringLiteral("audio-effects-compressor-toggle")) != compressorToggle) return 1;
-    if (stack->widget(4)->findChild<QCheckBox *>(QStringLiteral("audio-effects-limiter-toggle")) != limiterToggle) return 1;
-    if (stack->widget(5)->findChild<QCheckBox *>(QStringLiteral("audio-effects-bass-enhancer-toggle")) != bassEnhancerToggle) return 1;
-    if (stack->widget(6)->findChild<QCheckBox *>(QStringLiteral("audio-effects-auto-gain-toggle")) != autoGainToggle) return 1;
+    if (stack->widget(page.moduleRow("output"))->findChild<QCheckBox *>() || stack->widget(page.moduleRow("eq32"))->findChild<QCheckBox *>()) return 1;
+    if (stack->widget(page.moduleRow("reverb"))->findChild<QCheckBox *>(QStringLiteral("audio-effects-reverb-toggle")) != reverbToggle) return 1;
+    if (stack->widget(page.moduleRow("compressor"))->findChild<QCheckBox *>(QStringLiteral("audio-effects-compressor-toggle")) != compressorToggle) return 1;
+    if (stack->widget(page.moduleRow("limiter"))->findChild<QCheckBox *>(QStringLiteral("audio-effects-limiter-toggle")) != limiterToggle) return 1;
+    if (stack->widget(page.moduleRow("bassboost"))->findChild<QCheckBox *>(QStringLiteral("audio-effects-bass-enhancer-toggle")) != bassEnhancerToggle) return 1;
+    if (stack->widget(page.moduleRow("autogain"))->findChild<QCheckBox *>(QStringLiteral("audio-effects-auto-gain-toggle")) != autoGainToggle) return 1;
     const QList<QCheckBox *> moduleToggles = page.findChildren<QCheckBox *>(QStringLiteral("audio-effects-module-toggle"));
     const QList<QDial *> compressorDials = page.findChildren<QDial *>(QStringLiteral("audio-effects-compressor-dial"));
     const QList<QPushButton *> compressorPresets = page.findChildren<QPushButton *>(QStringLiteral("audio-effects-compressor-preset"));
@@ -746,13 +962,13 @@ int main(int argc, char *argv[]) {
     if (!autoTarget || !autoMaxGain || autoTarget->minimum() != -240 || autoTarget->maximum() != 0
         || autoTarget->singleStep() != 10 || autoMaxGain->minimum() != 0 || autoMaxGain->maximum() != 240
         || autoMaxGain->singleStep() != 10) return 1;
-    navigation->setCurrentRow(2);
-    if (stack->currentIndex() != 2 || reverbToggle->isChecked()) return 1;
+    navigation->setCurrentRow(page.moduleRow("reverb"));
+    if (stack->currentIndex() != page.moduleRow("reverb") || reverbToggle->isChecked()) return 1;
     reverbToggle->click();
     if (!controller.reverbEnabled() || !reverbToggle->isChecked()) return 1;
-    navigation->setCurrentRow(3);
-    navigation->setCurrentRow(2);
-    if (stack->currentIndex() != 2 || !controller.reverbEnabled() || !reverbToggle->isChecked()) return 1;
+    navigation->setCurrentRow(page.moduleRow("compressor"));
+    navigation->setCurrentRow(page.moduleRow("reverb"));
+    if (stack->currentIndex() != page.moduleRow("reverb") || !controller.reverbEnabled() || !reverbToggle->isChecked()) return 1;
     QPushButton *cathedral = nullptr;
     for (QPushButton *button : page.findChildren<QPushButton *>(QStringLiteral("audio-effects-reverb-preset"))) {
       if (button->property("presetId").toString() == QStringLiteral("cathedral")) cathedral = button;
@@ -767,7 +983,7 @@ int main(int argc, char *argv[]) {
     reset->click();
     if (!controller.reverbEnabled() || !controller.reverbPreset().isEmpty() || controller.reverbRoomSizeMs() != 1000.0) return 1;
 
-    navigation->setCurrentRow(3);
+    navigation->setCurrentRow(page.moduleRow("compressor"));
     QPushButton *vocal = nullptr;
     QPushButton *compressorReset = nullptr;
     for (QPushButton *button : compressorPresets) {
@@ -784,12 +1000,12 @@ int main(int argc, char *argv[]) {
     compressorReset->click();
     if (!controller.compressorEnabled() || controller.compressorThresholdDb() != -20.0
         || !controller.compressorPreset().isEmpty()) return 1;
-    navigation->setCurrentRow(2);
-    navigation->setCurrentRow(1);
-    navigation->setCurrentRow(3);
-    if (!controller.compressorEnabled() || !compressorToggle->isChecked() || stack->currentIndex() != 3) return 1;
+    navigation->setCurrentRow(page.moduleRow("reverb"));
+    navigation->setCurrentRow(page.moduleRow("eq32"));
+    navigation->setCurrentRow(page.moduleRow("compressor"));
+    if (!controller.compressorEnabled() || !compressorToggle->isChecked() || stack->currentIndex() != page.moduleRow("compressor")) return 1;
 
-    navigation->setCurrentRow(4);
+    navigation->setCurrentRow(page.moduleRow("limiter"));
     QPushButton *streaming = nullptr;
     QPushButton *limiterReset = nullptr;
     for (QPushButton *button : limiterPresets) {
@@ -809,15 +1025,15 @@ int main(int argc, char *argv[]) {
         || controller.limiterReleaseMs() != 50.0 || controller.limiterLookaheadMs() != 5.0
         || controller.limiterGainDb() != 0.0 || !controller.limiterPreset().isEmpty()
         || !controller.compressorEnabled() || !controller.reverbEnabled()) return 1;
-    navigation->setCurrentRow(3);
-    navigation->setCurrentRow(2);
-    navigation->setCurrentRow(1);
-    navigation->setCurrentRow(4);
-    if (stack->currentIndex() != 4 || !controller.limiterEnabled() || !limiterToggle->isChecked()
+    navigation->setCurrentRow(page.moduleRow("compressor"));
+    navigation->setCurrentRow(page.moduleRow("reverb"));
+    navigation->setCurrentRow(page.moduleRow("eq32"));
+    navigation->setCurrentRow(page.moduleRow("limiter"));
+    if (stack->currentIndex() != page.moduleRow("limiter") || !controller.limiterEnabled() || !limiterToggle->isChecked()
         || controller.limiterCeilingDb() != -0.3) return 1;
 
-    navigation->setCurrentRow(5);
-    if (stack->currentIndex() != 5 || bassEnhancerToggle->isChecked() || controller.bassEnhancerEnabled()) return 1;
+    navigation->setCurrentRow(page.moduleRow("bassboost"));
+    if (stack->currentIndex() != page.moduleRow("bassboost") || bassEnhancerToggle->isChecked() || controller.bassEnhancerEnabled()) return 1;
     deep->click();
     if (controller.bassEnhancerEnabled() || !controller.bassEnhancerDeep()
         || controller.bassEnhancerFrequencyHz() != 68.0 || controller.bassEnhancerGainDb() != 17.5
@@ -836,15 +1052,15 @@ int main(int argc, char *argv[]) {
         || controller.bassEnhancerHarmonicsPercent() != 50.0 || controller.bassEnhancerWidth() != 1.5
         || controller.bassEnhancerMixPercent() != 50.0
         || !controller.limiterEnabled() || !controller.compressorEnabled() || !controller.reverbEnabled()) return 1;
-    navigation->setCurrentRow(4);
-    navigation->setCurrentRow(3);
-    navigation->setCurrentRow(2);
-    navigation->setCurrentRow(1);
-    navigation->setCurrentRow(5);
-    if (stack->currentIndex() != 5 || !controller.bassEnhancerEnabled() || !bassEnhancerToggle->isChecked()) return 1;
+    navigation->setCurrentRow(page.moduleRow("limiter"));
+    navigation->setCurrentRow(page.moduleRow("compressor"));
+    navigation->setCurrentRow(page.moduleRow("reverb"));
+    navigation->setCurrentRow(page.moduleRow("eq32"));
+    navigation->setCurrentRow(page.moduleRow("bassboost"));
+    if (stack->currentIndex() != page.moduleRow("bassboost") || !controller.bassEnhancerEnabled() || !bassEnhancerToggle->isChecked()) return 1;
 
-    navigation->setCurrentRow(6);
-    if (stack->currentIndex() != 6 || autoGainToggle->isChecked() || controller.autoGainEnabled()) return 1;
+    navigation->setCurrentRow(page.moduleRow("autogain"));
+    if (stack->currentIndex() != page.moduleRow("autogain") || autoGainToggle->isChecked() || controller.autoGainEnabled()) return 1;
     QPushButton *night = nullptr;
     QPushButton *autoGainReset = nullptr;
     for (QPushButton *button : autoGainPresets) {
@@ -868,11 +1084,11 @@ int main(int argc, char *argv[]) {
         || controller.autoGainMaxGainDb() != 12.0 || controller.autoGainPreset() != QStringLiteral("balanced")
         || controller.autoGainSpeed() != QStringLiteral("medium") || !controller.bassEnhancerEnabled()
         || !controller.limiterEnabled() || !controller.compressorEnabled() || !controller.reverbEnabled()) return 1;
-    navigation->setCurrentRow(5);
-    navigation->setCurrentRow(4);
-    navigation->setCurrentRow(3);
-    navigation->setCurrentRow(6);
-    if (stack->currentIndex() != 6 || !controller.autoGainEnabled() || !autoGainToggle->isChecked()
+    navigation->setCurrentRow(page.moduleRow("bassboost"));
+    navigation->setCurrentRow(page.moduleRow("limiter"));
+    navigation->setCurrentRow(page.moduleRow("compressor"));
+    navigation->setCurrentRow(page.moduleRow("autogain"));
+    if (stack->currentIndex() != page.moduleRow("autogain") || !controller.autoGainEnabled() || !autoGainToggle->isChecked()
         || controller.autoGainTargetDbfs() != -14.0 || controller.autoGainMaxGainDb() != 12.0
         || controller.autoGainPreset() != QStringLiteral("balanced")) return 1;
 
@@ -886,9 +1102,9 @@ int main(int argc, char *argv[]) {
       };
       page.resize(1280, 900);
       page.show();
-      navigation->setCurrentRow(7);
+      navigation->setCurrentRow(page.moduleRow("peq"));
       settle();
-      QWidget *peqPage = stack->widget(7);
+      QWidget *peqPage = stack->widget(page.moduleRow("peq"));
       auto *peqToggle = peqPage->findChild<QCheckBox *>(QStringLiteral("audio-effects-peq-toggle"));
       const QList<QComboBox *> types = peqPage->findChildren<QComboBox *>(QStringLiteral("audio-effects-peq-type"));
       const QList<QDial *> dials = peqPage->findChildren<QDial *>(QStringLiteral("audio-effects-peq-dial"));
@@ -945,14 +1161,14 @@ int main(int argc, char *argv[]) {
       }
       if (!page.findChild<QPushButton *>(QStringLiteral("audio-effects-presets-browser"))) return 1;
     }
-    navigation->setCurrentRow(8);
+    navigation->setCurrentRow(page.moduleRow("crossfeed"));
     crossfeedToggle->click();
     crossfeedDials[0]->setValue(60);    // level, percent
     crossfeedDials[1]->setValue(8);     // delay, tenths of a millisecond
     crossfeedDials[2]->setValue(1200);  // cutoff, Hz
-    if (stack->currentIndex() != 8 || !controller.crossfeedEnabled() || controller.crossfeedLevelPercent() != 60.0
+    if (stack->currentIndex() != page.moduleRow("crossfeed") || !controller.crossfeedEnabled() || controller.crossfeedLevelPercent() != 60.0
         || controller.crossfeedDelayMs() != 0.8 || controller.crossfeedCutoffHz() != 1200.0) return 1;
-    auto *crossfeedReset = stack->widget(8)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    auto *crossfeedReset = stack->widget(page.moduleRow("crossfeed"))->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
     if (!crossfeedReset) return 1;
     crossfeedReset->click();
     if (!controller.crossfeedEnabled() || controller.crossfeedLevelPercent() != 30.0
@@ -960,14 +1176,14 @@ int main(int argc, char *argv[]) {
     controller.setCrossfeedEnabled(false);
 
     // Exciter page: the switch and the three dials drive the controller.
-    navigation->setCurrentRow(9);
+    navigation->setCurrentRow(page.moduleRow("exciter"));
     exciterToggle->click();
     exciterDials[0]->setValue(70);    // amount, percent
     exciterDials[1]->setValue(4500);  // frequency, Hz
     exciterDials[2]->setValue(20);    // mix, percent
-    if (stack->currentIndex() != 9 || !controller.exciterEnabled() || controller.exciterAmountPercent() != 70.0
+    if (stack->currentIndex() != page.moduleRow("exciter") || !controller.exciterEnabled() || controller.exciterAmountPercent() != 70.0
         || controller.exciterFrequencyHz() != 4500.0 || controller.exciterMixPercent() != 20.0) return 1;
-    auto *exciterReset = stack->widget(9)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    auto *exciterReset = stack->widget(page.moduleRow("exciter"))->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
     if (!exciterReset) return 1;
     exciterReset->click();
     if (!controller.exciterEnabled() || controller.exciterAmountPercent() != 40.0
@@ -975,13 +1191,13 @@ int main(int argc, char *argv[]) {
     controller.setExciterEnabled(false);
 
     // Levelling page: the switch and the two dials drive the controller.
-    navigation->setCurrentRow(10);
+    navigation->setCurrentRow(page.moduleRow("levelling"));
     levellingToggle->click();
     levellingDials[0]->setValue(-20);  // target, dB
     levellingDials[1]->setValue(6);    // maximum boost, dB
-    if (stack->currentIndex() != 10 || !controller.levellingEnabled() || controller.levellingTargetDb() != -20.0
+    if (stack->currentIndex() != page.moduleRow("levelling") || !controller.levellingEnabled() || controller.levellingTargetDb() != -20.0
         || controller.levellingMaxGainDb() != 6.0) return 1;
-    auto *levellingReset = stack->widget(10)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    auto *levellingReset = stack->widget(page.moduleRow("levelling"))->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
     if (!levellingReset) return 1;
     levellingReset->click();
     if (!controller.levellingEnabled() || controller.levellingTargetDb() != -16.0
@@ -992,7 +1208,7 @@ int main(int argc, char *argv[]) {
     nightToggle->click();
     nightDials[0]->setValue(80);  // strength, percent
     if (!controller.nightEnabled() || controller.levellingEnabled() || controller.nightStrengthPercent() != 80.0) return 1;
-    const QList<QPushButton *> resets = stack->widget(10)->findChildren<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    const QList<QPushButton *> resets = stack->widget(page.moduleRow("levelling"))->findChildren<QPushButton *>(QStringLiteral("audio-effects-reset"));
     if (resets.size() != 3) return 1;  // levelling, night, quiet listening
     resets[1]->click();
     if (!controller.nightEnabled() || controller.nightStrengthPercent() != 50.0) return 1;
@@ -1012,7 +1228,7 @@ int main(int argc, char *argv[]) {
       if (controller.loudnessStrengthPercent() != 50.0 || quietDial->value() != 50) return 1;
 
       // Levelling, night and quiet listening stand side by side, dials on one line.
-      QWidget *levelPage = stack->widget(10);
+      QWidget *levelPage = stack->widget(page.moduleRow("levelling"));
       const auto at = [levelPage](QWidget *widget) { return widget->mapTo(levelPage, QPoint(0, 0)); };
       QWidget *headers[3];
       const char *names[] = {"audio-effects-levelling-header", "audio-effects-night-header",
@@ -1032,22 +1248,22 @@ int main(int argc, char *argv[]) {
     }
 
     // Dialogue page: the switch and the strength dial drive the controller.
-    navigation->setCurrentRow(11);
+    navigation->setCurrentRow(page.moduleRow("dialogue"));
     dialogueToggle->click();
     dialogueDials[0]->setValue(75);  // strength, percent
-    if (stack->currentIndex() != 11 || !controller.dialogueEnabled() || controller.dialogueStrengthPercent() != 75.0)
+    if (stack->currentIndex() != page.moduleRow("dialogue") || !controller.dialogueEnabled() || controller.dialogueStrengthPercent() != 75.0)
       return 1;
-    auto *dialogueReset = stack->widget(11)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    auto *dialogueReset = stack->widget(page.moduleRow("dialogue"))->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
     if (!dialogueReset) return 1;
     dialogueReset->click();
     if (!controller.dialogueEnabled() || controller.dialogueStrengthPercent() != 50.0) return 1;
     controller.setDialogueEnabled(false);
 
     // Site profiles page: each list drives its own site; one button resets all.
-    navigation->setCurrentRow(12);
+    navigation->setCurrentRow(page.moduleRow("siteprofiles"));
     youtubeProfile->setCurrentIndex(youtubeProfile->findData(QStringLiteral("film")));
     tiktokProfile->setCurrentIndex(tiktokProfile->findData(QStringLiteral("off")));
-    if (stack->currentIndex() != 12 || controller.siteProfile(QStringLiteral("youtube")) != QStringLiteral("film")
+    if (stack->currentIndex() != page.moduleRow("siteprofiles") || controller.siteProfile(QStringLiteral("youtube")) != QStringLiteral("film")
         || controller.siteProfile(QStringLiteral("tiktok")) != QStringLiteral("off")) return 1;
     // Icons come from the browser's provider; without one a letter tile shows.
     auto *youtubeIcon = page.findChild<QLabel *>(QStringLiteral("audio-effects-site-icon-youtube"));
@@ -1094,7 +1310,7 @@ int main(int argc, char *argv[]) {
     youtubeProfile = page.findChild<QComboBox *>(QStringLiteral("audio-effects-site-profile-youtube"));
     tiktokProfile = page.findChild<QComboBox *>(QStringLiteral("audio-effects-site-profile-tiktok"));
     if (!youtubeProfile || !tiktokProfile) return 1;
-    auto *profilesReset = stack->widget(12)->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
+    auto *profilesReset = stack->widget(page.moduleRow("siteprofiles"))->findChild<QPushButton *>(QStringLiteral("audio-effects-reset"));
     if (!profilesReset) return 1;
     profilesReset->click();
     // The page refreshes from the controller after a short coalescing delay.
@@ -1174,6 +1390,294 @@ int main(int argc, char *argv[]) {
     WebAudioEffectsController restored;
     EqPresetRepository repository;
     if (!repository.load() || restored.equalizerBands() != repository.presets().at(2).bands) return 1;
+  }
+  // Spatial audio (Uzamsal Ses): defaults, clamping, corrupt settings,
+  // persistence, reset, page config and native DSP params.
+  {
+    auto fail = [](const char *what) {
+      std::cerr << "spatial audio controller: " << what << '\n';
+      return 1;
+    };
+    {
+      QSettings settings;
+      settings.remove(QStringLiteral("audioEffects/web/spatialAudio"));
+    }
+    {
+      WebAudioEffectsController controller;
+      if (controller.spatialAudioEnabled() || controller.spatialAudioMode() != QStringLiteral("headphone")
+          || controller.spatialAudioAngleDeg() != 30.0 || controller.spatialAudioHeadphoneRoomPercent() != 35.0
+          || controller.spatialAudioRotateRoomPercent() != 45.0 || controller.spatialAudioMixPercent() != 100.0
+          || controller.spatialAudioWidthPercent() != 50.0 || controller.spatialAudioRotationHz() != 0.08) {
+        return fail("defaults");
+      }
+      controller.setSpatialAudioAngleDeg(5.0);
+      if (controller.spatialAudioAngleDeg() != 20.0) return fail("angle low clamp");
+      controller.setSpatialAudioAngleDeg(90.0);
+      if (controller.spatialAudioAngleDeg() != 60.0) return fail("angle high clamp");
+      controller.setSpatialAudioRotationHz(2.0);
+      if (controller.spatialAudioRotationHz() != 0.5) return fail("rotation clamp");
+      controller.setSpatialAudioHeadphoneRoomPercent(std::numeric_limits<double>::quiet_NaN());
+      if (controller.spatialAudioHeadphoneRoomPercent() != 35.0) return fail("NaN room");
+      controller.setSpatialAudioMode(QStringLiteral("sideways"));
+      if (controller.spatialAudioMode() != QStringLiteral("headphone")) return fail("unknown mode setter");
+
+      controller.setSpatialAudioEnabled(true);
+      controller.setSpatialAudioMode(QStringLiteral("rotate"));
+      controller.setSpatialAudioAngleDeg(45.0);
+      controller.setSpatialAudioHeadphoneRoomPercent(20.0);
+      controller.setSpatialAudioRotateRoomPercent(70.0);
+      controller.setSpatialAudioMixPercent(80.0);
+      controller.setSpatialAudioWidthPercent(65.0);
+      controller.setSpatialAudioRotationHz(0.2);
+      const QJsonObject spatial = controller.audioConfiguration().value(QStringLiteral("spatialAudio")).toObject();
+      if (!spatial.value(QStringLiteral("enabled")).toBool() || spatial.value(QStringLiteral("mode")).toString() != QStringLiteral("rotate")
+          || spatial.value(QStringLiteral("angleDeg")).toDouble() != 45.0 || spatial.value(QStringLiteral("rotationHz")).toDouble() != 0.2) {
+        return fail("page config");
+      }
+      // Both page scripts carry the spatial config and no unfilled slot.
+      for (const QString &script : {controller.injectionScript(), controller.parameterUpdateScript()}) {
+        if (!script.contains(QStringLiteral("\"mode\":\"rotate\"")) || !script.contains(QStringLiteral("\"rotationHz\":0.2"))) {
+          return fail("spatial config in page script");
+        }
+        static const QRegularExpression unfilled(QStringLiteral("(?:const \\w+ = |: )%[0-9]+\\b"));
+        if (script.contains(unfilled)) return fail("unfilled page script slot");
+      }
+      const dalinira::audio::AudioDspParams params = controller.buildDspParams();
+      if (!params.spatialAudio.enabled || params.spatialAudio.mode != dalinira::audio::SpatialAudioMode::Rotate
+          || params.spatialAudio.rotateRoomPercent != 70.0f || params.spatialAudio.widthPercent != 65.0f) {
+        return fail("native params");
+      }
+      controller.persist();
+    }
+    {
+      WebAudioEffectsController restored;
+      if (!restored.spatialAudioEnabled() || restored.spatialAudioMode() != QStringLiteral("rotate")
+          || restored.spatialAudioAngleDeg() != 45.0 || restored.spatialAudioHeadphoneRoomPercent() != 20.0
+          || restored.spatialAudioRotateRoomPercent() != 70.0 || restored.spatialAudioMixPercent() != 80.0
+          || restored.spatialAudioWidthPercent() != 65.0 || restored.spatialAudioRotationHz() != 0.2) {
+        return fail("persistence");
+      }
+      restored.resetSpatialAudio();
+      if (!restored.spatialAudioEnabled() || restored.spatialAudioMode() != QStringLiteral("headphone")
+          || restored.spatialAudioAngleDeg() != 30.0 || restored.spatialAudioRotationHz() != 0.08) {
+        return fail("reset keeps the switch, restores values");
+      }
+      restored.setSpatialAudioEnabled(false);
+      restored.persist();
+    }
+    {
+      QSettings settings;
+      settings.setValue(QStringLiteral("audioEffects/web/spatialAudio/mode"), QStringLiteral("sideways"));
+      settings.setValue(QStringLiteral("audioEffects/web/spatialAudio/angleDeg"), 90.0);
+      settings.setValue(QStringLiteral("audioEffects/web/spatialAudio/rotationHz"), QStringLiteral("nan"));
+    }
+    {
+      WebAudioEffectsController corrupt;
+      if (corrupt.spatialAudioMode() != QStringLiteral("headphone") || corrupt.spatialAudioAngleDeg() != 60.0
+          || corrupt.spatialAudioRotationHz() != 0.08) {
+        return fail("corrupt settings");
+      }
+    }
+    {
+      // The page: its own entry right after Crossfeed, mode buttons drive
+      // the controller, and the Crossfeed page says when it is overridden.
+      WebAudioEffectsController controller;
+      AudioEffectsPage page(&controller);
+      const auto settle = [&app] {
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 200) app.processEvents(QEventLoop::AllEvents, 20);
+      };
+      auto *navigation = page.findChild<QListWidget *>(QStringLiteral("audio-effects-navigation"));
+      auto *stack = page.findChild<QStackedWidget *>(QStringLiteral("audio-effects-module-pages"));
+      auto *content = page.findChild<QWidget *>(QStringLiteral("audio-effects-spatialaudio-content"));
+      auto *toggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-spatialaudio-toggle"));
+      QPushButton *rotate = nullptr;
+      const QList<QPushButton *> modeButtons = page.findChildren<QPushButton *>(QStringLiteral("audio-effects-spatialaudio-mode"));
+      for (QPushButton *button : modeButtons)
+        if (button->property("spatialMode").toString() == QStringLiteral("rotate")) rotate = button;
+      if (modeButtons.size() != 3) return fail("three spatial mode buttons");
+      auto *note = page.findChild<QLabel *>(QStringLiteral("audio-effects-crossfeed-spatial-note"));
+      if (!navigation || !stack || !content || !toggle || !rotate || !note || stack->count() != 15
+          || navigation->count() != 15 || !stack->widget(page.moduleRow("spatialaudio"))->isAncestorOf(content)) {
+        return fail("spatial page widgets");
+      }
+      page.resize(1280, 900);
+      page.show();
+      navigation->setCurrentRow(page.moduleRow("crossfeed"));
+      settle();
+      if (note->isVisible()) return fail("crossfeed note shown while spatial audio is off");
+      controller.setSpatialAudioEnabled(true);
+      settle();
+      if (!note->isVisible()) return fail("crossfeed note hidden while spatial audio is on");
+      navigation->setCurrentRow(page.moduleRow("spatialaudio"));
+      settle();
+      if (!toggle->isChecked()) return fail("spatial toggle not synced");
+      rotate->click();
+      if (controller.spatialAudioMode() != QStringLiteral("rotate")) return fail("rotate button");
+      settle();
+      if (!rotate->isChecked()) return fail("rotate button not checked");
+      QList<QDial *> speedDials;
+      for (QDial *dial : page.findChildren<QDial *>(QStringLiteral("audio-effects-spatialaudio-dial")))
+        if (dial->property("spatialParam").toString() == QStringLiteral("speed")) speedDials.append(dial);
+      if (speedDials.size() != 1 || !speedDials.front()->isVisible()) return fail("speed dial for rotate");
+      speedDials.front()->setValue(20);  // hundredths of a hertz
+      if (controller.spatialAudioRotationHz() != 0.2) return fail("speed dial");
+      toggle->click();
+      if (controller.spatialAudioEnabled()) return fail("spatial toggle");
+      page.hide();
+    }
+    {
+      // The master switch is only the switch: its state is spelled out in a
+      // separate label that a click does not toggle, and is never clipped.
+      WebAudioEffectsController controller;
+      controller.setEnabled(true);
+      AudioEffectsPage page(&controller);
+      page.resize(1280, 900);
+      page.show();
+      app.processEvents();
+      auto *master = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-global-toggle"));
+      auto *state = page.findChild<QLabel *>(QStringLiteral("audio-effects-global-state"));
+      if (!master || !state || !master->text().isEmpty()) return fail("master switch carries its own text");
+      const auto settleMaster = [&app] {
+        QElapsedTimer timer;
+        timer.start();
+        while (timer.elapsed() < 200) app.processEvents(QEventLoop::AllEvents, 20);
+      };
+      settleMaster();
+      if (state->text() != QStringLiteral("Ses Efektleri  •  AÇIK")) return fail("master state label on");
+      if (state->width() < state->sizeHint().width()) return fail("master state label clipped");
+      const QPointF centre(state->width() / 2.0, state->height() / 2.0);
+      for (const QEvent::Type type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+        QMouseEvent event(type, centre, state->mapToGlobal(centre), Qt::LeftButton,
+                          type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(state, &event);
+      }
+      app.processEvents();
+      if (!controller.enabled()) return fail("a click on the state label toggled the effects");
+      master->click();
+      settleMaster();
+      if (controller.enabled() || state->text() != QStringLiteral("Ses Efektleri  •  KAPALI"))
+        return fail("master state label off");
+      page.hide();
+    }
+  }
+  // Meeting microphone A2: the "Mikrofon" page's noise-suppression switch is
+  // off by default and drives the microphone setting both ways.
+  {
+    const auto fail = [](const char *what) {
+      std::cerr << "FAIL microphone page: " << what << std::endl;
+      return 1;
+    };
+    WebAudioEffectsController controller(nullptr, false);
+    dalinira::audio::MicrophoneEffectsController microphone(nullptr, nullptr, false);
+    controller.setMicrophoneEffects(&microphone);
+    AudioEffectsPage page(&controller);
+    auto *navigation = page.findChild<QListWidget *>(QStringLiteral("audio-effects-navigation"));
+    auto *stack = page.findChild<QStackedWidget *>(QStringLiteral("audio-effects-module-pages"));
+    auto *noise = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-microphone-noise-switch"));
+    if (!navigation || !stack || !noise) return fail("switch exists");
+    if (page.moduleRow("microphone") != 1 || navigation->item(1)->text() != QStringLiteral("Mikrofon")
+        || !stack->widget(1)->isAncestorOf(noise))
+      return fail("Mikrofon is the second module and holds the switch");
+    if (page.moduleRow("output") != 0 || page.moduleRow("eq32") != 2 || page.moduleRow("nope") != -1)
+      return fail("moduleRow follows the module order");
+    if (noise->isChecked() || !noise->isEnabled()) return fail("off by default and usable");
+    noise->click();
+    if (!microphone.noiseSuppression()) return fail("the switch turns noise suppression on");
+    microphone.setNoiseSuppression(false);
+    if (noise->isChecked()) return fail("the switch follows the setting");
+    WebAudioEffectsController noMicrophone(nullptr, false);
+    AudioEffectsPage plainPage(&noMicrophone);
+    auto *disabled = plainPage.findChild<QCheckBox *>(QStringLiteral("audio-effects-microphone-noise-switch"));
+    if (!disabled || disabled->isEnabled()) return fail("without a microphone controller the switch is disabled");
+    auto *disabledTry = plainPage.findChild<QPushButton *>(QStringLiteral("audio-effects-microphone-try"));
+    if (!disabledTry || disabledTry->isEnabled()) return fail("without a microphone controller Dene is disabled");
+  }
+  // Microphone meters (docs/plans/2026-12-14-microphone-meter-design.md):
+  // the device line, two meters, the hint and the "Dene" trial.
+  {
+    const auto fail = [](const char *what) {
+      std::cerr << "FAIL microphone meters: " << what << std::endl;
+      return 1;
+    };
+    dalinira::audio::PipeWireMicrophoneBridge bridge;
+    bridge.setStarterForTest([&bridge] {
+      bridge.setActiveForTest(true);
+      return true;
+    });
+    bridge.setCaptureOpenerForTest([](bool) { return true; });
+    WebAudioEffectsController controller(nullptr, false);
+    dalinira::audio::MicrophoneEffectsController microphone(&bridge, nullptr, false);
+    controller.setMicrophoneEffects(&microphone);
+    AudioEffectsPage page(&controller);
+    auto *stack = page.findChild<QStackedWidget *>(QStringLiteral("audio-effects-module-pages"));
+    auto *navigation = page.findChild<QListWidget *>(QStringLiteral("audio-effects-navigation"));
+    QWidget *micPage = stack ? stack->widget(page.moduleRow("microphone")) : nullptr;
+    auto *device = page.findChild<QLabel *>(QStringLiteral("audio-effects-microphone-device"));
+    auto *input = page.findChild<QWidget *>(QStringLiteral("audio-effects-microphone-input-meter"));
+    auto *output = page.findChild<QWidget *>(QStringLiteral("audio-effects-microphone-output-meter"));
+    auto *reduction = page.findChild<QLabel *>(QStringLiteral("audio-effects-microphone-reduction"));
+    auto *hint = page.findChild<QLabel *>(QStringLiteral("audio-effects-microphone-hint"));
+    auto *tryButton = page.findChild<QPushButton *>(QStringLiteral("audio-effects-microphone-try"));
+    if (!micPage || !navigation || !device || !input || !output || !reduction || !hint || !tryButton)
+      return fail("all five parts exist");
+    if (!micPage->isAncestorOf(device) || !micPage->isAncestorOf(input) || !micPage->isAncestorOf(tryButton))
+      return fail("they are on the Mikrofon page");
+    if (device->text() != QStringLiteral("Kullanılan mikrofon: sistemin varsayılan mikrofonu"))
+      return fail("an unknown device reads as the system default");
+    bridge.setDefaultMicrophoneForTest(QStringLiteral("dalinira-microphone-1"), QStringLiteral("Audio/Source"),
+                                       QStringLiteral("DaliNira Mikrofon"), QString(), QString());
+    if (device->text() != QStringLiteral("Mikrofon bulunamadı")) return fail("no input reads as not found");
+    bridge.setDefaultMicrophoneForTest(QStringLiteral("alsa_input.usb-x"), QStringLiteral("Audio/Source"),
+                                       QStringLiteral("USB PnP Audio Device"), QStringLiteral("usb"), QString());
+    if (device->text() != QStringLiteral("Kullanılan mikrofon: USB PnP Audio Device (USB)"))
+      return fail("a USB input is named with its type");
+    if (tryButton->text() != QStringLiteral("Dene") || !tryButton->isEnabled()) return fail("Dene is ready");
+    if (hint->text() != QStringLiteral("Bir site mikrofonu kullanınca ölçer canlanır.")) return fail("the hint text");
+
+    page.resize(1000, 700);
+    page.show();
+    navigation->setCurrentRow(page.moduleRow("microphone"));
+    if (!page.microphonePollActiveForTest()) return fail("the meters poll while the Mikrofon page shows");
+    navigation->setCurrentRow(page.moduleRow("output"));
+    if (page.microphonePollActiveForTest()) return fail("no polling on another module");
+    navigation->setCurrentRow(page.moduleRow("microphone"));
+
+    tryButton->click();
+    if (!microphone.trialActive() || !tryButton->text().startsWith(QStringLiteral("Dene (")))
+      return fail("a click starts the trial with a countdown");
+    std::vector<float> in(480, 0.5f), out(480, 0.05f);
+    bridge.publishLevelsForTest(in.data(), out.data(), 480);
+    page.pollMicrophoneLevelsForTest();
+    const float inDb = input->property("levelDb").toFloat();
+    const float outDb = output->property("levelDb").toFloat();
+    if (std::fabs(inDb + 6.02f) > 0.2f || std::fabs(outDb + 26.02f) > 0.2f) return fail("the meters show -6 and -26 dB");
+    if (!hint->isHidden()) return fail("the hint hides while the meters are live");
+    // The reduction label must not blink on every 50 ms tick around the
+    // threshold, and hiding it must not move the layout.
+    microphone.setNoiseSuppression(true);
+    bridge.publishLevelsForTest(in.data(), out.data(), 480);
+    page.pollMicrophoneLevelsForTest();
+    if (reduction->isHidden() || reduction->text() != QStringLiteral("(−20 dB)"))
+      return fail("the reduction shows while the switch is on");
+    std::vector<float> quiet(480, 0.001f);
+    bridge.publishLevelsForTest(quiet.data(), quiet.data(), 480);
+    page.pollMicrophoneLevelsForTest();
+    if (reduction->isHidden()) return fail("one quiet tick does not blink the reduction away");
+    for (int tick = 0; tick < 25; ++tick) page.pollMicrophoneLevelsForTest();
+    if (!reduction->isHidden()) return fail("the reduction hides after a quiet second");
+    if (!reduction->sizePolicy().retainSizeWhenHidden()) return fail("hiding the reduction keeps its space");
+
+    navigation->setCurrentRow(page.moduleRow("output"));
+    if (microphone.trialActive()) return fail("leaving the Mikrofon page ends the trial");
+    navigation->setCurrentRow(page.moduleRow("microphone"));
+    tryButton->click();
+    if (!microphone.trialActive()) return fail("Dene starts again");
+    page.hide();
+    if (microphone.trialActive() || page.microphonePollActiveForTest()) return fail("hiding the page ends the trial");
+    page.pollMicrophoneLevelsForTest();
+    if (tryButton->text() != QStringLiteral("Dene")) return fail("Dene reads plainly again");
   }
   return 0;
 }

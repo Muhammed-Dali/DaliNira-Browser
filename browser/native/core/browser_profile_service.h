@@ -8,6 +8,7 @@
 #include <QSettings>
 #include <QSet>
 #include <QUrl>
+#include <QVariantMap>
 #include <QNetworkCookie>
 
 #include <functional>
@@ -128,8 +129,22 @@ class BrowserProfileService final : public QObject, public dalinira::core::IBrow
   // Customized site behaviors / exceptions
   QStringList allowedOrigins(const QString &permissionKey) const;
   QStringList deniedOrigins(const QString &permissionKey) const;
-  bool addSitePermissionRule(const QString &permissionKey, const QString &origin, bool allow);
+  // Camera C2: `expiresAtSecs` (UTC epoch seconds) ends the rule ("24 saat",
+  // "1 hafta"); 0 keeps it until it is removed. A rule whose time has come is
+  // treated as absent (allowedOrigins/deniedOrigins leave it out).
+  bool addSitePermissionRule(const QString &permissionKey, const QString &origin, bool allow, qint64 expiresAtSecs = 0);
   bool removeSitePermissionRule(const QString &permissionKey, const QString &origin);
+  // 0 when the rule has no end (or there is no rule).
+  qint64 sitePermissionExpiry(const QString &permissionKey, const QString &origin) const;
+  // Removes the rules whose time has come, with their expiry.
+  void purgeExpiredSitePermissions();
+  void setClockForTest(std::function<qint64()> nowSecs) { clock_ = std::move(nowSecs); }
+  // The clock timed rules use (UTC epoch seconds; the test clock in tests).
+  qint64 permissionClockSecs() const { return nowSecs(); }
+  // Camera C2: the camera / microphone name the user last allowed with
+  // ("camera" or "microphone"; other kinds are ignored).
+  QString lastMediaDevice(const QString &kind) const;
+  void setLastMediaDevice(const QString &kind, const QString &name);
   bool hasSitePermissionRule(const QString &permissionKey, const QString &origin) const;
 
   // Request display mode ("collapsed", "quiet", "expanded")
@@ -356,6 +371,12 @@ class BrowserProfileService final : public QObject, public dalinira::core::IBrow
 
   const BrowserPolicy *policy_ = nullptr;
   bool privateMode_ = false;
+  // Camera C2: timed site permission rules.
+  std::function<qint64()> clock_;
+  qint64 nowSecs() const;
+  QVariantMap sitePermissionExpiries(const QString &permissionKey) const;
+  bool isSitePermissionDue(const QString &permissionKey, const QString &origin) const;
+  void setSitePermissionExpiry(const QString &permissionKey, const QString &origin, qint64 expiresAtSecs);
   bool torSession_ = false;
   QPointer<BrowserProfileService> downloadSettingsSource_;
   QString dataDirectory_;

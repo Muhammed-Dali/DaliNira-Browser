@@ -98,6 +98,7 @@ QVector<TabGeometry> TabLayoutModel::computeLayout(
     geom.icon = items[i].icon;
     geom.isPinned = items[i].isPinned;
     geom.isAudible = items[i].isAudible;
+    geom.isRecording = items[i].isRecording;
     geom.isLoading = items[i].isLoading;
     geom.isSleeping = items[i].isSleeping;
     geom.isTor = items[i].isTor;
@@ -154,7 +155,7 @@ void TabLayoutModel::computeSubRects(TabGeometry &geom, const QFontMetrics &fm) 
     geom.faviconRect = QRect(iconX, iconY, iconSize, iconSize);
     geom.closeButtonRect = QRect();
     geom.textRect = QRect();
-    geom.audioIconRect = geom.isAudible ? QRect(r.right() - 14, r.top() + 4, 12, 12) : QRect();
+    geom.audioIconRect = geom.isAudible || geom.isRecording ? QRect(r.right() - 14, r.top() + 4, 12, 12) : QRect();
     return;
   }
 
@@ -174,7 +175,7 @@ void TabLayoutModel::computeSubRects(TabGeometry &geom, const QFontMetrics &fm) 
 
   // Audio indicator (if audible, reserved before close button)
   int rightReserved = btnSize + metrics_.closeButtonTrailingPadding + 4;
-  if (geom.isAudible) {
+  if (geom.isAudible || geom.isRecording) {
     const int audioSize = 14;
     const int audioX = btnX - audioSize - 4;
     const int audioY = r.top() + dy + (tabHeight - audioSize) / 2;

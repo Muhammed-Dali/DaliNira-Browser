@@ -34,6 +34,28 @@ const DngPageOperations = (() => {
     Services.ppmm.sharedData.set(key, bootstrap);
     Services.ppmm.sharedData.flush();
   }
+  // After DaliNira's PipeWire bridge is rebuilt (a daemon restart), Gecko keeps
+  // playing a video whose audio output failed, without sound: a pause/resume
+  // does not reopen it, a seek builds a new output, which goes to the rebuilt
+  // sink (PULSE_SINK). Every frame of a playing tab seeks its playing media to
+  // where it is (DaliNiraAudio reseekPlayingMedia). Nothing happens in a host
+  // without that sink or to a tab that is not playing.
+  async function reopenAudioOutput(t) {
+    if (!audioEnabled) throw new Error("invalid-argument");
+    const context = t.browser?.browsingContext;
+    if (!Services.env.get("PULSE_SINK") || t.closing || !context?.mediaController?.isPlaying)
+      return { reopened: false };
+    let reopened = false;
+    for (const frame of context.getAllBrowsingContextsInSubtree()) {
+      const wg = frame.currentWindowGlobal;
+      if (!wg) continue;
+      try {
+        const result = await wg.getActor("DaliNiraPage").sendQuery("Page:AudioReopen", { documentId: String(wg.innerWindowId) });
+        if (result?.seeked > 0) reopened = true;
+      } catch (_) {}  // a frame that went away or has no actor (not http/https)
+    }
+    return { reopened };
+  }
   async function command(t, msg, test = false) {
     const audioProbe = msg.operation === "audio-probe" && DngKeys.testInput;
     // Test-only live evidence: measures what the shared graph outputs.
@@ -136,7 +158,7 @@ const DngPageOperations = (() => {
       throw new Error("invalid-argument");
     return { documentId: msg.documentId, value: result.value };
   }
-  return { feature, translationFeature, install, command, configureAudio, test(t, msg) { return command(t, msg, true); },
+  return { feature, translationFeature, install, command, configureAudio, reopenAudioOutput, test(t, msg) { return command(t, msg, true); },
     get enabled() { return enabled; }, get translationEnabled() { return translationEnabled; },
     get audioEnabled() { return audioEnabled; }, audioFeature,
     get newTabAudioBootstrap() {

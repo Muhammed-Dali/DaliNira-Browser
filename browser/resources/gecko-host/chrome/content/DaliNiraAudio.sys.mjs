@@ -75,6 +75,9 @@ export function configuration(value, bootstrap) {
     parametric: v => record(v, { enabled: bool, bands: bands => Array.isArray(bands) && bands.length === 6 &&
       bands.every(band => record(band, { type: type => Number.isInteger(type) && type >= 0 && type <= 6,
         freqHz: number(20, 20000), gainDb: number(-15, 15), q: number(0.1, 10) })) }),
+    spatialAudio: v => record(v, { enabled: bool, mode: v => ["headphone", "speakers", "rotate"].includes(v),
+      angleDeg: number(20, 60), headphoneRoomPercent: number(0, 100), rotateRoomPercent: number(0, 100),
+      mixPercent: number(0, 100), widthPercent: number(0, 100), rotationHz: number(0.02, 0.5) }),
     policyMode: v => ["memory_saver", "balanced", "maximum_performance"].includes(v), panelVisible: bool, activeSubpanel: shortString,
     allowedHost: siteHost
   });
@@ -208,4 +211,18 @@ export async function audioOperation(win, operation, args, localMediaUrl = null)
   const active = root.graphList && Array.from(root.graphList).some(graph => graph?.graph && !graph.bypass && graph.runtimeGain);
   if (args.enabled && active && root.applyActiveParams) return root.applyActiveParams(args);
   return root.processMedia(args);
+}
+
+// DaliNira's PipeWire sink was rebuilt: seek each playing media element to
+// where it is, so Gecko builds a new audio output (a pause/resume does not
+// after the output failed). Returns how many were seeked. Keep this function
+// last: the boundary test reads it from here to the end of the file.
+export function reseekPlayingMedia(doc) {
+  let seeked = 0;
+  for (const media of doc.querySelectorAll("audio, video")) {
+    if (media.paused || media.ended || media.readyState < 1) continue;
+    media.currentTime = media.currentTime;
+    ++seeked;
+  }
+  return seeked;
 }

@@ -1,6 +1,6 @@
 # Security Maintenance and Vulnerability Tracking — Gecko ESR Runtime
 
-Runtime Version: Firefox ESR 153.7.0esr
+Runtime Version: Firefox ESR 153.9.0esr
 Update Model: Package-managed (in-application updater disabled via `--disable-updater`)
 Maintainer / Security Contact: Muhammed Dali (DaliNira Browser project maintainer)
 
@@ -39,6 +39,10 @@ When upstream Mozilla publishes a security advisory affecting ESR 153:
 
 ## 4. Ongoing Maintenance Notes
 
+- **153.9.0esr (2026-12-15)**: This update picks up MFSA 2026-133 (ESR 153.8) and MFSA 2026-138 (ESR 153.9, impact high).
+  - Done: source signature and digests verified (`UPSTREAM-VERIFICATION.md`); patch series applies unchanged; Build A finished (archive `c8bf9cca414db222b002d4c0543e284b0e2fcbf7836945f97825c06e6516e445`, `GLIBC_2.35` max, `MOZ_UPDATER: false`); functional check with `npm start` passed.
+  - Pending: Build B bit-for-bit match and maintainer production approval (`productionEligible` stays `false` until both are done).
+  - The ESR release is now pinned in one place, `packaging/gecko-esr/version.env`.
 - **Completed for 153.7.0esr**: Independent bit-for-bit build reproducibility (43/43 files + `.tar.zst`), GLIBC 2.36 ABI ceiling verification (`GLIBC_2.35` max), RLBox WASI sandboxing, disabled in-app updater (`MOZ_UPDATER: false`), and maintainer production approval (`2026-12-03`).
 - **Remaining operational improvements**:
   - Automating upstream MFSA / `firefox_versions.json` monitoring notifications.

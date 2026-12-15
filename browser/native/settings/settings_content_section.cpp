@@ -324,12 +324,8 @@ class SitePermissionDetailSubpage final : public QWidget {
     deniedTitleLabel_->setObjectName(QStringLiteral("settings-subpage-group-title"));
     deniedHLayout->addWidget(deniedTitleLabel_, 1);
 
-    auto *addDeniedBtn = new QPushButton(I18n::text(QStringLiteral("common.add")), deniedHeader);
-    addDeniedBtn->setObjectName(QStringLiteral("settings-add-btn"));
-    addDeniedBtn->setCursor(Qt::PointingHandCursor);
-    connect(addDeniedBtn, &QPushButton::clicked, this, [this] { showAddSiteDialog(false); });
-    deniedHLayout->addWidget(addDeniedBtn);
     deniedSecLayout->addWidget(deniedHeader);
+    deniedSecLayout->addWidget(createAddSiteRow(deniedSection, false));
 
     deniedListWidget_ = new QWidget(deniedSection);
     deniedListLayout_ = new QVBoxLayout(deniedListWidget_);
@@ -353,12 +349,8 @@ class SitePermissionDetailSubpage final : public QWidget {
     allowedTitleLabel_->setObjectName(QStringLiteral("settings-subpage-group-title"));
     allowedHLayout->addWidget(allowedTitleLabel_, 1);
 
-    auto *addAllowedBtn = new QPushButton(I18n::text(QStringLiteral("common.add")), allowedHeader);
-    addAllowedBtn->setObjectName(QStringLiteral("settings-add-btn"));
-    addAllowedBtn->setCursor(Qt::PointingHandCursor);
-    connect(addAllowedBtn, &QPushButton::clicked, this, [this] { showAddSiteDialog(true); });
-    allowedHLayout->addWidget(addAllowedBtn);
     allowedSecLayout->addWidget(allowedHeader);
+    allowedSecLayout->addWidget(createAddSiteRow(allowedSection, true));
 
     allowedListWidget_ = new QWidget(allowedSection);
     allowedListLayout_ = new QVBoxLayout(allowedListWidget_);
@@ -526,10 +518,12 @@ class SitePermissionDetailSubpage final : public QWidget {
       introLabel_->setText(I18n::text(QStringLiteral("settings.site.protected_content_intro")));
       allowIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::ProtectedContent).pixmap(18, 18));
       denyIconLabel_->setPixmap(BrowserIcons::icon(BrowserIcon::ProtectedContent).pixmap(18, 18));
-      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.protected_content_allow_recommended")));
+      allowTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.protected_content_allow")));
       denyTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.protected_content_deny")));
       denySubLabel_->setText(I18n::text(QStringLiteral("settings.site.protected_content_deny_desc")));
-      supportsSiteExceptions = false;  // Gecko media.eme.enabled is a global preference
+      deniedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.protected_content_denied_list")));
+      allowedTitleLabel_->setText(I18n::text(QStringLiteral("settings.site.protected_content_allowed_list")));
+      supportsSiteExceptions = true;  // Enforced per-site via media.eme.require-app-approval
     } else if (permissionKey == QLatin1String("jsOptimize")) {
       titleLabel_->setText(I18n::text(QStringLiteral("settings.site.v8_optimizer")));
       introLabel_->setText(I18n::text(QStringLiteral("settings.site.v8_optimizer_intro")));
@@ -661,87 +655,48 @@ class SitePermissionDetailSubpage final : public QWidget {
     filterLayout(allowedListLayout_);
   }
 
-  void showAddSiteDialog(bool allow) {
-    QDialog dialog(this);
-    dialog.setWindowTitle(I18n::text(QStringLiteral("settings.site.add_site_title")));
-    dialog.setWindowFlags(dialog.windowFlags() & ~Qt::WindowContextHelpButtonHint);
-    dialog.setMinimumWidth(440);
-    const QPalette pal = QApplication::palette();
-    const bool light = pal.color(QPalette::Window).lightness() >= 128;
-    const QColor accent = pal.color(QPalette::Highlight).isValid()
-        ? pal.color(QPalette::Highlight)
-        : (light ? QColor(QStringLiteral("#1873d1")) : QColor(QStringLiteral("#58a6c7")));
-    const QColor accentFg = pal.color(QPalette::HighlightedText).isValid()
-        ? pal.color(QPalette::HighlightedText)
-        : (light ? QColor(Qt::white) : QColor(QStringLiteral("#0b1620")));
-    const QString accentHex = accent.name(QColor::HexRgb);
-    const QString accentHoverHex = (light ? accent.darker(110) : accent.lighter(112)).name(QColor::HexRgb);
-    const QString accentFgHex = accentFg.name(QColor::HexRgb);
-    dialog.setStyleSheet(QStringLiteral(R"CSS(
-      QDialog { background: %1; color: %2; border: 1px solid %4; border-radius: 12px; }
-      QLabel { color: %2; font-size: 13px; }
-      QLineEdit { min-height: 34px; background: %3; color: %2; border: 1px solid %4; border-radius: 7px; padding: 0 10px; font-size: 13px; }
-      QLineEdit:focus { border: 2px solid %5; padding: 0 9px; }
-      QPushButton { min-height: 32px; background: %6; color: %2; border: 1px solid %4; border-radius: 7px; padding: 0 16px; font-weight: 550; }
-      QPushButton:hover { background: %7; }
-      QPushButton#primary { background: %5; color: %8; border: 1px solid %5; }
-      QPushButton#primary:hover { background: %9; border-color: %9; }
-    )CSS").arg(light ? QStringLiteral("#ffffff") : QStringLiteral("#151d26"),
-               light ? QStringLiteral("#17212b") : QStringLiteral("#edf5fc"),
-               light ? QStringLiteral("#f4f7fa") : QStringLiteral("#111820"),
-               light ? QStringLiteral("#c7d1dc") : QStringLiteral("#3a4958"),
-               accentHex,
-               light ? QStringLiteral("#edf2f7") : QStringLiteral("#232b36"),
-               light ? QStringLiteral("#e1e8f0") : QStringLiteral("#2c3644"),
-               accentFgHex,
-               accentHoverHex));
-
-    auto *layout = new QVBoxLayout(&dialog);
-    layout->setContentsMargins(20, 20, 20, 20);
-    layout->setSpacing(14);
-
-    auto *titleLbl = new QLabel(
-        allow ? I18n::text(QStringLiteral("settings.site.add_allowed_site"))
-              : I18n::text(QStringLiteral("settings.site.add_blocked_site")),
-        &dialog);
-    titleLbl->setStyleSheet(QStringLiteral("font-size: 16px; font-weight: 650;"));
-    layout->addWidget(titleLbl);
-
-    auto *descLbl = new QLabel(I18n::text(QStringLiteral("settings.site.add_site_prompt")), &dialog);
-    descLbl->setWordWrap(true);
-    layout->addWidget(descLbl);
-
-    auto *edit = new QLineEdit(&dialog);
-    edit->setPlaceholderText(QStringLiteral("https://www.example.com"));
-    layout->addWidget(edit);
-
-    auto *btnLayout = new QHBoxLayout;
-    btnLayout->addStretch();
-    auto *cancelBtn = new QPushButton(I18n::text(QStringLiteral("common.cancel")), &dialog);
-    auto *addBtn = new QPushButton(I18n::text(QStringLiteral("common.add")), &dialog);
-    addBtn->setObjectName(QStringLiteral("primary"));
-    btnLayout->addWidget(cancelBtn);
-    btnLayout->addWidget(addBtn);
-    layout->addLayout(btnLayout);
-
-    connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
-    connect(addBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
-
-    if (dialog.exec() == QDialog::Accepted && profileService_) {
-      QString urlStr = edit->text().trimmed();
-      if (!urlStr.isEmpty()) {
-        if (!urlStr.startsWith(QLatin1String("http://")) && !urlStr.startsWith(QLatin1String("https://"))) {
-          urlStr = QStringLiteral("https://") + urlStr;
-        }
-        const QUrl url(urlStr);
-        if (url.isValid() && !url.host().isEmpty()) {
-          const QString origin = url.scheme() + QStringLiteral("://") + url.authority();
-          profileService_->addSitePermissionRule(permissionKey_, origin, allow);
-          refresh();
-        }
-      }
-    }
+  // An address field and Ekle under a list's title, as the never-sleep
+  // sites card: no dialog. Enter adds too; a bad address stays for fixing.
+  QWidget *createAddSiteRow(QWidget *parent, bool allow) {
+    const QString suffix = allow ? QStringLiteral("allowed") : QStringLiteral("denied");
+    auto *row = new QWidget(parent);
+    auto *rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(18, 0, 18, 10);
+    rowLayout->setSpacing(10);
+    auto *input = new QLineEdit(row);
+    input->setObjectName(QStringLiteral("settings-site-add-input-") + suffix);
+    input->setPlaceholderText(I18n::text(QStringLiteral("settings.site.add_site_placeholder")));
+    input->setAccessibleName(allow ? I18n::text(QStringLiteral("settings.site.add_allowed_site"))
+                                   : I18n::text(QStringLiteral("settings.site.add_blocked_site")));
+    input->setClearButtonEnabled(true);
+    auto *addBtn = new QPushButton(I18n::text(QStringLiteral("common.add")), row);
+    addBtn->setObjectName(QStringLiteral("settings-site-add-btn-") + suffix);
+    addBtn->setCursor(Qt::PointingHandCursor);
+    rowLayout->addWidget(input, 1);
+    rowLayout->addWidget(addBtn, 0);
+    const auto add = [this, input, allow] {
+      if (addSite(allow, input->text())) input->clear();
+    };
+    connect(addBtn, &QPushButton::clicked, this, add);
+    connect(input, &QLineEdit::returnPressed, this, add);
+    return row;
   }
+
+  bool addSite(bool allow, const QString &text) {
+    QString urlStr = text.trimmed();
+    if (!profileService_ || urlStr.isEmpty()) return false;
+    if (!urlStr.startsWith(QLatin1String("http://")) && !urlStr.startsWith(QLatin1String("https://")))
+      urlStr = QStringLiteral("https://") + urlStr;
+    const QUrl url(urlStr, QUrl::StrictMode);
+    if (!url.isValid() || url.host().isEmpty() || url.host().contains(QLatin1Char(' ')) ||
+        !url.host().contains(QLatin1Char('.')))
+      return false;
+    const QString origin = url.scheme() + QStringLiteral("://") + url.authority();
+    profileService_->addSitePermissionRule(permissionKey_, origin, allow);
+    refresh();
+    return true;
+  }
+
 
   void populateSiteList(QVBoxLayout *layout, const QStringList &origins) {
     while (QLayoutItem *item = layout->takeAt(0)) {
@@ -918,6 +873,7 @@ QWidget *SettingsPage::createContentSection() {
 
   auto openSubpage = [this](const QString &key) {
     if (contentSubpage_ && contentStack_) {
+      openedSitePermission_ = key;
       contentSubpage_->configure(key);
       contentStack_->setCurrentIndex(1);
       contentStack_->updateGeometry();
@@ -931,6 +887,7 @@ QWidget *SettingsPage::createContentSection() {
       }
     }
   };
+  openSitePermissionHook_ = openSubpage;
 
   // =========================================================================
   // 1. İZİNLER KARTI (Site Permissions)
@@ -1279,4 +1236,9 @@ QWidget *SettingsPage::createContentSection() {
   contentStack_->addWidget(section.page);
   contentStack_->addWidget(contentSubpage_);
   return contentStack_;
+}
+
+void SettingsPage::openSitePermission(const QString &key) {
+  setCategory(Category::Content);
+  if (openSitePermissionHook_) openSitePermissionHook_(key);
 }

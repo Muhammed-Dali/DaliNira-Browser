@@ -113,7 +113,8 @@ const DngTabs = (() => {
     tabs.set(id, t);
     if (options.audioBootstrap) DngPageOperations.configureAudio(t, options.audioBootstrap);
     notify("tab-created", { ...summary(t), source: options.source || "embedder",
-      ...(options.source === "extension" ? { select: options.activate !== false || !display.activeTabId } : {}),
+      ...((options.source === "extension" || options.source === "content")
+        ? { select: options.activate !== false || !display.activeTabId } : {}),
       ...(options.requestId ? { requestId: options.requestId } : {}),
       ...(options.openerTabId ? { openerTabId: options.openerTabId } : {}) });
     attachProgressListener(t.browser, t);
@@ -164,6 +165,7 @@ const DngTabs = (() => {
     DngFullscreen.retire(t);
     DngNewTab.retire(t);
     DngCore.retire(t);
+    DngDrm.retire(t);
     DngNetwork.retire(t);
     tabs.delete(t.id); // Cancels polling/recovery before destroying the frame.
   }
@@ -435,7 +437,7 @@ const DngTabs = (() => {
           ...(DngFullscreen.enabled ? { exit_fullscreen: ["tabId"] } : {}),
           ...(DngPageOperations.enabled ? { page_operation: ["tabId", "documentId", "operation", "localMediaUrl",
             ...(DngPageOperations.translationEnabled || DngPageOperations.audioEnabled || DngPageTools.enabled || DngKeys.testInput ? ["arguments"] : [])] } : {}),
-          ...(DngPageOperations.audioEnabled ? { configure_audio: ["tabId", "bootstrap"] } : {}),
+          ...(DngPageOperations.audioEnabled ? { configure_audio: ["tabId", "bootstrap"], reopen_audio_output: ["tabId"] } : {}),
           ...(DngLifecycle.enabled ? { set_lifecycle: ["tabId", "documentId", "state", "serial",
             ...(DngLifecycle.discardEnabled ? ["manual", "discard"] : [])],
             set_view_active: ["tabId", "documentId", "active"],
@@ -446,8 +448,9 @@ const DngTabs = (() => {
             set_muted: ["tabId", "muted"], set_inactive_media: ["tabId", "suspended"],
             set_cookie_policy: ["policy"], set_preferences: ["prefs"] } : {}),
           ...(DngLogin.enabled ? { fill_login: ["tabId", "documentId", "origin", "username", "password"] } : {}),
-          ...(DngCore.enabled ? { set_zoom: ["tabId", "zoom"], find: ["tabId", "text", "backwards", "caseSensitive", "again", "findSequence"],
-            find_clear: ["tabId"], permission_response: ["tabId", "permissionId", "grant", "remember"] } : {}),
+          ...(DngDrm.enabled ? { drm_status: [], drm_install_widevine: [], drm_check_updates: ["install"], drm_remove_widevine: [] } : {}),          ...(DngCore.enabled ? { set_zoom: ["tabId", "zoom"], find: ["tabId", "text", "backwards", "caseSensitive", "again", "findSequence"],
+            find_clear: ["tabId"], permission_response: ["tabId", "permissionId", "grant", "remember", "camera", "microphone"],
+            stop_capture: ["tabId"] } : {}),
           ...(DngKeys.testInput ? { test_key: ["tabId", "key", "code", "modifiers"], test_newtab: ["tabId", "operation"], test_windows: [],
             test_network: ["url", "bypassProxy", "beConservative"], test_ubo_ui: ["operation"] } : {}) } : {}),
       };
@@ -598,7 +601,15 @@ const DngTabs = (() => {
       if (msg.type === "set_shortcuts") { DngKeys.setShortcuts(msg.shortcuts); DngIpc.send("ack", response); return; }
       if (msg.type === "set_cookie_policy") { response.data = DngPageTools.setCookiePolicy(msg); DngIpc.send("ack", response); return; }
       if (msg.type === "set_preferences") { response.data = DngPageTools.setPreferences(msg); DngIpc.send("ack", response); return; }
-      if (msg.protocol === 3 && "discard" in msg && typeof msg.discard !== "boolean") throw new Error("invalid-argument");
+      if (msg.type === "drm_status") { response.data = await DngDrm.getStatus(); DngIpc.send("ack", response); return; }
+      if (msg.type === "drm_install_widevine") { response.data = await DngDrm.installWidevine(); DngIpc.send("ack", response); return; }
+      if (msg.type === "drm_check_updates") {
+        if ("install" in msg && typeof msg.install !== "boolean") throw new Error("invalid-argument");
+        response.data = await DngDrm.checkUpdates(msg.install === true);
+        DngIpc.send("ack", response);
+        return;
+      }
+      if (msg.type === "drm_remove_widevine") { response.data = await DngDrm.removeWidevine(); DngIpc.send("ack", response); return; }      if (msg.protocol === 3 && "discard" in msg && typeof msg.discard !== "boolean") throw new Error("invalid-argument");
       if (msg.type === "shutdown") {
         if (msg.protocol === 3) {
           response.documents = Object.fromEntries([...tabs.values()].map(t => [t.id, documentId(t)]));
@@ -756,6 +767,7 @@ const DngTabs = (() => {
         case "exit_fullscreen": DngFullscreen.command(t); break;
         case "page_operation": response.data = await DngPageOperations.command(t, msg); break;
         case "configure_audio": DngPageOperations.configureAudio(t, msg.bootstrap); break;
+        case "reopen_audio_output": response.data = await DngPageOperations.reopenAudioOutput(t); break;
         case "set_lifecycle": response.data = await DngLifecycle.command(t, msg); break;
         case "set_view_active":
           if (typeof msg.active !== "boolean" || msg.documentId !== documentId(t)) throw Error("stale-document");
@@ -797,6 +809,7 @@ const DngTabs = (() => {
         case "find": DngCore.find(t, msg); break;
         case "find_clear": DngCore.clearFind(t); break;
         case "permission_response": response.granted = DngCore.answerPermission(t, msg); break;
+        case "stop_capture": DngCore.stopCapture(t); break;
       }
       DngIpc.send("ack", response);
     } catch (e) {
@@ -971,6 +984,44 @@ const DngTabs = (() => {
     });
     return t.browser;
   }
+  // Ctrl+Click / Middle-Click on an http(s) link: open a new tab in the
+  // opener's display window (background by default, foreground with Shift)
+  // without exposing window.opener.
+  function openLinkInTab(opener, urlSpec, options = {}) {
+    if (!DngIpc.connected || DngIpc.protocol < 2 || tabs.size >= MAX_TABS || !opener || !tabs.has(opener.id))
+      return null;
+    const principal = options.triggeringPrincipal;
+    if (!principal || principal.isSystemPrincipal || !principal.isContentPrincipal) return null;
+    let uri;
+    try { uri = Services.io.newURI(urlSpec); } catch (e) { return null; }
+    if (!uri || !(uri.schemeIs("http") || uri.schemeIs("https")) || !uri.host || uri.userPass ||
+        uri.spec.length > MAX_URL_LENGTH) return null;
+    const audioBootstrap = opener.audioBootstrap
+      ? { config: opener.audioBootstrap.config, localMediaUrl: "" } : DngPageOperations.newTabAudioBootstrap;
+    const userContextId = opener.browser?.browsingContext?.originAttributes?.userContextId || 0;
+    const t = create(uri.spec, {
+      skipLoad: true, source: "content", display: opener.display,
+      openerTabId: opener.id, audioBootstrap, userContextId,
+      activate: options.activate === true,
+    });
+    let referrerInfo = null;
+    try {
+      referrerInfo = Cc["@mozilla.org/referrer-info;1"].createInstance(Ci.nsIReferrerInfo);
+      if (options.noReferrer || !options.documentURI) {
+        referrerInfo.init(Ci.nsIReferrerInfo.NO_REFERRER, false, null);
+      } else {
+        referrerInfo.init(Ci.nsIReferrerInfo.EMPTY, true, options.documentURI);
+      }
+    } catch (e) {
+      referrerInfo = null;
+    }
+    t.browser.loadURI(uri, {
+      triggeringPrincipal: principal,
+      ...(referrerInfo ? { referrerInfo } : {}),
+      hasValidUserGestureActivation: true,
+    });
+    return t;
+  }
   // Every display window has one (popup placement; also required on both
   // sides of any future frame-loader swap).
   function installWindowInterface(display) {
@@ -1001,5 +1052,5 @@ const DngTabs = (() => {
     return t.id;
   }
   return { tabs, create, close, activate, tabForBrowser, detach, poll, welcomed, command, displayLost, isActive,
-    installWindowInterface, openExtensionTab, documentId, get activeId() { return activeId; }, get quitting() { return quitting; } };
+    installWindowInterface, openExtensionTab, openLinkInTab, documentId, get activeId() { return activeId; }, get quitting() { return quitting; } };
 })();

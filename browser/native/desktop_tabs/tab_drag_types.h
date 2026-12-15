@@ -73,6 +73,7 @@ struct TabGeometry {
   bool isClosing = false;
   qreal visualOpacity = 1.0;
   bool isAudible = false;
+  bool isRecording = false;  // a site uses the microphone (red mark)
   bool isLoading = false;
   bool isSleeping = false;
   bool isTor = false;

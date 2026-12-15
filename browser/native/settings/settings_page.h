@@ -75,6 +75,11 @@ class SettingsPage final : public QWidget {
 
   SettingsPage(BrowserProfileService *profileService, Hooks hooks, QWidget *parent = nullptr);
   void setCategory(Category category);
+  // Content › one permission's site list (site controls "Yönet").
+  void openSitePermission(const QString &key);
+  QString openedSitePermission() const { return openedSitePermission_; }
+  // Privacy › one detail page (e.g. "thirdPartyCookies").
+  void openPrivacyDetail(const QString &key);
   void refreshPreferences();
   void refreshAppearance();
   void syncLayoutSelection();
@@ -133,6 +138,9 @@ class SettingsPage final : public QWidget {
   QComboBox *uiLangCombo_ = nullptr;
   QStackedWidget *contentStack_ = nullptr;
   SitePermissionDetailSubpage *contentSubpage_ = nullptr;
+  QString openedSitePermission_;
+  std::function<void(const QString &)> openSitePermissionHook_;
+  std::function<void(const QString &)> openPrivacyDetailHook_;
   std::function<void()> updateContentSubtitles_;
   QStackedWidget *privacyStack_ = nullptr;
   PrivacyDetailSubpage *privacySubpage_ = nullptr;

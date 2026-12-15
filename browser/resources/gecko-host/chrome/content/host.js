@@ -935,10 +935,11 @@ async function startup() {
   DngLogin.install();
   if (!Services.prefs.getBoolPref("dalinira.tor.mode", false)) {
     DngLoginCapture.install();
+    DngDrm.install();
   }
 
   // Parent actors reach these services whichever display their browser is in.
-  DaliNiraHostRegistry.registerController({ DngDisplays, DngTabs, DngCore, DngNewTab, DngContextMenu, DngWebApp, DngFullscreen, DngLoginCapture, DngIpc });
+  DaliNiraHostRegistry.registerController({ DngDisplays, DngTabs, DngCore, DngNewTab, DngContextMenu, DngWebApp, DngFullscreen, DngLoginCapture, DngDrm, DngIpc });
   // Each display window: popup placement, and with an embedder its geometry,
   // focus and shortcut reports.
   const primary = DngDisplays.adopt(display => {

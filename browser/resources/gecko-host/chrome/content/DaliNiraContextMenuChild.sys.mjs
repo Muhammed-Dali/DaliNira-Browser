@@ -33,7 +33,11 @@ function linkOf(win, node) {
       const url = new win.URL(href);
       if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password ||
           !url.hostname || url.href.length > MAX_URL) return null;
-      return { url: url.href, text: collapse(n.textContent || n.getAttribute("title") || "", MAX_LINK_TEXT) };
+      return {
+        url: url.href,
+        text: collapse(n.textContent || n.getAttribute("title") || "", MAX_LINK_TEXT),
+        noReferrer: /\bnoreferrer\b/i.test(n.getAttribute("rel") || ""),
+      };
     } catch (e) {
       return null;
     }
@@ -76,6 +80,21 @@ function selectionOf(win, target) {
 
 export class DaliNiraContextMenuChild extends JSWindowActorChild {
   handleEvent(event) {
+    if ((event.type === "click" && event.button === 0 && (event.ctrlKey || event.metaKey) && !event.altKey) ||
+        (event.type === "auxclick" && event.button === 1 && !event.altKey)) {
+      if (!event.isTrusted || event.defaultPrevented) return;
+      const win = this.contentWindow;
+      if (!win) return;
+      const link = linkOf(win, event.composedTarget);
+      if (!link) return;
+      event.preventDefault();
+      this.sendAsyncMessage("Link:OpenNewTab", {
+        url: link.url,
+        activate: !!event.shiftKey,
+        noReferrer: !!link.noReferrer,
+      });
+      return;
+    }
     if (TEST_INPUT) dump("DNG-CONTEXT-INPUT " + JSON.stringify({ event: event.type, trusted: event.isTrusted,
       button: event.button, buttons: event.buttons, prevented: event.defaultPrevented,
       documentId: String(this.manager.innerWindowId), current: this.manager.isCurrentGlobal,

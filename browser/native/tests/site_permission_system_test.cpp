@@ -868,6 +868,120 @@ int main(int argc, char *argv[]) {
     }
   }
 
+  // -------------------------------------------------------------
+  // TEST 41: DRM / Protected Content opt-in default, per-site policy & prompt disclosure
+  // -------------------------------------------------------------
+  {
+    std::cout << "[TEST 41] DRM protected content opt-in & per-site rules" << std::endl;
+    QTemporaryDir drmDir;
+    assert(drmDir.isValid());
+    BrowserProfileService service(drmDir.path(), nullptr);
+    const QUrl streamingUrl(QStringLiteral("https://www.netflix.com"));
+    const QString canon = BrowserProfileService::canonicalOrigin(streamingUrl);
+
+    // DRM must default to OFF (opt-in) and require explicit site prompt.
+    assert(!service.isProtectedContentEnabled());
+    assert(BrowserProfileService::permissionKeyFromType(SitePermission::PermissionType::ProtectedContent)
+           == QStringLiteral("protectedContent"));
+    assert(BrowserProfileService::permissionTypeFromKey(QStringLiteral("protectedContent"))
+           == SitePermission::PermissionType::ProtectedContent);
+    assert(service.evaluatePermissionPolicy(streamingUrl, SitePermission::PermissionType::ProtectedContent)
+           == BrowserProfileService::OriginPolicyResult::Prompt);
+
+    // Adding an allow rule while global DRM is OFF must still prompt (never silently allow).
+    service.addSitePermissionRule(QStringLiteral("protectedContent"), canon, true);
+    assert(service.evaluatePermissionPolicy(streamingUrl, SitePermission::PermissionType::ProtectedContent)
+           == BrowserProfileService::OriginPolicyResult::Prompt);
+
+    // Once the user explicitly enables DRM, the allowed site is permitted while other sites still prompt.
+    service.setProtectedContentEnabled(true);
+    assert(service.isProtectedContentEnabled());
+    assert(service.evaluatePermissionPolicy(streamingUrl, SitePermission::PermissionType::ProtectedContent)
+           == BrowserProfileService::OriginPolicyResult::Allow);
+    assert(service.evaluatePermissionPolicy(QUrl(QStringLiteral("https://www.disneyplus.com")),
+                                            SitePermission::PermissionType::ProtectedContent)
+           == BrowserProfileService::OriginPolicyResult::Prompt);
+
+    // Explicitly blocking a site overrides global DRM.
+    service.addSitePermissionRule(QStringLiteral("protectedContent"), canon, false);
+    assert(service.evaluatePermissionPolicy(streamingUrl, SitePermission::PermissionType::ProtectedContent)
+           == BrowserProfileService::OriginPolicyResult::Deny);
+
+    // Prompt bubble includes explicit DRM / Widevine privacy disclosure text.
+    SitePermissionPromptBubble drmPrompt;
+    drmPrompt.setupPrompt(streamingUrl, SitePermission::PermissionType::ProtectedContent);
+    assert(!drmPrompt.detailText().isEmpty());
+  }
+
+  // Camera C2: timed rules ("24 saat", "1 hafta") and the remembered devices.
+  // Non-aborting checks: an abort would leave a core dump.
+  {
+    int c2Failures = 0;
+    const auto check = [&](bool ok, const char *what) {
+      if (!ok) {
+        ++c2Failures;
+        std::cout << "FAIL C2: " << what << std::endl;
+      }
+    };
+    QTemporaryDir timedDir;
+    BrowserProfileService service(timedDir.path(), nullptr);
+    qint64 now = 1000;
+    service.setClockForTest([&] { return now; });
+    const QUrl site(QStringLiteral("https://a.example"));
+    const QString origin = QStringLiteral("https://a.example");
+    using R = BrowserProfileService::OriginPolicyResult;
+    using T = SitePermission::PermissionType;
+    check(service.addSitePermissionRule(QStringLiteral("camera"), origin, true, 1000 + 86400), "timed allow added");
+    check(service.evaluatePermissionPolicy(site, T::MediaVideoCapture) == R::Allow, "timed allow is Allow");
+    check(service.sitePermissionExpiry(QStringLiteral("camera"), origin) == 87400, "expiry stored");
+    now = 87401;
+    check(service.evaluatePermissionPolicy(site, T::MediaVideoCapture) == R::Prompt, "expired allow is Prompt");
+    check(!service.allowedOrigins(QStringLiteral("camera")).contains(origin), "expired allow not listed");
+    service.purgeExpiredSitePermissions();
+    check(service.sitePermissionExpiry(QStringLiteral("camera"), origin) == 0, "purge drops the expiry");
+    // A timed block behaves the same.
+    check(service.addSitePermissionRule(QStringLiteral("microphone"), origin, false, now + 100), "timed deny added");
+    check(service.evaluatePermissionPolicy(site, T::MediaAudioCapture) == R::Deny, "timed deny is Deny");
+    now += 101;
+    check(service.evaluatePermissionPolicy(site, T::MediaAudioCapture) == R::Prompt, "expired deny is Prompt");
+    // Without expiry a rule never ends.
+    check(service.addSitePermissionRule(QStringLiteral("geolocation"), origin, true), "plain allow added");
+    now = 10000000000LL;
+    check(service.evaluatePermissionPolicy(site, T::Geolocation) == R::Allow, "plain allow survives");
+    check(service.sitePermissionExpiry(QStringLiteral("geolocation"), origin) == 0, "plain allow has no expiry");
+    // Removing a rule clears its expiry; a re-add without expiry has none.
+    check(service.addSitePermissionRule(QStringLiteral("camera"), origin, true, now + 50), "timed allow re-added");
+    check(service.removeSitePermissionRule(QStringLiteral("camera"), origin), "rule removed");
+    check(service.addSitePermissionRule(QStringLiteral("camera"), origin, true), "plain allow re-added");
+    check(service.sitePermissionExpiry(QStringLiteral("camera"), origin) == 0, "re-add without expiry has none");
+    // Combined camera+microphone (C1: both keys): ends when either part ends.
+    check(service.addSitePermissionRule(QStringLiteral("camera"), origin, true, now + 10), "combined camera");
+    check(service.addSitePermissionRule(QStringLiteral("microphone"), origin, true), "combined microphone");
+    check(service.evaluatePermissionPolicy(site, T::MediaAudioVideoCapture) == R::Allow, "combined Allow");
+    now += 11;
+    check(service.evaluatePermissionPolicy(site, T::MediaAudioVideoCapture) == R::Prompt, "combined expired Prompt");
+    // A timed rule survives a reload until it ends.
+    check(service.addSitePermissionRule(QStringLiteral("camera"), origin, true, now + 600), "timed allow for reload");
+    {
+      BrowserProfileService reloaded(timedDir.path(), nullptr);
+      reloaded.setClockForTest([&] { return now; });
+      check(reloaded.sitePermissionExpiry(QStringLiteral("camera"), origin) == now + 600, "expiry survives reload");
+      check(reloaded.evaluatePermissionPolicy(site, T::MediaVideoCapture) == R::Allow, "reloaded timed allow");
+    }
+    // Reset clears expiries.
+    service.resetAllSitePermissions();
+    check(service.sitePermissionExpiry(QStringLiteral("camera"), origin) == 0, "reset clears expiry");
+    // Remembered devices: camera and microphone only.
+    service.setLastMediaDevice(QStringLiteral("camera"), QStringLiteral("C2"));
+    service.setLastMediaDevice(QStringLiteral("microphone"), QStringLiteral("Mic A"));
+    service.setLastMediaDevice(QStringLiteral("screen"), QStringLiteral("Screen 1"));
+    check(service.lastMediaDevice(QStringLiteral("camera")) == QLatin1String("C2"), "last camera");
+    check(service.lastMediaDevice(QStringLiteral("microphone")) == QLatin1String("Mic A"), "last microphone");
+    check(service.lastMediaDevice(QStringLiteral("screen")).isEmpty(), "other kinds ignored");
+    if (c2Failures) return 1;
+    std::cout << "PASS C2 timed permission rules and remembered media devices" << std::endl;
+  }
+
   std::cout << "==================================================" << std::endl;
   std::cout << "[TEST SUITE] ALL 40 SPECIFIED TESTS + STRESS TESTS PASSED!" << std::endl;
   std::cout << "==================================================" << std::endl;

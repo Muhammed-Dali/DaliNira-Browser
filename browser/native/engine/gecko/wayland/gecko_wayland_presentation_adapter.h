@@ -28,6 +28,7 @@ class GeckoWaylandPresentationAdapter final : public GeckoPresentationBackend {
   bool keyboardInTopLevel() const override;
   qreal hostDevicePixelRatio(qreal presentationRatio) const override;
   QImage lastPresentedFrame() const override;
+  void holdForTabSwitch() override;
   // The browser's shortcut decision point: asked for every key press before
   // it is forwarded to the page (true = consumed by the chrome). Applies to
   // the current page and every later attach. Not part of the backend seam
@@ -37,6 +38,7 @@ class GeckoWaylandPresentationAdapter final : public GeckoPresentationBackend {
   bool eventFilter(QObject *object, QEvent *event) override;
   bool focusAllowedNow() const;
  private:
+  void armSwitchFence();
   QPointer<GeckoWaylandHostConnection> connection_;
   QPointer<GeckoSession> session_;
   QPointer<GeckoWaylandPageWindow> page_;

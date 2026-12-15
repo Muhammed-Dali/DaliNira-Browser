@@ -51,6 +51,7 @@ class GeckoEngineView : public EngineView {
   void requestTranslationOperation(const QString &operation, const QJsonObject &arguments,
                                    std::function<void(const QVariant &)> callback) override;
   void configureAudioBootstrap(const QJsonObject &config, const QUrl &localPlayer) override;
+  void reopenAudioOutput() override;
   void requestAudioOperation(AudioOperation operation, const QJsonObject &arguments,
                              const QString &referenceScript, std::function<void(const QVariant &)> callback = {}) override;
   void checkUnsavedInput(std::function<void(std::optional<bool>)> callback) override;
@@ -104,7 +105,12 @@ class GeckoEngineView : public EngineView {
   void requestWebAppIcon(std::function<void(const QImage &)> callback) override;
   // DaliNira's decision on a permissionRequested() of this view; `remember`
   // when DaliNira keeps it (see GeckoSessionView::answerPermission).
-  void answerPermission(const QString &permissionId, bool grant, bool remember = false);
+  // Camera C2: `camera` / `microphone`: the devices the user picked.
+  void answerPermission(const QString &permissionId, bool grant, bool remember = false,
+                        const QString &camera = {}, const QString &microphone = {});
+  // Ends the page's running camera and microphone capture (host
+  // stop_capture; Gecko stops both together).
+  void stopMediaCapture();
   bool hasCurrentPermission(const QString &permissionId) const;
 
   void prepareNewTab(const QByteArray &markup, const QJsonObject &state);
@@ -136,6 +142,8 @@ class GeckoEngineView : public EngineView {
   // A private page: its tab lives in its browser window's private display window.
   void setPrivateBrowsing(bool isPrivate) { privateBrowsing_ = isPrivate; }
   bool isPrivateBrowsing() const override { return privateBrowsing_; }
+  // The host tab this view shows (empty before the host created it).
+  QString sessionTabId() const;
   bool isCrashed() const;
   // A native Qt popup consumed a real outside right-click. Re-enter Gecko's
   // context-menu path at that page position, without replaying page clicks.
@@ -169,13 +177,19 @@ class GeckoEngineView : public EngineView {
   // (`origin`), to be decided by DaliNira (answerPermission). Every other
   // permission is denied in the host. The host denies it as well when the
   // document changes first (permissionCancelled).
-  void permissionRequested(const QString &permissionId, const QString &kind, const QUrl &origin);
+  // Camera C2: `cameras` / `microphones`: a media request's device names.
+  void permissionRequested(const QString &permissionId, const QString &kind, const QUrl &origin,
+                           const QStringList &cameras, const QStringList &microphones);
   void loginFormDetected(const QString &documentId, const QString &origin);
   void loginSubmitted(const QString &documentId, const QString &origin,
                       const QString &username, const QString &password);
   void loginFieldFocusChanged(const QString &documentId, const QString &origin,
                               bool focused, const QPoint &globalAnchorPos, int fieldHeight);
   void permissionCancelled(const QString &permissionId);
+  // Meeting microphone (A1) and camera (C1): whether a document of the tab
+  // captures the camera / the microphone.
+  void mediaCaptureChanged(bool camera, bool microphone);
+  void drmEventReported(const QUrl &origin, const QString &keySystem, const QString &status);
 
  protected:
   void paintEvent(QPaintEvent *event) override;

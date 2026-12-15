@@ -516,7 +516,7 @@ QIcon BrowserIcons::searchEngineIcon(const QString &engineName) {
   return icon(BrowserIcon::Search);
 }
 
-QIcon BrowserIcons::combinedMediaCaptureIcon() {
+QIcon BrowserIcons::combinedMediaCaptureIcon(const QColor &color) {
   QIcon result;
   for (const int size : {16, 18, 20, 24, 32, 48}) {
     QPixmap px(size, size);
@@ -524,8 +524,8 @@ QIcon BrowserIcons::combinedMediaCaptureIcon() {
     QPainter p(&px);
     p.setRenderHint(QPainter::Antialiasing);
     const int subSize = size * 11 / 20;
-    QPixmap cam = renderTinted(resourcePath(BrowserIcon::Camera), subSize, QColor(QStringLiteral("#58a6c7")));
-    QPixmap mic = renderTinted(resourcePath(BrowserIcon::Microphone), subSize, QColor(QStringLiteral("#58a6c7")));
+    QPixmap cam = renderTinted(resourcePath(BrowserIcon::Camera), subSize, color);
+    QPixmap mic = renderTinted(resourcePath(BrowserIcon::Microphone), subSize, color);
     p.drawPixmap(0, (size - subSize) / 2, cam);
     p.drawPixmap(size - subSize, (size - subSize) / 2, mic);
     p.end();

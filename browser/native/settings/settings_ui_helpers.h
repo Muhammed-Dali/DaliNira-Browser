@@ -436,6 +436,7 @@ inline QString permissionText(SitePermission::PermissionType type) {
     case SitePermission::PermissionType::ClipboardReadWrite: return I18n::text(QStringLiteral("site.clipboard_access"));
     case SitePermission::PermissionType::LocalFontsAccess: return I18n::text(QStringLiteral("settings.site.local_fonts"));
     case SitePermission::PermissionType::MouseLock: return I18n::text(QStringLiteral("settings.site.pointer_lock"));
+    case SitePermission::PermissionType::ProtectedContent: return I18n::text(QStringLiteral("settings.site.protected_content"));
     default: return I18n::text(QStringLiteral("settings.site.other_permission"));
   }
 }
@@ -460,6 +461,7 @@ inline BrowserIcon permissionIcon(SitePermission::PermissionType type) {
     case SitePermission::PermissionType::ClipboardReadWrite: return BrowserIcon::Clipboard;
     case SitePermission::PermissionType::LocalFontsAccess: return BrowserIcon::Fonts;
     case SitePermission::PermissionType::MouseLock: return BrowserIcon::Mouse;
+    case SitePermission::PermissionType::ProtectedContent: return BrowserIcon::ProtectedContent;
     default: return BrowserIcon::Privacy;
   }
 }

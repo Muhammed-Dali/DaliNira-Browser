@@ -22,36 +22,42 @@ bool DmabufCommitImporter::submit(quint64 serial, const DmaBufLayout &layout, st
   ExportedAcquireFence fence = exporter_(layout);
   if (fence.status != AcquireExportStatus::Exported || !fence.fence.valid())
     return refuse(counters_.refusedNoFence, QStringLiteral("no acquire fence: %1").arg(fence.why));
-  if (copies_.size() >= maxCopies_)
-    return refuse(counters_.refusedBusy, QStringLiteral("too many GPU copies in flight"));
   lastSerial_ = serial;
-  // Not yet read by anything: the newer commit replaces it.
-  if (waiting_) ++counters_.superseded;
-  waiting_ = Waiting{serial, layout, std::move(fence.fence), std::move(lease)};
+  Waiting next{serial, layout, std::move(fence.fence), std::move(lease)};
+  if (!waiting_) {
+    waiting_ = std::move(next);
+  } else {
+    if (queued_) ++counters_.superseded;  // not yet read by anything
+    queued_ = std::move(next);
+  }
   tryCopyWaiting();
   return true;
 }
 
 void DmabufCommitImporter::tryCopyWaiting() {
-  if (!waiting_ || lost_) return;
-  if (copies_.size() >= maxCopies_) return;  // waits for a slot
-  quint64 image = 0;
-  QString why;
-  const CopyStatus status = device_->copy(waiting_->layout, waiting_->fence.get(), waiting_->lease, &image, &why);
-  switch (status) {
-    case CopyStatus::AcquirePending:
-      return;  // the client's GPU is still writing; retried on poll()
-    case CopyStatus::Rejected:
-      ++counters_.copyRejected;
-      if (counters_.firstCopyRejection.isEmpty())
-        counters_.firstCopyRejection = why.left(160);
-      waiting_.reset();  // nothing was submitted: the lease goes now
-      return;
-    case CopyStatus::Submitted:
-      // The device owns the lease until its copy completes.
-      copies_.append({waiting_->serial, image});
-      waiting_.reset();
-      return;
+  const auto next = [this] {
+    waiting_ = std::move(queued_);
+    queued_.reset();
+  };
+  while (waiting_ && !lost_ && copies_.size() < maxCopies_) {  // else: no slot yet
+    quint64 image = 0;
+    QString why;
+    switch (device_->copy(waiting_->layout, waiting_->fence.get(), waiting_->lease, &image, &why)) {
+      case CopyStatus::AcquirePending:
+        return;  // the client's GPU is still writing; retried on poll()
+      case CopyStatus::Rejected:
+        ++counters_.copyRejected;
+        if (counters_.firstCopyRejection.isEmpty())
+          counters_.firstCopyRejection = why.left(160);
+        next();  // nothing was submitted: the lease goes now
+        break;
+      case CopyStatus::Submitted:
+        // The device owns the lease until its copy completes.
+        ++counters_.issued;
+        copies_.append({waiting_->serial, image});
+        next();
+        break;
+    }
   }
 }
 
@@ -93,7 +99,7 @@ bool DmabufCommitImporter::poll() {
   }
   // Pending releases complete once their copy has finished.
   retryReleases();
-  tryCopyWaiting();  // once per poll, after copies may have freed a slot
+  tryCopyWaiting();  // after copies may have freed a slot
   return changed;
 }
 
@@ -131,6 +137,7 @@ std::optional<OwnedDmaBufDescriptors> DmabufCommitImporter::exportCurrent() {
 void DmabufCommitImporter::releaseAll() {
   // Take the state out first: a failed release re-enters deviceLost().
   waiting_.reset();
+  queued_.reset();
   QVector<quint64> images;
   for (const Copy &c : std::as_const(copies_)) images.append(c.image);
   copies_.clear();

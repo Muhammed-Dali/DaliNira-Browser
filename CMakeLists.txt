@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(DaliNiraBrowser VERSION 9.1.2 LANGUAGES CXX)
+project(DaliNiraBrowser VERSION 9.1.3 LANGUAGES CXX)
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
   set(CMAKE_INSTALL_PREFIX "/usr" CACHE PATH "Default install prefix" FORCE)
@@ -85,6 +85,19 @@ pkg_check_modules(LIBSECRET IMPORTED_TARGET libsecret-1)
 if(LIBSECRET_FOUND)
   add_compile_definitions(DALINIRA_HAS_LIBSECRET=1)
   link_libraries(PkgConfig::LIBSECRET)
+endif()
+pkg_check_modules(PIPEWIRE IMPORTED_TARGET libpipewire-0.3)
+if(PIPEWIRE_FOUND)
+  add_compile_definitions(DALINIRA_HAS_PIPEWIRE=1)
+  link_libraries(PkgConfig::PIPEWIRE)
+  message(STATUS "Native PipeWire audio-effects bridge: ON (libpipewire-0.3 ${PIPEWIRE_VERSION})")
+else()
+  # Without it every build still works, but DRM/Widevine and other audio that
+  # Web Audio cannot reach gets no effects. Make the missing headers visible
+  # instead of silently shipping a package without the bridge.
+  message(WARNING "libpipewire-0.3 development files not found: the native PipeWire "
+                  "audio-effects bridge is disabled (Web Audio fallback only). Install "
+                  "libpipewire-0.3-dev / pipewire-devel / libpipewire to enable it.")
 endif()
 find_program(NODE_EXECUTABLE node REQUIRED)
 
@@ -198,6 +211,9 @@ set(CORE_SOURCES
   browser/native/core/browser_profile_service.cpp
   browser/native/core/browser_permission_policy.cpp
   browser/native/core/site_permission_prompt_bubble.cpp
+  browser/native/core/media_permission_prompt_bubble.cpp
+  browser/native/media/camera_preview_source.cpp
+  browser/native/core/omnibox_permission_chip.cpp
   browser/native/core/site_controls_bubble.cpp
   browser/native/core/bookmark_bar_reorder.cpp
   browser/native/core/performance_diagnostics.cpp
@@ -281,9 +297,18 @@ set(ONBOARDING_SOURCES
 )
 
 set(AUDIO_SOURCES
+  browser/native/audio/audio_dsp_engine.cpp
+  browser/native/audio/spatial_audio_processor.cpp
   browser/native/audio/audio_platform_policy.cpp
+  browser/native/audio/pipewire_audio_bridge.cpp
+  browser/native/audio/pipewire_stream_recovery.cpp
   browser/native/audio/web_audio_effects_controller.cpp
   browser/native/audio/audio_effects_page.cpp
+  browser/native/audio/microphone_effects_controller.cpp
+  browser/native/audio/pipewire_microphone_bridge.cpp
+  browser/native/audio/microphone_denoiser.cpp
+  browser/native/audio/microphone_meter.cpp
+  browser/native/audio/microphone_level_probe.cpp
   browser/native/audio/audio_device_manager.cpp
   browser/native/audio/audio_capture_service.cpp
 )
@@ -588,6 +613,8 @@ set(BROWSER_SOURCES
   ${ENGINE_SOURCES}
   ${GECKO_BACKEND_SOURCES}
   ${ONBOARDING_SOURCES}
+  browser/native/core/desktop_cursor_theme.cpp
+  browser/native/core/desktop_cursor_theme.h
   browser/native/main.cpp
   browser/native/tor/tor_r8_live_verifier.cpp
 )
@@ -757,6 +784,7 @@ set(DALINIRA_AUDIO_EFFECTS_ICONS
   browser/assets/audio-effects-icons/preset-plate.svg
   browser/assets/audio-effects-icons/preset-arena.svg
   browser/assets/audio-effects-icons/preset-mic.svg
+  browser/assets/audio-effects-icons/microphone.svg
   browser/assets/audio-effects-icons/preset-waves.svg
   browser/assets/audio-effects-icons/preset-echo.svg
   browser/assets/audio-effects-icons/preset-cloud.svg
@@ -775,6 +803,7 @@ set(DALINIRA_AUDIO_EFFECTS_ICONS
   browser/assets/audio-effects-icons/preset-flame.svg
   browser/assets/audio-effects-icons/preset-wind.svg
   browser/assets/audio-effects-icons/crossfeed.svg
+  browser/assets/audio-effects-icons/spatialaudio.svg
   browser/assets/audio-effects-icons/exciter.svg
   browser/assets/audio-effects-icons/levelling.svg
   browser/assets/audio-effects-icons/dialogue.svg
@@ -1009,6 +1038,7 @@ target_link_libraries(dalinira-tor-gecko PUBLIC dalinira-tor-core dalinira-gecko
 target_compile_options(dalinira-tor-gecko PRIVATE -Wall -Wextra)
 
 target_link_libraries(dalinira-browser PRIVATE
+  dalinira-rnnoise
   Qt6::Core
   Qt6::Gui
   Qt6::Widgets
@@ -1111,6 +1141,9 @@ set(DALINIRA_TEST_LANDLOCK ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/
   add_test(NAME browser-gecko-startup-visibility-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_startup_visibility_test.mjs)
   set_tests_properties(browser-gecko-startup-visibility-unit PROPERTIES LABELS "gecko;unit;startup" TIMEOUT 15)
+  add_test(NAME browser-microphone-shutdown-order-unit
+    COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/microphone_shutdown_order_test.mjs)
+  set_tests_properties(browser-microphone-shutdown-order-unit PROPERTIES LABELS "gecko;unit;audio" TIMEOUT 15)
   add_test(NAME browser-gecko-resource-loading-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_resource_loading_test.mjs)
   add_test(NAME browser-gecko-resource-loading-production-unit
@@ -1127,8 +1160,14 @@ set(DALINIRA_TEST_LANDLOCK ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/
   set_tests_properties(browser-gecko-beforeunload-unit PROPERTIES LABELS "gecko;unit;security" TIMEOUT 15)
   add_test(NAME browser-gecko-audio-boundary-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_audio_boundary_test.mjs)
+  add_test(NAME browser-gecko-media-rules-unit
+    COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_media_rules_test.mjs)
   add_test(NAME browser-gecko-letterbox-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_letterbox_test.mjs)
+  add_test(NAME browser-gecko-tab-url-unit
+    COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_tab_url_test.mjs)
+  add_test(NAME browser-gecko-host-prefs-unit
+    COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_host_prefs_test.mjs)
   add_test(NAME browser-gecko-page-thumbnail-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_page_thumbnail_test.mjs)
   add_test(NAME browser-gecko-low-memory-unit
@@ -1202,12 +1241,22 @@ add_executable(dalinira-browser-web-audio-effects-test
   browser/native/tests/web_audio_effects_controller_test.cpp
   browser/native/audio/audio_platform_policy.cpp
   browser/native/audio/web_audio_effects_controller.cpp
+  # The controller drives the native PipeWire DSP (bridge + engine + spatial).
+  browser/native/audio/pipewire_audio_bridge.cpp
+  browser/native/audio/pipewire_stream_recovery.cpp
+  browser/native/audio/audio_dsp_engine.cpp
+  browser/native/audio/spatial_audio_processor.cpp
   browser/native/engine/engine_view.cpp
   browser/native/audio/audio_effects_page.cpp
   browser/native/eq/eq_preset_repository.cpp
   browser/native/eq/eq_preset_page.cpp
+  browser/native/audio/microphone_effects_controller.cpp
+  browser/native/audio/pipewire_microphone_bridge.cpp
+  browser/native/audio/microphone_denoiser.cpp
+  browser/native/audio/microphone_meter.cpp
 )
 target_link_libraries(dalinira-browser-web-audio-effects-test PRIVATE
+  dalinira-rnnoise
   Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg
 )
 target_compile_definitions(dalinira-browser-web-audio-effects-test PRIVATE
@@ -1217,6 +1266,8 @@ target_compile_definitions(dalinira-browser-web-audio-effects-test PRIVATE
   DALINIRA_WEB_LIMITER_DALI_MODULE_RELATIVE_PATH="dali/web-limiter.generated.js"
   DALINIRA_WEB_BASS_ENHANCER_DALI_MODULE_RELATIVE_PATH="dali/web-bass-enhancer.generated.js"
   DALINIRA_WEB_AUTO_GAIN_DALI_MODULE_RELATIVE_PATH="dali/web-auto-gain.generated.js"
+  # Reconnect tests drive the PipeWire bridge without a daemon.
+  DALINIRA_PIPEWIRE_TEST_HOOKS=1
 )
 qt_add_resources(dalinira-browser-web-audio-effects-test "web_audio_effects_icons"
   PREFIX "/audio-effects-icons" BASE browser/assets/audio-effects-icons
@@ -1224,6 +1275,74 @@ qt_add_resources(dalinira-browser-web-audio-effects-test "web_audio_effects_icon
 )
 add_dependencies(dalinira-browser-web-audio-effects-test dalinira-web-output-dali dalinira-eq-presets-runtime)
 add_test(NAME browser-web-audio-effects COMMAND dalinira-browser-web-audio-effects-test)
+
+# Spatial audio (Uzamsal Ses): offline DSP checks, no Qt.
+add_executable(dalinira-browser-spatial-audio-test
+  browser/native/tests/spatial_audio_processor_test.cpp
+  browser/native/audio/spatial_audio_processor.cpp
+  browser/native/audio/audio_dsp_engine.cpp
+)
+add_test(NAME browser-spatial-audio COMMAND dalinira-browser-spatial-audio-test)
+set_tests_properties(browser-spatial-audio PROPERTIES TIMEOUT 120 LABELS "audio;unit")
+
+# PipeWire reconnect rules (back-off, which streams move back): no daemon.
+# Meeting microphone A2: RNNoise 0.2 (BSD-3-Clause, third_party/rnnoise),
+# vendored with its built-in model; the portable C path (upstream's default,
+# no x86 run-time CPU detection).
+enable_language(C)
+add_library(dalinira-rnnoise STATIC
+  third_party/rnnoise/src/denoise.c
+  third_party/rnnoise/src/rnn.c
+  third_party/rnnoise/src/pitch.c
+  third_party/rnnoise/src/kiss_fft.c
+  third_party/rnnoise/src/celt_lpc.c
+  third_party/rnnoise/src/nnet.c
+  third_party/rnnoise/src/nnet_default.c
+  third_party/rnnoise/src/parse_lpcnet_weights.c
+  third_party/rnnoise/src/rnnoise_data.c
+  third_party/rnnoise/src/rnnoise_tables.c
+)
+set_target_properties(dalinira-rnnoise PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON
+  C_VISIBILITY_PRESET hidden)
+target_compile_definitions(dalinira-rnnoise PRIVATE RNNOISE_BUILD DISABLE_DEBUG_FLOAT=1)
+target_compile_options(dalinira-rnnoise PRIVATE -O2 -w)
+target_include_directories(dalinira-rnnoise PUBLIC third_party/rnnoise/include
+  PRIVATE third_party/rnnoise/src)
+target_link_libraries(dalinira-rnnoise PRIVATE m)
+
+add_executable(dalinira-browser-microphone-denoiser-test
+  browser/native/tests/microphone_denoiser_test.cpp
+  browser/native/audio/microphone_denoiser.cpp
+  browser/native/audio/microphone_meter.cpp
+)
+target_include_directories(dalinira-browser-microphone-denoiser-test PRIVATE browser/native/audio)
+target_link_libraries(dalinira-browser-microphone-denoiser-test PRIVATE Qt6::Core dalinira-rnnoise)
+add_test(NAME browser-microphone-denoiser COMMAND dalinira-browser-microphone-denoiser-test)
+set_tests_properties(browser-microphone-denoiser PROPERTIES TIMEOUT 30 LABELS "audio;unit")
+
+# The virtual microphone's lifetime and the noise-suppression setting, without
+# a PipeWire daemon.
+add_executable(dalinira-browser-microphone-effects-test
+  browser/native/tests/microphone_effects_test.cpp
+  browser/native/audio/pipewire_microphone_bridge.cpp
+  browser/native/audio/microphone_effects_controller.cpp
+  browser/native/audio/microphone_denoiser.cpp
+  browser/native/audio/microphone_meter.cpp
+  browser/native/audio/pipewire_stream_recovery.cpp
+)
+target_include_directories(dalinira-browser-microphone-effects-test PRIVATE browser/native/audio)
+target_link_libraries(dalinira-browser-microphone-effects-test PRIVATE Qt6::Core dalinira-rnnoise)
+target_compile_definitions(dalinira-browser-microphone-effects-test PRIVATE DALINIRA_PIPEWIRE_TEST_HOOKS=1)
+add_test(NAME browser-microphone-effects COMMAND dalinira-browser-microphone-effects-test)
+set_tests_properties(browser-microphone-effects PROPERTIES TIMEOUT 30 LABELS "audio;unit")
+
+add_executable(dalinira-browser-pipewire-stream-recovery-test
+  browser/native/tests/pipewire_stream_recovery_test.cpp
+  browser/native/audio/pipewire_stream_recovery.cpp
+)
+target_link_libraries(dalinira-browser-pipewire-stream-recovery-test PRIVATE Qt6::Core)
+add_test(NAME browser-pipewire-stream-recovery COMMAND dalinira-browser-pipewire-stream-recovery-test)
+set_tests_properties(browser-pipewire-stream-recovery PROPERTIES TIMEOUT 30 LABELS "audio;unit")
 set_tests_properties(browser-web-audio-effects PROPERTIES
   ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
   TIMEOUT 60
@@ -1234,6 +1353,10 @@ add_executable(dalinira-browser-web-audio-engine-unit-test
   browser/native/tests/web_audio_engine_unit_test.cpp
   browser/native/audio/audio_platform_policy.cpp
   browser/native/audio/web_audio_effects_controller.cpp
+  browser/native/audio/pipewire_stream_recovery.cpp
+  browser/native/audio/pipewire_audio_bridge.cpp
+  browser/native/audio/audio_dsp_engine.cpp
+  browser/native/audio/spatial_audio_processor.cpp
   browser/native/engine/engine_view.cpp
 )
 target_link_libraries(dalinira-browser-web-audio-engine-unit-test PRIVATE
@@ -1446,6 +1569,10 @@ add_executable(dalinira-browser-runtime-feature-integration-test
   browser/native/tests/runtime_feature_integration_test.cpp
   browser/native/audio/audio_platform_policy.cpp
   browser/native/audio/web_audio_effects_controller.cpp
+  browser/native/audio/pipewire_stream_recovery.cpp
+  browser/native/audio/pipewire_audio_bridge.cpp
+  browser/native/audio/audio_dsp_engine.cpp
+  browser/native/audio/spatial_audio_processor.cpp
   browser/native/engine/engine_view.cpp
   browser/native/pulse/song_recognition_service.cpp
   browser/native/pulse/song_finder_settings.cpp
@@ -1687,6 +1814,27 @@ add_executable(dalinira-browser-tab-strip-scroll-test browser/native/tests/tab_s
 target_link_libraries(dalinira-browser-tab-strip-scroll-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
 add_test(NAME browser-tab-strip-scroll COMMAND dalinira-browser-tab-strip-scroll-test)
 set_tests_properties(browser-tab-strip-scroll PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+add_executable(dalinira-browser-omnibox-permission-chip-test
+  browser/native/tests/omnibox_permission_chip_test.cpp
+  browser/native/core/omnibox_permission_chip.cpp)
+target_link_libraries(dalinira-browser-omnibox-permission-chip-test PRIVATE Qt6::Widgets)
+add_test(NAME browser-omnibox-permission-chip COMMAND dalinira-browser-omnibox-permission-chip-test)
+set_tests_properties(browser-omnibox-permission-chip PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+# Camera C2: the permission prompt's V4L2 preview reader (no camera opened).
+add_executable(dalinira-browser-camera-preview-source-test
+  browser/native/tests/camera_preview_source_test.cpp
+  browser/native/media/camera_preview_source.cpp)
+target_link_libraries(dalinira-browser-camera-preview-source-test PRIVATE Qt6::Gui)
+add_test(NAME browser-camera-preview-source COMMAND dalinira-browser-camera-preview-source-test)
+set_tests_properties(browser-camera-preview-source PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+# Camera C2: the permission prompt's microphone level probe.
+add_executable(dalinira-browser-microphone-level-probe-test
+  browser/native/tests/microphone_level_probe_test.cpp
+  browser/native/audio/microphone_level_probe.cpp
+  browser/native/audio/microphone_meter.cpp)
+target_link_libraries(dalinira-browser-microphone-level-probe-test PRIVATE Qt6::Core)
+add_test(NAME browser-microphone-level-probe COMMAND dalinira-browser-microphone-level-probe-test)
+set_tests_properties(browser-microphone-level-probe PROPERTIES TIMEOUT 30)
 add_test(NAME browser-chrome-design-screenshots COMMAND dalinira-browser-chrome-design-screenshot-test)
 # The registered test always enforces the design assertions (record-only mode is for direct runs).
 set_tests_properties(browser-chrome-design-screenshots PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;DALINIRA_CHROME_DESIGN_ASSERT=1" TIMEOUT 600)
@@ -1818,6 +1966,38 @@ target_compile_options(dalinira-browser-site-permission-test PRIVATE -UNDEBUG)
 add_dependencies(dalinira-browser-site-permission-test dalinira-browser-policy dalinira-web-output-dali)
 add_test(NAME browser-site-permission COMMAND dalinira-browser-site-permission-test)
 set_tests_properties(browser-site-permission PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
+add_executable(dalinira-browser-microphone-indicator-test
+  ${DALINIRA_BROWSER_FULL_SOURCES}
+  browser/native/tests/microphone_indicator_window_test.cpp)
+target_link_libraries(dalinira-browser-microphone-indicator-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
+if(DALINIRA_BROWSER_FULL_DEFS)
+  target_compile_definitions(dalinira-browser-microphone-indicator-test PRIVATE ${DALINIRA_BROWSER_FULL_DEFS})
+endif()
+add_dependencies(dalinira-browser-microphone-indicator-test dalinira-browser-policy dalinira-web-output-dali)
+add_test(NAME browser-microphone-indicator COMMAND dalinira-browser-microphone-indicator-test)
+set_tests_properties(browser-microphone-indicator PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
+
+add_executable(dalinira-browser-camera-indicator-test
+  ${DALINIRA_BROWSER_FULL_SOURCES}
+  browser/native/tests/camera_indicator_window_test.cpp)
+target_link_libraries(dalinira-browser-camera-indicator-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
+if(DALINIRA_BROWSER_FULL_DEFS)
+  target_compile_definitions(dalinira-browser-camera-indicator-test PRIVATE ${DALINIRA_BROWSER_FULL_DEFS})
+endif()
+add_dependencies(dalinira-browser-camera-indicator-test dalinira-browser-policy dalinira-web-output-dali)
+add_test(NAME browser-camera-indicator COMMAND dalinira-browser-camera-indicator-test)
+set_tests_properties(browser-camera-indicator PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
+# Camera C2: the camera / microphone permission prompt.
+add_executable(dalinira-browser-media-permission-prompt-test
+  ${DALINIRA_BROWSER_FULL_SOURCES}
+  browser/native/tests/media_permission_prompt_test.cpp)
+target_link_libraries(dalinira-browser-media-permission-prompt-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
+if(DALINIRA_BROWSER_FULL_DEFS)
+  target_compile_definitions(dalinira-browser-media-permission-prompt-test PRIVATE ${DALINIRA_BROWSER_FULL_DEFS})
+endif()
+add_dependencies(dalinira-browser-media-permission-prompt-test dalinira-browser-policy dalinira-web-output-dali)
+add_test(NAME browser-media-permission-prompt COMMAND dalinira-browser-media-permission-prompt-test)
+set_tests_properties(browser-media-permission-prompt PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
 add_executable(dalinira-browser-context-menu-test
   ${DALINIRA_BROWSER_FULL_SOURCES}
@@ -2609,12 +2789,21 @@ add_executable(dalinira-browser-adaptive-audio-dsp-test
   browser/native/eq/eq_preset_repository.cpp
   browser/native/eq/eq_preset_page.cpp
   browser/native/desktop_tabs/tab_manager.cpp
+  browser/native/audio/microphone_effects_controller.cpp
+  browser/native/audio/pipewire_microphone_bridge.cpp
+  browser/native/audio/microphone_denoiser.cpp
+  browser/native/audio/microphone_meter.cpp
+  browser/native/audio/pipewire_stream_recovery.cpp
+  browser/native/audio/pipewire_audio_bridge.cpp
+  browser/native/audio/audio_dsp_engine.cpp
+  browser/native/audio/spatial_audio_processor.cpp
   browser/native/desktop_tabs/tab_performance_manager.cpp
   browser/native/desktop_tabs/tab_lifecycle_adapter.cpp
   browser/native/desktop_tabs/tab_resource_model.cpp
   browser/native/engine/engine_view.cpp
   browser/native/desktop_tabs/system_memory_pressure_monitor.cpp)
 target_link_libraries(dalinira-browser-adaptive-audio-dsp-test PRIVATE
+  dalinira-rnnoise
   Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg)
 target_compile_definitions(dalinira-browser-adaptive-audio-dsp-test PRIVATE
   DALINIRA_WEB_OUTPUT_DALI_MODULE_RELATIVE_PATH="dali/web-output-audiophile.generated.js"
@@ -2876,6 +3065,13 @@ install(FILES
 
 install(DIRECTORY i18n
   DESTINATION ${CMAKE_INSTALL_DATADIR}/dalinira-browser
+)
+
+# RNNoise (meeting microphone A2) is compiled in; its BSD-3-Clause notice
+# ships with every package.
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/third_party/rnnoise/COPYING
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/dalinira-browser
+  RENAME LICENSE.rnnoise
 )
 
 # Runtime images and SVG controls served by dalinira://newtab.
@@ -3248,7 +3444,7 @@ if(NOT DALINIRA_GECKO_TEST_HOOKS)
     browser-gecko-focus-handoff browser-gecko-startup-cancellation-sealed browser-gecko-startup-x11-fixture-sealed
     browser-gecko-navigation-confirmation-unit browser-gecko-audio-boundary-unit browser-gecko-host-package-no-test-hooks
     browser-gecko-password-policy-unit browser-gecko-password-boundary-unit browser-gecko-login-capture-unit
-    browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-letterbox-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
+    browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-media-rules-unit browser-gecko-letterbox-unit browser-gecko-tab-url-unit browser-gecko-host-prefs-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
     browser-gecko-runtime-extraction-unit browser-gecko-low-memory-unit browser-gecko-page-thumbnail-unit
     browser-gecko-window browser-gecko-web-app-management browser-gecko-web-app-prompt browser-gecko-web-app-identity-protocol
     browser-gecko-web-app-navigation browser-gecko-web-app-navigation-protocol

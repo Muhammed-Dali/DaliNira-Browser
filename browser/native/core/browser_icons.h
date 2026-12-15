@@ -120,7 +120,8 @@ QIcon incognitoIcon();
 QIcon youtubeIcon();
 QIcon youtubeMusicIcon();
 QIcon searchEngineIcon(const QString &engineName);
-QIcon combinedMediaCaptureIcon();
+// Camera and microphone side by side; the omnibox chip passes its dark ink.
+QIcon combinedMediaCaptureIcon(const QColor &color = QColor(0x58, 0xa6, 0xc7));
 QIcon geckoIcon();
 QString resourcePath(BrowserIcon id);
 }  // namespace BrowserIcons

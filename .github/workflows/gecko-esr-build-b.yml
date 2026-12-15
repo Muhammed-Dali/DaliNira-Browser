@@ -1,8 +1,8 @@
 name: Gecko ESR Independent Build B
 
 # Manual-only workflow for DaliNira's second independent Linux x86_64 Gecko ESR
-# 153.7.0esr worker (Build B) and its immutable Debian 12 (glibc 2.36) builder
-# rootfs archive.
+# worker (Build B) and its immutable Debian 12 (glibc 2.36) builder rootfs
+# archive. The ESR release comes from packaging/gecko-esr/version.env.
 #
 # Never runs automatically on push, never sets productionEligible=true, and
 # never publishes a release. Both Build A (local PC) and Build B (this runner)
@@ -95,17 +95,19 @@ jobs:
         run: |
           set -euo pipefail
           rootfs_sha="$(awk '{print $1}' out/gecko-esr-builder-debian12-x86_64.tar.zst.sha256)"
+          esr="$(sed -n 's/^GECKO_ESR_VERSION=//p' packaging/gecko-esr/version.env)"
+          [[ "$esr" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid GECKO_ESR_VERSION" >&2; exit 2; }
           # Download verified upstream archive for preflight hash check only (no build).
           mkdir -p "${RUNNER_TEMP}/upstream"
           curl --fail --location --proto '=https' --tlsv1.2 \
-            -o "${RUNNER_TEMP}/upstream/firefox-153.7.0esr.source.tar.xz" \
-            "https://archive.mozilla.org/pub/firefox/releases/153.7.0esr/source/firefox-153.7.0esr.source.tar.xz"
+            -o "${RUNNER_TEMP}/upstream/firefox-${esr}esr.source.tar.xz" \
+            "https://archive.mozilla.org/pub/firefox/releases/${esr}esr/source/firefox-${esr}esr.source.tar.xz"
           DALINIRA_GECKO_MIN_FREE_GIB=5 \
           tools/run_gecko_esr_in_rootfs.sh \
             --label b \
             --rootfs-archive out/gecko-esr-builder-debian12-x86_64.tar.zst \
             --rootfs-sha256 "$rootfs_sha" \
-            --source-archive "${RUNNER_TEMP}/upstream/firefox-153.7.0esr.source.tar.xz" \
+            --source-archive "${RUNNER_TEMP}/upstream/firefox-${esr}esr.source.tar.xz" \
             --workdir "${RUNNER_TEMP}/preflight-work" \
             --out-dir "${RUNNER_TEMP}/preflight-out" \
             --preflight-only
@@ -124,7 +126,7 @@ jobs:
           retention-days: 30
 
   build-b:
-    name: Independent Gecko ESR 153.7.0esr Build B (offline bwrap)
+    name: Independent Gecko ESR Build B (offline bwrap)
     if: ${{ inputs.mode == 'build-b' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
@@ -159,7 +161,14 @@ jobs:
             apparmor apparmor-profiles bubblewrap zstd
           sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
 
-      - name: Fetch verified Debian 12 rootfs and Mozilla ESR 153.7.0esr source
+      - name: Read the pinned ESR release
+        run: |
+          set -euo pipefail
+          esr="$(sed -n 's/^GECKO_ESR_VERSION=//p' packaging/gecko-esr/version.env)"
+          [[ "$esr" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid GECKO_ESR_VERSION" >&2; exit 2; }
+          echo "GECKO_ESR=${esr}esr" >> "$GITHUB_ENV"
+
+      - name: Fetch verified Debian 12 rootfs and Mozilla ESR source
         env:
           GH_TOKEN: ${{ github.token }}
           ROOTFS_RUN_ID: ${{ inputs.rootfs_run_id }}
@@ -180,10 +189,10 @@ jobs:
           fi
           echo "${ROOTFS_SHA256}  ${RUNNER_TEMP}/inputs/gecko-esr-builder-debian12-x86_64.tar.zst" | sha256sum -c -
           curl --fail --location --proto '=https' --tlsv1.2 \
-            -o "${RUNNER_TEMP}/inputs/firefox-153.7.0esr.source.tar.xz" \
-            "https://archive.mozilla.org/pub/firefox/releases/153.7.0esr/source/firefox-153.7.0esr.source.tar.xz"
+            -o "${RUNNER_TEMP}/inputs/firefox-${GECKO_ESR}.source.tar.xz" \
+            "https://archive.mozilla.org/pub/firefox/releases/${GECKO_ESR}/source/firefox-${GECKO_ESR}.source.tar.xz"
           expected_src="$(tr -d ' \n' < packaging/gecko-esr/source.sha256)"
-          echo "${expected_src}  ${RUNNER_TEMP}/inputs/firefox-153.7.0esr.source.tar.xz" | sha256sum -c -
+          echo "${expected_src}  ${RUNNER_TEMP}/inputs/firefox-${GECKO_ESR}.source.tar.xz" | sha256sum -c -
 
       - name: Run offline --release Build B inside bwrap
         env:
@@ -197,7 +206,7 @@ jobs:
             --label b \
             --rootfs-archive "${RUNNER_TEMP}/inputs/gecko-esr-builder-debian12-x86_64.tar.zst" \
             --rootfs-sha256 "${{ inputs.rootfs_sha256 }}" \
-            --source-archive "${RUNNER_TEMP}/inputs/firefox-153.7.0esr.source.tar.xz" \
+            --source-archive "${RUNNER_TEMP}/inputs/firefox-${GECKO_ESR}.source.tar.xz" \
             --workdir "${RUNNER_TEMP}/gecko-b-work" \
             --out-dir "${RUNNER_TEMP}/gecko-b-out"
 
@@ -231,7 +240,7 @@ jobs:
         with:
           name: gecko-esr-build-b-${{ github.run_id }}
           path: |
-            ${{ runner.temp }}/gecko-b-out/dalinira-gecko-runtime-153.7.0esr-x86_64.tar.zst
+            ${{ runner.temp }}/gecko-b-out/dalinira-gecko-runtime-*esr-x86_64.tar.zst
             ${{ runner.temp }}/gecko-b-out/SHA256SUMS
             ${{ runner.temp }}/gecko-b-out/toolchain-record.json
             ${{ runner.temp }}/gecko-b-out/build-b-attestation.json

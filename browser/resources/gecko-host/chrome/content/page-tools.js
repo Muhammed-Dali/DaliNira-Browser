@@ -202,6 +202,7 @@ const DngPageTools = (() => {
     "dom.disable_open_during_load": v => typeof v === "boolean",
     "media.autoplay.default": v => Number.isInteger(v) && [0, 1, 5].includes(v),
     "media.eme.enabled": v => typeof v === "boolean",
+    "media.gmp-widevinecdm.enabled": v => typeof v === "boolean",
     "security.mixed_content.block_active_content": v => typeof v === "boolean",
     "privacy.sanitize.sanitizeOnShutdown": v => typeof v === "boolean",
     "privacy.clearOnShutdown_v2.cookiesAndStorage": v => typeof v === "boolean",

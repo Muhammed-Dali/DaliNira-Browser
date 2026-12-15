@@ -57,11 +57,13 @@ const QSet<QString> &hostMessageTypes() {
       QStringLiteral("network-request"), QStringLiteral("worker-network-request"),
       QStringLiteral("favicon"), QStringLiteral("find-result"), QStringLiteral("download-request"),
       QStringLiteral("download-blocked"), QStringLiteral("permission-request"), QStringLiteral("permission-cancelled"),
+      QStringLiteral("media-capture"),
       QStringLiteral("context-menu"), QStringLiteral("fullscreen"), QStringLiteral("web-app"),
       QStringLiteral("login-form-detected"), QStringLiteral("login-submitted"), QStringLiteral("login-field-focus"),
       QStringLiteral("extension-action"), QStringLiteral("extension-update"),
       QStringLiteral("extensions-list"), QStringLiteral("tracker-blocked"),
       QStringLiteral("extension-install"), QStringLiteral("extension-sidebar"),
+      QStringLiteral("drm-status"), QStringLiteral("drm-event"),
   };
   return types;
 }
@@ -110,8 +112,25 @@ bool isGeckoPageWebUrl(const QString &spec) {
 bool GeckoIpcServer::isCoreEvent(const QString &type) {
   static const QSet<QString> types = {
       QStringLiteral("favicon"), QStringLiteral("find-result"), QStringLiteral("download-request"),
-      QStringLiteral("download-blocked"), QStringLiteral("permission-request"), QStringLiteral("permission-cancelled")};
+      QStringLiteral("download-blocked"), QStringLiteral("permission-request"), QStringLiteral("permission-cancelled"),
+      QStringLiteral("media-capture")};
   return types.contains(type);
+}
+
+bool GeckoIpcServer::isValidMediaDeviceName(const QString &name) {
+  if (name.isEmpty() || name.size() > 256) return false;
+  for (const QChar c : name)
+    if (c.unicode() < 0x20 || c.unicode() == 0x7f) return false;
+  return true;
+}
+
+bool GeckoIpcServer::isValidMediaDeviceNameList(const QJsonValue &value) {
+  if (!value.isArray()) return false;
+  const QJsonArray list = value.toArray();
+  if (list.size() > 16) return false;
+  for (const QJsonValue &name : list)
+    if (!name.isString() || !isValidMediaDeviceName(name.toString())) return false;
+  return true;
 }
 
 bool GeckoIpcServer::isValidCoreEvent(const QString &type, const QJsonObject &msg) {
@@ -121,8 +140,9 @@ bool GeckoIpcServer::isValidCoreEvent(const QString &type, const QJsonObject &ms
       {QStringLiteral("find-result"), {QStringLiteral("documentId"), QStringLiteral("findSequence"), QStringLiteral("current"), QStringLiteral("total"), QStringLiteral("found")}},
       {QStringLiteral("download-request"), {QStringLiteral("documentId"), QStringLiteral("url"), QStringLiteral("referrer"), QStringLiteral("suggestedName"), QStringLiteral("mimeType"), QStringLiteral("totalBytes"), QStringLiteral("userAgent"), QStringLiteral("cookies"), QStringLiteral("private")}},
       {QStringLiteral("download-blocked"), {QStringLiteral("reason")}},
-      {QStringLiteral("permission-request"), {QStringLiteral("documentId"), QStringLiteral("permissionId"), QStringLiteral("kind"), QStringLiteral("origin")}},
-      {QStringLiteral("permission-cancelled"), {QStringLiteral("permissionId")}}};
+      {QStringLiteral("permission-request"), {QStringLiteral("documentId"), QStringLiteral("permissionId"), QStringLiteral("kind"), QStringLiteral("origin"), QStringLiteral("cameras"), QStringLiteral("microphones")}},
+      {QStringLiteral("permission-cancelled"), {QStringLiteral("permissionId")}},
+      {QStringLiteral("media-capture"), {QStringLiteral("microphone"), QStringLiteral("camera")}}};
   if (!schemas.contains(type)) return false;
   QSet<QString> allowed = schemas.value(type);
   allowed.unite({QStringLiteral("type"), QStringLiteral("tabId"), QStringLiteral("sessionId"), QStringLiteral("sequence")});
@@ -183,13 +203,25 @@ bool GeckoIpcServer::isValidCoreEvent(const QString &type, const QJsonObject &ms
     // An origin whose host Qt cannot parse is denied by the session.
     const QString spec = msg.value(QStringLiteral("origin")).toString();
     const QUrl origin(spec, QUrl::TolerantMode);
+    // Camera C2: a media request may name its cameras and microphones.
+    const bool media = kind == QLatin1String("microphone") || kind == QLatin1String("camera") ||
+                       kind == QLatin1String("camera-microphone");
+    for (const char *key : {"cameras", "microphones"}) {
+      if (!msg.contains(QLatin1String(key))) continue;
+      if (!media || !isValidMediaDeviceNameList(msg.value(QLatin1String(key)))) return false;
+    }
     return document && permissionId.match(msg.value(QStringLiteral("permissionId")).toString()).hasMatch() &&
-           (kind == QLatin1String("geolocation") || kind == QLatin1String("notifications")) && text("origin", 2048) &&
+           (kind == QLatin1String("geolocation") || kind == QLatin1String("notifications") ||
+            kind == QLatin1String("protected-content") || kind == QLatin1String("microphone") ||
+            kind == QLatin1String("camera") || kind == QLatin1String("camera-microphone")) && text("origin", 2048) &&
            webUrl(spec) && (!origin.isValid() || (!origin.host().isEmpty() && (origin.path().isEmpty() || origin.path() == QLatin1String("/")) &&
            !origin.hasQuery() && !origin.hasFragment() && origin.userInfo().isEmpty()));
   }
   if (type == QLatin1String("permission-cancelled")) {
     return permissionId.match(msg.value(QStringLiteral("permissionId")).toString()).hasMatch();
+  }
+  if (type == QLatin1String("media-capture")) {
+    return msg.value(QStringLiteral("microphone")).isBool() && msg.value(QStringLiteral("camera")).isBool();
   }
   return false;
 }
@@ -248,6 +280,66 @@ bool GeckoIpcServer::isValidFullscreenEvent(const QJsonObject &msg) {
   if (msg.size() != keys.size()) return false;
   for (auto it = msg.begin(); it != msg.end(); ++it) if (!keys.contains(it.key())) return false;
   return msg.value(QStringLiteral("fullscreen")).isBool();
+}
+
+bool GeckoIpcServer::isValidDrmStatusEvent(const QJsonObject &msg) {
+  static const QSet<QString> keys{
+      QStringLiteral("type"), QStringLiteral("sessionId"), QStringLiteral("sequence"),
+      QStringLiteral("supported"), QStringLiteral("enabled"), QStringLiteral("widevineEnabled"),
+      QStringLiteral("installed"), QStringLiteral("valid"), QStringLiteral("state"),
+      QStringLiteral("version"), QStringLiteral("availableVersion"), QStringLiteral("updateAvailable"),
+      QStringLiteral("sandboxed"), QStringLiteral("lastError"), QStringLiteral("lastUpdated"),
+      QStringLiteral("lastChecked")};
+  static const QSet<QString> states{
+      QStringLiteral("not-installed"), QStringLiteral("installing"), QStringLiteral("checking"),
+      QStringLiteral("installed"), QStringLiteral("disabled"), QStringLiteral("corrupted"),
+      QStringLiteral("incompatible"), QStringLiteral("error"), QStringLiteral("unsupported"),
+      QStringLiteral("tor-blocked")};
+  if (msg.size() != keys.size()) return false;
+  for (auto it = msg.begin(); it != msg.end(); ++it)
+    if (!keys.contains(it.key())) return false;
+  for (const char *b : {"supported", "enabled", "widevineEnabled", "installed", "valid", "updateAvailable", "sandboxed"})
+    if (!msg.value(QLatin1String(b)).isBool()) return false;
+  if (!states.contains(msg.value(QStringLiteral("state")).toString())) return false;
+  const auto boundedStr = [&](const char *k, int maxLen) {
+    const QJsonValue v = msg.value(QLatin1String(k));
+    return v.isString() && v.toString().size() <= maxLen;
+  };
+  if (!boundedStr("version", 64) || !boundedStr("availableVersion", 64) || !boundedStr("lastError", 160))
+    return false;
+  for (const char *n : {"lastUpdated", "lastChecked"}) {
+    const QJsonValue v = msg.value(QLatin1String(n));
+    const qint64 iv = v.toInteger(-1);
+    if (!v.isDouble() || v.toDouble() != static_cast<double>(iv) || iv < 0 || v.toDouble() > 9007199254740991.0)
+      return false;
+  }
+  return true;
+}
+
+bool GeckoIpcServer::isValidDrmEvent(const QJsonObject &msg) {
+  static const QSet<QString> keys{
+      QStringLiteral("type"), QStringLiteral("tabId"), QStringLiteral("sessionId"), QStringLiteral("sequence"),
+      QStringLiteral("documentId"), QStringLiteral("origin"), QStringLiteral("keySystem"), QStringLiteral("status")};
+  static const QSet<QString> statuses{
+      QStringLiteral("api-disabled"), QStringLiteral("cdm-disabled"), QStringLiteral("cdm-not-installed"),
+      QStringLiteral("cdm-not-supported"), QStringLiteral("cdm-created"), QStringLiteral("available"),
+      QStringLiteral("gmp-crashed")};
+  static const QRegularExpression keySystemPattern(QStringLiteral("^[A-Za-z0-9._-]{1,128}$"));
+  if (msg.size() != keys.size()) return false;
+  for (auto it = msg.begin(); it != msg.end(); ++it)
+    if (!keys.contains(it.key())) return false;
+  const QString docId = msg.value(QStringLiteral("documentId")).toString();
+  const QString originSpec = msg.value(QStringLiteral("origin")).toString();
+  const QString keySystem = msg.value(QStringLiteral("keySystem")).toString();
+  const QString status = msg.value(QStringLiteral("status")).toString();
+  const QUrl origin(originSpec, QUrl::TolerantMode);
+  return msg.value(QStringLiteral("documentId")).isString() && !docId.isEmpty() && docId.size() <= 64 &&
+         msg.value(QStringLiteral("origin")).isString() && originSpec.size() <= 2048 &&
+         isGeckoWebUrlShape(originSpec) &&
+         (!origin.isValid() || (!origin.host().isEmpty() &&
+                                (origin.path().isEmpty() || origin.path() == QLatin1String("/")) &&
+                                !origin.hasQuery() && !origin.hasFragment() && origin.userInfo().isEmpty())) &&
+         keySystemPattern.match(keySystem).hasMatch() && statuses.contains(status);
 }
 
 bool GeckoIpcServer::isValidContextMenuEvent(const QJsonObject &msg, bool allowEditable) {
@@ -955,6 +1047,7 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     pageTools_ = pageOperations_ && features.contains(QStringLiteral("page-tools-v1"));
     loginFill_ = features.contains(QStringLiteral("login-fill-v1"));
     loginCapture_ = loginCaptureRequested_ && features.contains(QStringLiteral("login-capture-v1"));
+    drm_ = drmRequested_ && features.contains(QStringLiteral("drm-v1"));
     lifecycleFreeze_ = pageOperations_ && features.contains(QStringLiteral("lifecycle-freeze-v1"));
     lifecycleDiscard_ = lifecycleFreeze_ && features.contains(QStringLiteral("lifecycle-discard-v1"));
     networkFilter_ = networkFilterRequested_ && features.contains(QStringLiteral("network-filter-v1"));
@@ -983,6 +1076,7 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     if (pageTools_) accepted.append(QStringLiteral("page-tools-v1"));
     if (loginFill_) accepted.append(QStringLiteral("login-fill-v1"));
     if (loginCapture_) accepted.append(QStringLiteral("login-capture-v1"));
+    if (drm_) accepted.append(QStringLiteral("drm-v1"));
     if (lifecycleFreeze_) accepted.append(QStringLiteral("lifecycle-freeze-v1"));
     if (lifecycleDiscard_) accepted.append(QStringLiteral("lifecycle-discard-v1"));
     if (networkFilter_) accepted.append(QStringLiteral("network-filter-v1"));
@@ -1051,7 +1145,8 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
       QStringLiteral("permission-cancelled"), QStringLiteral("tab-moved"), QStringLiteral("context-menu"),
       QStringLiteral("fullscreen"), QStringLiteral("web-app"), QStringLiteral("login-form-detected"),
       QStringLiteral("login-submitted"), QStringLiteral("login-field-focus"), QStringLiteral("extension-action"),
-      QStringLiteral("tracker-blocked"), QStringLiteral("extension-sidebar")};
+      QStringLiteral("tracker-blocked"), QStringLiteral("extension-sidebar"), QStringLiteral("drm-event"),
+      QStringLiteral("media-capture")};
   bool valid = !tabEvents.contains(type) || validTabId(msg.value(QStringLiteral("tabId")));
   const auto stringOrNull = [&](const char *key) {
     const auto value = msg.value(QString::fromLatin1(key));
@@ -1229,7 +1324,8 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
   } else if (type == QLatin1String("tab-created")) {
     valid = valid && msg.value(QStringLiteral("title")).isString() && msg.value(QStringLiteral("url")).isString() &&
             boolean("loading") && boolean("active") && msg.value(QStringLiteral("source")).isString();
-    if (msg.value(QStringLiteral("source")) == QLatin1String("extension"))
+    if (msg.value(QStringLiteral("source")) == QLatin1String("extension") ||
+        msg.contains(QStringLiteral("select")))
       valid = valid && boolean("select");
   } else if (type == QLatin1String("internal-action")) {
     static const QRegularExpression bindingId(QStringLiteral("^[0-9a-f]{32}$"));
@@ -1264,14 +1360,19 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     static const QSet<QString> keys{QStringLiteral("type"), QStringLiteral("sessionId"), QStringLiteral("sequence"),
       QStringLiteral("networkId"), QStringLiteral("url"), QStringLiteral("firstPartyUrl"),
       QStringLiteral("destination"), QStringLiteral("method")};
-    static const QSet<QString> destinations{QStringLiteral("script"), QStringLiteral("style"), QStringLiteral("image"),
-      QStringLiteral("font"), QStringLiteral("video"), QStringLiteral("empty"), QStringLiteral("ping"),
+    static const QSet<QString> destinations{QStringLiteral("document"), QStringLiteral("script"), QStringLiteral("style"),
+      QStringLiteral("image"), QStringLiteral("font"), QStringLiteral("video"), QStringLiteral("empty"), QStringLiteral("ping"),
       QStringLiteral("report"), QStringLiteral("object"), QStringLiteral("websocket"), QStringLiteral("other")};
     const QString owner = msg.value(QStringLiteral("firstPartyUrl")).toString();
     const QUrl ownerUrl(owner);
     valid = networkWorker_ && msg.size() == keys.size() && msg.value(QStringLiteral("url")).isString() &&
       isGeckoWebUrlShape(msg.value(QStringLiteral("url")).toString()) && isGeckoWebUrlShape(owner) &&
       ownerUrl.path() == QLatin1String("/") && !ownerUrl.hasQuery() && !ownerUrl.hasFragment() && ownerUrl.userInfo().isEmpty() &&
+      // A document only as the worker's own same-origin GET (navigation
+      // preload); the native site policy judges it as that navigation.
+      (msg.value(QStringLiteral("destination")).toString() != QLatin1String("document") ||
+       (msg.value(QStringLiteral("method")).toString() == QLatin1String("GET") &&
+        msg.value(QStringLiteral("url")).toString().startsWith(owner))) &&
       QRegularExpression(QStringLiteral("^[0-9a-f]{32}$")).match(msg.value(QStringLiteral("networkId")).toString()).hasMatch() &&
       destinations.contains(msg.value(QStringLiteral("destination")).toString()) &&
       QRegularExpression(QStringLiteral("^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,32}$")).match(msg.value(QStringLiteral("method")).toString()).hasMatch();
@@ -1359,6 +1460,10 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     valid = valid && privacyData_ && msg.size() == keys.size() && siteOk &&
             categories.contains(msg.value(QStringLiteral("category")).toString()) && countOk;
     for (auto it = msg.begin(); it != msg.end(); ++it) valid = valid && keys.contains(it.key());
+  } else if (type == QLatin1String("drm-status")) {
+    valid = valid && drm_ && isValidDrmStatusEvent(msg);
+  } else if (type == QLatin1String("drm-event")) {
+    valid = valid && drm_ && isValidDrmEvent(msg);
   } else if (type == QLatin1String("ack") || type == QLatin1String("error")) {
     valid = msg.value(QStringLiteral("command")).isString();
     if (msg.contains(QStringLiteral("tabId"))) valid = valid && validTabId(msg.value(QStringLiteral("tabId")));

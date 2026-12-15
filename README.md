@@ -225,9 +225,29 @@ vulnerabilities.
 - **Downloads:** segmented parallel downloads with resume and retries, plus
   media analysis and downloads for supported sites (`dalinira://downloads`).
   Media downloads use `yt-dlp` and `ffmpeg` when they are installed.
-- **Audio effects:** a 32-band equalizer, compressor, limiter, stereo widener,
-  reverb and AutoEQ headphone presets, applied to web media on supported sites
-  (`dalinira://audio-effects`).
+- **Audio effects** (`dalinira://audio-effects`):
+  - **Effects:**
+    - a 32-band equalizer with AutoEQ headphone presets;
+    - a parametric EQ, tone controls and a stereo widener;
+    - a compressor, a limiter and automatic gain;
+    - a bass enhancer, an exciter and reverb;
+    - crossfeed and spatial audio for headphones;
+    - dialogue clarity, levelling and night mode;
+    - per-site profiles (music, film, speech).
+  - **How it is applied:** on Linux with PipeWire, DaliNira processes the
+    browser's own audio in a private PipeWire sink. This covers every site,
+    including DRM-protected players, and leaves other applications and the
+    system output untouched. When PipeWire is unavailable, the effects fall
+    back to Web Audio on supported sites. If PipeWire restarts, the processing
+    reconnects by itself.
+- **Microphone for meetings:**
+  - Sites can ask for the microphone through a permission prompt; the choice
+    can be remembered per site. The camera and screen sharing stay blocked.
+  - The optional **noise suppression** (Audio Effects → Microphone, off by
+    default) removes keyboard, fan and room noise using
+    [RNNoise](https://github.com/xiph/rnnoise). It runs locally in a private
+    PipeWire virtual microphone that only DaliNira's sites use. The real
+    microphone is opened only while a site is recording.
 - **Pulse:** identifies the song playing on your computer. Pulse builds an audio
   fingerprint locally and sends only that fingerprint to Shazam's recognition
   service.
@@ -441,3 +461,10 @@ client is distributed under its own BSD-style license. The bundled fonts are
 under the SIL Open Font License (Noto) and the Liberation fonts license (see
 `browser/resources/fonts-standard/LICENSES`). The AutoEQ presets come from the
 AutoEQ project by Jaakko Pasanen.
+
+The microphone noise suppression uses RNNoise 0.2 (Copyright Jean-Marc Valin,
+Amazon, Mozilla, the Xiph.Org Foundation and Mark Borgerding), compiled into DaliNira
+with its trained model under the BSD 3-Clause license. The vendored source and
+license are in [`third_party/rnnoise`](third_party/rnnoise) (see
+[`COPYING`](third_party/rnnoise/COPYING)), and packages install the license as
+`LICENSE.rnnoise`.

@@ -36,6 +36,7 @@ inline QString adultContentProtectionKey() { return QStringLiteral("privacy/adul
 inline QString cookiePolicyKey() { return QStringLiteral("content/cookiePolicy"); }
 inline QString insecureContentPolicyKey() { return QStringLiteral("content/insecureContentPolicy"); }
 inline QString siteDataPolicyKey() { return QStringLiteral("content/siteDataPolicy"); }
+inline QString protectedContentEnabledKey() { return QStringLiteral("content/protectedContentEnabled"); }
 inline QString secureDnsModeKey() { return QStringLiteral("security/secureDnsMode"); }
 // The DNS-over-HTTPS resolver address (a preset or one the user typed).
 inline QString secureDnsTemplateKey() { return QStringLiteral("security/secureDnsTemplate"); }
@@ -61,6 +62,8 @@ inline QString defaultCookiePolicy() { return QStringLiteral("third_party"); }
 inline QString defaultInsecureContentPolicy() { return QStringLiteral("block"); }
 // "allow", "delete_on_exit" or "block".
 inline QString defaultSiteDataPolicy() { return QStringLiteral("allow"); }
+// DRM / Protected Content (EME + Widevine CDM): opt-in, OFF by default.
+inline constexpr bool kDefaultProtectedContentEnabled = false;
 // "system", "fallback" or "secure".
 inline QString defaultSecureDnsMode() { return QStringLiteral("system"); }
 inline QString defaultSecureDnsTemplate() { return QStringLiteral("https://cloudflare-dns.com/dns-query"); }
@@ -84,7 +87,7 @@ inline QStringList resettablePreferenceKeys() {
           etpCustomSuspectedFingerprintersKey(), stripTrackingParametersKey(), globalPrivacyControlKey(),
           httpsOnlyModeKey(), resistFingerprintingKey(), standardFontsKatiKey(), legacyStandardFontsKey(),
           standardFontsSikiKey(), adultContentProtectionKey(), cookiePolicyKey(), insecureContentPolicyKey(),
-          siteDataPolicyKey(), secureDnsModeKey()};
+          siteDataPolicyKey(), protectedContentEnabledKey(), secureDnsModeKey()};
 }
 
 inline bool isEtpMode(const QString &mode) {

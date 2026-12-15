@@ -98,7 +98,9 @@ const DngNetwork = (() => {
           destination: types.get(channel.loadInfo.externalContentPolicyType) || "other" };
         channels.set(channel, record);
       }
-      if (events.length < 128) events.push({ ...record, stage, ...details });
+      // t: milliseconds since the host started (monotonic), so a reader can
+      // measure queue, policy and network time per request.
+      if (events.length < 1024) events.push({ ...record, stage, t: Math.round(performance.now()), ...details });
       else dropped++;
       if (timer === null) timer = setTimeout(() => {
         dump("DNG-RESOURCE " + JSON.stringify({ events, dropped }) + "\n");
@@ -115,15 +117,50 @@ const DngNetwork = (() => {
           // Classify MIME without outputting a server-controlled string.
           const raw = channel.contentType;
           const mime = ["text/css", "text/javascript", "application/javascript", "text/html",
-            "application/json", "font/otf", "font/ttf", "font/woff", "font/woff2", "application/font-woff"].includes(raw) ? raw : "other";
+            "application/json", "font/otf", "font/ttf", "font/woff", "font/woff2", "application/font-woff",
+            "video/mp4", "video/webm", "audio/mp4", "audio/webm", "application/vnd.yt-ump",
+            "application/dash+xml", "application/vnd.apple.mpegurl", "video/mp2t"].includes(raw) ? raw : "other";
           note(channel, topic === "http-on-examine-response" ? "response" : "cached-response",
             { httpStatus: channel.responseStatus, mime });
         }
       } catch (e) {} // Diagnostics must never affect a request.
     }
+    // One snapshot of the engine settings that decide page-load speed and of
+    // the renderer in use; fixed names and numeric/boolean values only.
+    function snapshot() {
+      const prefs = {};
+      for (const name of ["dom.ipc.processCount", "dom.ipc.processCount.webIsolated", "fission.autostart",
+          "dom.ipc.processPrelaunch.enabled", "network.predictor.enabled", "network.prefetch-next",
+          "network.dns.disablePrefetch", "network.http.speculative-parallel-limit", "network.http.http3.enable",
+          "network.http.max-connections", "network.http.max-persistent-connections-per-server",
+          "network.early-hints.enabled", "network.trr.mode", "browser.cache.disk.enable",
+          "browser.cache.memory.enable", "browser.cache.disk.capacity", "media.hardware-video-decoding.enabled",
+          "media.ffmpeg.vaapi.enabled", "gfx.webrender.software", "privacy.fingerprintingProtection",
+          "privacy.resistFingerprinting", "privacy.trackingprotection.enabled", "javascript.options.baselinejit",
+          "javascript.options.ion"]) {
+        try {
+          const type = Services.prefs.getPrefType(name);
+          prefs[name] = type === Services.prefs.PREF_BOOL ? Services.prefs.getBoolPref(name)
+            : type === Services.prefs.PREF_INT ? Services.prefs.getIntPref(name)
+            : type === Services.prefs.PREF_STRING ? "set" : null;
+        } catch (e) { prefs[name] = "error"; }
+      }
+      let renderer = "unknown";
+      try {
+        const win = Services.wm.getMostRecentWindow(null);
+        if (win?.windowUtils?.layerManagerType) renderer = String(win.windowUtils.layerManagerType).slice(0, 40);
+      } catch (e) {}
+      let processes = null;
+      try { processes = Services.ppmm.childCount; } catch (e) {}
+      dump("DNG-PERF " + JSON.stringify({ t: Math.round(performance.now()), prefs, renderer, processes }) + "\n");
+    }
     return { note, install() {
-      if (enabled) for (const topic of ["http-on-examine-response", "http-on-examine-cached-response", "http-on-stop-request"])
+      if (!enabled) return;
+      for (const topic of ["http-on-examine-response", "http-on-examine-cached-response", "http-on-stop-request"])
         Services.obs.addObserver({ observe }, topic);
+      // After the first window exists, and again later when pages run.
+      setTimeout(snapshot, 3000);
+      setTimeout(snapshot, 30000);
     } };
   })();
   function web(uri) {
@@ -175,7 +212,16 @@ const DngNetwork = (() => {
       channel.cancel(Cr.NS_BINDING_ABORTED); return;
     }
     const destination = types.get(info.externalContentPolicyType) || "other";
-    if (["document", "iframe"].includes(destination)) { channel.cancel(Cr.NS_BINDING_ABORTED); return; }
+    // A worker never loads a frame. A top-level document only as the service
+    // worker's own same-origin GET: Gecko's navigation preload (and
+    // fetch(event.request)) for a navigation the worker intercepted. Those
+    // navigations never reach the tab path, so the native site policy judges
+    // this one as the navigation. Cancelling it pushed every service-worker
+    // site onto its slow fallback (YouTube: app shell + extra API rounds).
+    if (destination === "iframe" || (destination === "document" &&
+        (method !== "GET" || channel.URI.spec.indexOf(owner + "/") !== 0))) {
+      channel.cancel(Cr.NS_BINDING_ABORTED); return;
+    }
     const id = Services.uuid.generateUUID().toString().replace(/[{}-]/g, "");
     channel.suspend();
     const p = { channel, worker: true, owner, timer: null, destination, method };

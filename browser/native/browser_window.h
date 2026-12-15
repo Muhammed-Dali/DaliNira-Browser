@@ -15,6 +15,7 @@
 #include <QList>
 #include <QMainWindow>
 #include <QPointer>
+#include <QSet>
 #include <QString>
 #include <QTimer>
 #include <QUrl>
@@ -26,6 +27,7 @@ class ExtensionsPage;
 class QSettings;
 class QShortcut;
 class QToolButton;
+class OmniboxPermissionChip;
 
 namespace dalinira::window_chrome {
 class CaptionButton;
@@ -100,6 +102,7 @@ enum class BrowserLayoutMode;
 #include "translate/page_translator.h"
 #include "translate/translate_bubble_popup.h"
 #include "site_permission_prompt_bubble.h"
+#include "media_permission_prompt_bubble.h"
 #include "site_controls_bubble.h"
 #include "tor/tor_browser_service.h"
 #include "tor/tor_ui_widgets.h"
@@ -130,6 +133,7 @@ class QCompleter;
 class QStandardItemModel;
 class QStackedWidget;
 class QToolButton;
+class OmniboxPermissionChip;
 class QToolBar;
 class QProgressBar;
 class TabHoverCard;
@@ -594,10 +598,22 @@ public:
   void dismissSiteControlsBubble();
   bool isInsideSiteControls(QWidget *target, const QPoint &globalPos) const;
   void updateOmniboxLeadingIcon();
+  OmniboxPermissionChip *permissionChipForTesting() const { return permissionChip_; }
   // Built-in engines use bundled icons; custom engines use their cached site icon.
   QIcon searchEngineIconFor(const QString &engineName);
   QAction *omniboxLeadingAction() const { return searchEngineAction_; }
   void setTabActiveMediaForTesting(int tabIndex, bool camera, bool mic);
+  void setTabActiveMedia(int tabIndex, bool camera, bool mic);
+  bool tabActiveMicrophoneForTesting(int tabIndex) const {
+    return tabIndex >= 0 && tabIndex < tabs_.size() && tabs_[tabIndex].activeMicrophone;
+  }
+  bool tabActiveCameraForTesting(int tabIndex) const {
+    return tabIndex >= 0 && tabIndex < tabs_.size() && tabs_[tabIndex].activeCamera;
+  }
+  // Camera C2: the camera / microphone prompt, and fake preview and level
+  // sources for it (the real V4L2 reader and PipeWire probe otherwise).
+  MediaPermissionPromptBubble *mediaPromptForTesting() const { return mediaPermissionBubble_; }
+  void setMediaPromptSourcesForTesting(CameraFrameSource *frames, MicrophoneLevelSource *levels);
 
   // HTTPS by default, after a tab's load finished: a successful upgrade is
   // settled; for a failed one, the http:// URL the tab retries (else empty).
@@ -886,6 +902,9 @@ private:
   PageTranslator *getOrCreatePageTranslator(int tabIndex);
 
   QPointer<SitePermissionPromptBubble> permissionBubble_;
+  // Chrome-style microphone chip over the omnibox's leading icon.
+  OmniboxPermissionChip *permissionChip_ = nullptr;
+  void updatePermissionChip();
   QPointer<SiteControlsBubble> siteControlsBubble_;
   QSet<TabSessionPermissionKey> tabSessionGrants_;
   void updateSiteControlsBubblePosition();
@@ -912,12 +931,31 @@ private:
     SitePermission::PermissionType type = SitePermission::PermissionType::Unsupported;
     QUrl origin;
     QString canonicalOrigin;
+    bool drmActivationPrompt = false;
+    // Camera C2: the device names a camera / microphone request offers.
+    QStringList cameras;
+    QStringList microphones;
   };
   QList<GeckoPermissionRequest> geckoPermissionQueue_;
   std::optional<GeckoPermissionRequest> activeGeckoPermission_;
   QMetaObject::Connection geckoPermissionChoice_;
+  // Camera C2: camera / microphone requests get the media prompt.
+  QPointer<MediaPermissionPromptBubble> mediaPermissionBubble_;
+  QPointer<CameraFrameSource> mediaPromptFrames_;
+  QPointer<MicrophoneLevelSource> mediaPromptLevels_;
+  QMetaObject::Connection mediaPermissionDecided_;
+  QMetaObject::Connection mediaPermissionDismissed_;
+  QWidget *activePermissionPrompt() const;
+  void hidePermissionPrompts();
+  // The remembered device of `kind` when this request offers it, else "".
+  QString rememberedMediaDevice(const QString &kind, const QStringList &offered) const;
+  MediaPromptRequest mediaPromptRequestFor(const GeckoPermissionRequest &request) const;
+  void resolveGeckoMediaPermission(bool dismissed, const MediaPromptResult &result);
   void handleGeckoPermissionRequest(uint64_t tabId, dalinira::engine::GeckoEngineView *view,
-                                    const QString &permissionId, const QString &kind, const QUrl &origin);
+                                    const QString &permissionId, const QString &kind, const QUrl &origin,
+                                    const QStringList &cameras = {}, const QStringList &microphones = {});
+  void handleGeckoDrmEvent(uint64_t tabId, dalinira::engine::GeckoEngineView *view,
+                           const QUrl &origin, const QString &keySystem, const QString &status);
   void cancelGeckoPermissionRequest(const QString &permissionId);
   // Shows the selected tab's next request; hides the prompt of another tab.
   void updateGeckoPermissionPrompt();

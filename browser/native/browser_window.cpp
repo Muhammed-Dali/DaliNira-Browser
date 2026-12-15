@@ -130,6 +130,11 @@ using dalinira::i18n::I18n;
 #include "desktop_tabs/tab_performance_manager.h"
 #include "desktop_tabs/tab_throbber.h"
 #include "core/browser_icons.h"
+#include "core/omnibox_permission_chip.h"
+#include "audio/microphone_level_probe.h"
+#include "media/camera_preview_source.h"
+#include "audio/microphone_effects_controller.h"
+#include "audio/pipewire_microphone_bridge.h"
 #include "core/web_app_installer.h"
 #include "core/browser_ui_metrics.h"
 #include "core/address_input_resolver.h"
@@ -169,6 +174,64 @@ using dalinira::i18n::I18n;
 
 namespace {
 static std::atomic<uint64_t> s_tabIdSequence{1};
+
+// Chrome/Firefox/Brave-style address bar: clicking anywhere in an unfocused
+// field selects the entire URL on release (unless the user dragged a custom
+// selection), while a subsequent click places the caret normally.
+class OmniboxLineEdit final : public QLineEdit {
+ public:
+  using QLineEdit::QLineEdit;
+
+ protected:
+  void focusInEvent(QFocusEvent *event) override {
+    QLineEdit::focusInEvent(event);
+    const Qt::FocusReason reason = event->reason();
+    if (reason == Qt::MouseFocusReason) {
+      selectAllOnMouseRelease_ = !text().isEmpty();
+    } else if (reason == Qt::TabFocusReason || reason == Qt::BacktabFocusReason ||
+               reason == Qt::ShortcutFocusReason) {
+      selectAllOnMouseRelease_ = false;
+      if (!text().isEmpty()) selectAll();
+    } else {
+      selectAllOnMouseRelease_ = false;
+    }
+  }
+
+  void focusOutEvent(QFocusEvent *event) override {
+    selectAllOnMouseRelease_ = false;
+    QLineEdit::focusOutEvent(event);
+  }
+
+  void mousePressEvent(QMouseEvent *event) override {
+    if (event->button() != Qt::LeftButton) {
+      selectAllOnMouseRelease_ = false;
+    } else if (!hasFocus() && !text().isEmpty()) {
+      selectAllOnMouseRelease_ = true;
+    }
+    QLineEdit::mousePressEvent(event);
+  }
+
+  void mouseReleaseEvent(QMouseEvent *event) override {
+    QLineEdit::mouseReleaseEvent(event);
+    if (selectAllOnMouseRelease_ && event->button() == Qt::LeftButton) {
+      selectAllOnMouseRelease_ = false;
+      if (!text().isEmpty() && !hasSelectedText()) selectAll();
+    }
+  }
+
+  void mouseDoubleClickEvent(QMouseEvent *event) override {
+    selectAllOnMouseRelease_ = false;
+    QLineEdit::mouseDoubleClickEvent(event);
+  }
+
+  void keyPressEvent(QKeyEvent *event) override {
+    selectAllOnMouseRelease_ = false;
+    QLineEdit::keyPressEvent(event);
+  }
+
+ private:
+  bool selectAllOnMouseRelease_ = false;
+};
 
 class TorTabPage final : public QStackedWidget {
  public:
@@ -906,7 +969,7 @@ void BrowserWindow::setupUi() {
   bookmarkBtn_->setIconSize(QSize(24, 24));
 
   // Google Search / Omnibox
-  omnibox_ = new QLineEdit(navBar_);
+  omnibox_ = new OmniboxLineEdit(navBar_);
   omnibox_->setObjectName(QStringLiteral("omnibox"));
   omnibox_->setAccessibleName(I18n::text(QStringLiteral("shortcuts.action.navigation_focus_address")));
   omnibox_->setPlaceholderText(searchEnginePlaceholder(currentSearchEngine()));
@@ -922,6 +985,19 @@ void BrowserWindow::setupUi() {
   searchEngineAction_->setToolTip(I18n::text(QStringLiteral("toolbar.search_engine")).arg(currentSearchEngine()));
   connect(searchEngineAction_, &QAction::triggered, this, [this] {
     toggleSiteControlsBubble();
+  });
+  // Chrome-style chip over the leading icon: "Mikrofon kullanılsın mı?" /
+  // "Mikrofon kullanılıyor" (docs/plans/2026-12-14-microphone-indicator-design.md).
+  permissionChip_ = new OmniboxPermissionChip(omnibox_);
+  connect(permissionChip_, &OmniboxPermissionChip::widthChanged, this, [this](int width) {
+    if (!omnibox_) return;
+    // The leading icon's slot is about 26 px; the text moves past a wider chip.
+    omnibox_->setTextMargins(width > 0 ? std::max(0, width - 22) : 0, 0, 0, 0);
+    permissionChip_->move(3, (omnibox_->height() - permissionChip_->height()) / 2);
+  });
+  connect(permissionChip_, &QToolButton::clicked, this, [this] {
+    if (permissionChip_->mode() == OmniboxPermissionChip::Mode::Asking) updateGeckoPermissionPrompt();
+    else toggleSiteControlsBubble();
   });
   translateAction_ = omnibox_->addAction(BrowserIcons::icon(BrowserIcon::Language), QLineEdit::TrailingPosition);
   translateAction_->setObjectName(QStringLiteral("translateAction"));
@@ -1648,6 +1724,7 @@ void BrowserWindow::setupStyle() {
   if (hoverCard_) hoverCard_->refreshAppearance();
   if (siteControlsBubble_) siteControlsBubble_->refreshAppearance();
   if (permissionBubble_) permissionBubble_->refreshAppearance();
+  if (mediaPermissionBubble_) mediaPermissionBubble_->refreshAppearance();
   if (bookmarksLibrary_) bookmarksLibrary_->refreshAppearance();
   // Panel colours and the extension buttons' letter icons follow the theme.
   if (extensionsToolbar_) extensionsToolbar_->retranslate();
@@ -2369,7 +2446,7 @@ void BrowserWindow::wireEngineViewSignals(dalinira::engine::EngineView *engineVi
       new GeckoNewTabController(gecko, this, services_.profileService);
     // Adopt a tab already created by Gecko into this window.
     connect(gecko, &dalinira::engine::GeckoEngineView::contentTabOpened, this,
-            [this](const QString &hostTabId, bool activate, bool) {
+            [this, tabId](const QString &hostTabId, bool activate, bool) {
       auto *backend = qobject_cast<dalinira::engine::GeckoBackend *>(
           dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
       if (!backend) return;
@@ -2386,10 +2463,15 @@ void BrowserWindow::wireEngineViewSignals(dalinira::engine::EngineView *engineVi
       // In a web app window the new tab stays in the background and moves
       // on to a normal browser window.
       const bool needsTransfer = leavesApp && owner == this;
+      int insertSlot = -1;
+      if (owner == this && !activate && !needsTransfer) {
+        const int openerIdx = findIndexByTabId(tabId);
+        if (openerIdx >= 0) insertSlot = openerIdx + 1;
+      }
       int index = -1;
       {
         QScopedValueRollback<bool> adopting(owner->adoptingEnginePopup_, true);
-        index = owner->addNewTab(QUrl(QStringLiteral("about:blank")), -1, false, {}, activate && !needsTransfer);
+        index = owner->addNewTab(QUrl(QStringLiteral("about:blank")), insertSlot, false, {}, activate && !needsTransfer);
       }
       backend->adoptHostTab({});
       if (needsTransfer && index >= 0 && index < tabs_.size()) {
@@ -2460,11 +2542,21 @@ void BrowserWindow::wireEngineViewSignals(dalinira::engine::EngineView *engineVi
       }
     });
     connect(gecko, &dalinira::engine::GeckoEngineView::permissionRequested, this,
-            [this, tabId, gecko](const QString &permissionId, const QString &kind, const QUrl &origin) {
-      handleGeckoPermissionRequest(tabId, gecko, permissionId, kind, origin);
+            [this, tabId, gecko](const QString &permissionId, const QString &kind, const QUrl &origin,
+                                 const QStringList &cameras, const QStringList &microphones) {
+      handleGeckoPermissionRequest(tabId, gecko, permissionId, kind, origin, cameras, microphones);
     });
     connect(gecko, &dalinira::engine::GeckoEngineView::permissionCancelled, this,
             &BrowserWindow::cancelGeckoPermissionRequest);
+    connect(gecko, &dalinira::engine::GeckoEngineView::mediaCaptureChanged, this,
+            [this, tabId, gecko](bool camera, bool microphone) {
+      const int index = findIndexByTabId(tabId);
+      if (index >= 0 && tabs_[index].engineView == gecko) setTabActiveMedia(index, camera, microphone);
+    });
+    connect(gecko, &dalinira::engine::GeckoEngineView::drmEventReported, this,
+            [this, tabId, gecko](const QUrl &origin, const QString &keySystem, const QString &status) {
+      handleGeckoDrmEvent(tabId, gecko, origin, keySystem, status);
+    });
     if (webApp_) {
       const auto mediaChanged = [this, tabId] {
         const int index = findIndexByTabId(tabId);
@@ -3184,8 +3276,7 @@ bool BrowserWindow::moveTabTo(int sourceIndex, BrowserWindow *destination, int t
     geckoPermissionQueue_.removeIf([movingId](const GeckoPermissionRequest &r) { return r.tabId == movingId; });
     if (activeGeckoPermission_ && activeGeckoPermission_->tabId == movingId) {
       activeGeckoPermission_.reset();
-      disconnect(geckoPermissionChoice_);
-      if (permissionBubble_) permissionBubble_->hide();
+      hidePermissionPrompts();
     }
     // Visit permissions belong to the tab, whichever window shows it.
     for (auto it = tabSessionGrants_.begin(); it != tabSessionGrants_.end();) {
@@ -3963,10 +4054,12 @@ void BrowserWindow::updateOmniboxForCurrentTab(bool force) {
   }
   if (auto *ev = currentEngineView()) {
     const QString urlStr = ev->url().toString();
-    if (!urlStr.isEmpty() && urlStr != QLatin1String("about:blank") && !isNewTabUrl(ev->url())) {
-      omnibox_->setText(urlStr);
-    } else {
-      omnibox_->clear();
+    const QString nextText = (!urlStr.isEmpty() && urlStr != QLatin1String("about:blank") && !isNewTabUrl(ev->url()))
+                                 ? urlStr
+                                 : QString();
+    if (omnibox_->text() != nextText) {
+      if (nextText.isEmpty()) omnibox_->clear();
+      else omnibox_->setText(nextText);
     }
   }
   if (navigationInSidePanel() && !omnibox_->hasFocus()) omnibox_->setCursorPosition(0);
@@ -7362,7 +7455,47 @@ QIcon BrowserWindow::searchEngineIconFor(const QString &engineName) {
   return BrowserIcons::searchEngineIcon(engineName);
 }
 
+void BrowserWindow::updatePermissionChip() {
+  if (!permissionChip_) return;
+  using Mode = OmniboxPermissionChip::Mode;
+  const int idx = tabStrip_ ? tabStrip_->currentIndex() : -1;
+  const bool valid = idx >= 0 && idx < tabs_.size() && showsSiteControls(tabs_.at(idx));
+  using Type = SitePermission::PermissionType;
+  const QColor ink(0x0b, 0x1f, 0x3a);
+  // Camera C1: the chip names what the site asks for or uses — the
+  // microphone, the camera, or both.
+  const auto chipIcon = [&](bool camera, bool microphone) {
+    if (camera && microphone) return BrowserIcons::combinedMediaCaptureIcon(ink);
+    return BrowserIcons::tintedIcon(camera ? BrowserIcon::Camera : BrowserIcon::Microphone, ink, ink, ink);
+  };
+  const auto chipText = [](bool camera, bool microphone, bool asking) {
+    if (camera && microphone)
+      return I18n::text(asking ? QStringLiteral("permission.chip_asking_camera_microphone")
+                               : QStringLiteral("permission.chip_in_use_camera_microphone"));
+    if (camera)
+      return I18n::text(asking ? QStringLiteral("permission.chip_asking_camera")
+                               : QStringLiteral("permission.chip_in_use_camera"));
+    return I18n::text(asking ? QStringLiteral("permission.chip_asking") : QStringLiteral("permission.chip_in_use"));
+  };
+  const Type askingType = valid && activeGeckoPermission_ && activeGeckoPermission_->tabId == tabs_.at(idx).id
+                              ? activeGeckoPermission_->type
+                              : Type::Unsupported;
+  const bool askingCamera = askingType == Type::MediaVideoCapture || askingType == Type::MediaAudioVideoCapture;
+  const bool askingMicrophone = askingType == Type::MediaAudioCapture || askingType == Type::MediaAudioVideoCapture;
+  const bool camera = valid && tabs_.at(idx).activeCamera;
+  const bool microphone = valid && tabs_.at(idx).activeMicrophone;
+  if (askingCamera || askingMicrophone) {
+    permissionChip_->setMode(Mode::Asking, chipIcon(askingCamera, askingMicrophone),
+                             chipText(askingCamera, askingMicrophone, true));
+  } else if (camera || microphone) {
+    permissionChip_->setMode(Mode::InUse, chipIcon(camera, microphone), chipText(camera, microphone, false));
+  } else {
+    permissionChip_->setMode(Mode::Hidden, chipIcon(false, true), QString());
+  }
+}
+
 void BrowserWindow::updateOmniboxLeadingIcon() {
+  updatePermissionChip();
   if (!searchEngineAction_ || !omnibox_) return;
   const auto searchIcon = [this](const QString &engineName) { return searchEngineIconFor(engineName); };
   const int idx = tabStrip_ ? tabStrip_->currentIndex() : -1;
@@ -7390,7 +7523,8 @@ void BrowserWindow::updateOmniboxLeadingIcon() {
     searchEngineAction_->setIcon(BrowserIcons::icon(BrowserIcon::Camera));
     searchEngineAction_->setToolTip(I18n::text(QStringLiteral("toolbar.camera_in_use")).arg(host));
   } else if (tab.activeMicrophone) {
-    searchEngineAction_->setIcon(BrowserIcons::icon(BrowserIcon::Microphone));
+    const QColor red(0xe5, 0x48, 0x4d);
+    searchEngineAction_->setIcon(BrowserIcons::tintedIcon(BrowserIcon::Microphone, red, red, red));
     searchEngineAction_->setToolTip(I18n::text(QStringLiteral("toolbar.mic_in_use")).arg(host));
   } else if (tab.url.scheme() == QLatin1String("http")) {
     searchEngineAction_->setIcon(BrowserIcons::icon(BrowserIcon::InsecureContent));
@@ -7430,6 +7564,46 @@ void BrowserWindow::toggleSiteControlsBubble() {
         }
       }
     });
+    connect(siteControlsBubble_, &SiteControlsBubble::permissionGrantRevoked, this,
+            [this](const QString &key, const QString &origin) {
+      const int cIdx = tabStrip_ ? tabStrip_->currentIndex() : -1;
+      if (cIdx < 0 || cIdx >= tabs_.size()) return;
+      tabSessionGrants_.remove(TabSessionPermissionKey{tabs_[cIdx].id, origin, key});
+      // As in Chrome, the page loses the microphone or the camera at once.
+      // Gecko's stop ends the tab's camera and microphone together.
+      const bool capturing = (key == QLatin1String("microphone") && tabs_[cIdx].activeMicrophone) ||
+                             (key == QLatin1String("camera") && tabs_[cIdx].activeCamera);
+      if (capturing && BrowserProfileService::canonicalOrigin(tabs_[cIdx].url) == origin) {
+        if (auto *gecko = qobject_cast<dalinira::engine::GeckoEngineView *>(tabs_[cIdx].engineView))
+          gecko->stopMediaCapture();
+      }
+    });
+    connect(siteControlsBubble_, &SiteControlsBubble::permissionVisitGrantRequested, this,
+            [this](const QString &key, const QString &origin) {
+      const int cIdx = tabStrip_ ? tabStrip_->currentIndex() : -1;
+      if (cIdx >= 0 && cIdx < tabs_.size() && BrowserProfileService::canonicalOrigin(tabs_[cIdx].url) == origin)
+        grantTabSessionPermission(tabs_[cIdx].id, origin, key);
+    });
+    connect(siteControlsBubble_, &SiteControlsBubble::manageMicrophoneRequested, this, [this] {
+      dismissSiteControlsBubble();
+      showSettings(SettingsPage::Category::Content);
+      for (auto *page : findChildren<SettingsPage *>())
+        if (pageStack_ && pageStack_->currentWidget() == page) page->openSitePermission(QStringLiteral("microphone"));
+    });
+    connect(siteControlsBubble_, &SiteControlsBubble::manageCameraRequested, this, [this] {
+      dismissSiteControlsBubble();
+      showSettings(SettingsPage::Category::Content);
+      for (auto *page : findChildren<SettingsPage *>())
+        if (pageStack_ && pageStack_->currentWidget() == page) page->openSitePermission(QStringLiteral("camera"));
+    });
+    // The Mikrofon page's meter: what sites hear, after DaliNira's effects.
+    siteControlsBubble_->setMicrophoneLevelProvider([this] {
+      auto *microphone = services_.audioEffects ? services_.audioEffects->microphoneEffects() : nullptr;
+      auto *bridge = microphone ? microphone->bridge() : nullptr;
+      if (!bridge) return NAN;
+      const auto levels = bridge->levels();
+      return levels.live ? levels.outputDb : NAN;
+    });
     connect(siteControlsBubble_, &SiteControlsBubble::siteDataClearRequested, this, [this](const QString &host) {
       // Offered (ClearOnly) for a Gecko page of a normal window only.
       const int cIdx = tabStrip_ ? tabStrip_->currentIndex() : -1;
@@ -7446,6 +7620,11 @@ void BrowserWindow::toggleSiteControlsBubble() {
   const uint64_t currentId = tab.id;
   siteControlsBubble_->setPermissionsSupported(currentEngineSupports(dalinira::engine::EngineCapability::Permissions) &&
       (tab.url.scheme() == QLatin1String("http") || tab.url.scheme() == QLatin1String("https")));
+  // Gecko answers microphone and camera requests from these rules
+  // (handleGeckoPermissionRequest); Tor never offers either.
+  const bool captureRulesSupported = !tab.isTor && BrowserProfileService::isPermissibleWebOrigin(tab.url);
+  siteControlsBubble_->setMicrophoneRulesSupported(captureRulesSupported);
+  siteControlsBubble_->setCameraRulesSupported(captureRulesSupported);
   siteControlsBubble_->setSiteDataSupport(siteDataSupportFor(tab, isIncognito()));
   siteControlsBubble_->updateForTab(
       tab.id, tab.url, tab.url.scheme() == QLatin1String("https"),
@@ -7472,6 +7651,7 @@ void BrowserWindow::refreshSiteControlsBubble() {
   const auto &t = tabs_[idx];
   siteControlsBubble_->setPermissionsSupported(currentEngineSupports(dalinira::engine::EngineCapability::Permissions) &&
       (t.url.scheme() == QLatin1String("http") || t.url.scheme() == QLatin1String("https")));
+  siteControlsBubble_->setMicrophoneRulesSupported(!t.isTor && BrowserProfileService::isPermissibleWebOrigin(t.url));
   siteControlsBubble_->setSiteDataSupport(siteDataSupportFor(t, isIncognito()));
   // The same page: keep the subpage the user is on.
   if (siteControlsBubble_->currentUrl() == t.url && siteControlsBubble_->hasActiveCam() == t.activeCamera &&
@@ -8492,12 +8672,66 @@ void BrowserWindow::keepOverlayAboveNativePage(QWidget *overlay) {
 }
 
 void BrowserWindow::updatePermissionBubblePosition() {
-  if (!permissionBubble_ || !permissionBubble_->isVisible() || !omnibox_) return;
+  QWidget *prompt = activePermissionPrompt();
+  if (!prompt || !prompt->isVisible() || !omnibox_) return;
   QPoint omniLocal = omnibox_->mapTo(this, QPoint(12, omnibox_->height() + 4));
   if (navigationInSidePanel())
-    omniLocal.setX(std::clamp(omniLocal.x(), 10, std::max(10, width() - permissionBubble_->width() - 10)));
-  permissionBubble_->move(omniLocal);
-  permissionBubble_->raise();
+    omniLocal.setX(std::clamp(omniLocal.x(), 10, std::max(10, width() - prompt->width() - 10)));
+  prompt->move(omniLocal);
+  prompt->raise();
+}
+
+namespace {
+bool isMediaPermission(SitePermission::PermissionType type) {
+  using Type = SitePermission::PermissionType;
+  return type == Type::MediaAudioCapture || type == Type::MediaVideoCapture || type == Type::MediaAudioVideoCapture;
+}
+}  // namespace
+
+// The prompt the active Gecko request uses: the media prompt for a camera or
+// microphone request (Camera C2), the permission prompt otherwise.
+QWidget *BrowserWindow::activePermissionPrompt() const {
+  if (activeGeckoPermission_ && !activeGeckoPermission_->drmActivationPrompt &&
+      isMediaPermission(activeGeckoPermission_->type))
+    return mediaPermissionBubble_;
+  return permissionBubble_;
+}
+
+void BrowserWindow::hidePermissionPrompts() {
+  disconnect(geckoPermissionChoice_);
+  disconnect(mediaPermissionDecided_);
+  disconnect(mediaPermissionDismissed_);
+  if (permissionBubble_) permissionBubble_->hide();
+  if (mediaPermissionBubble_) {
+    mediaPermissionBubble_->stopDevices();  // the camera and microphone are let go first
+    mediaPermissionBubble_->hide();
+  }
+}
+
+void BrowserWindow::setMediaPromptSourcesForTesting(CameraFrameSource *frames, MicrophoneLevelSource *levels) {
+  mediaPromptFrames_ = frames;
+  mediaPromptLevels_ = levels;
+  if (mediaPermissionBubble_) mediaPermissionBubble_->setSources(frames, levels);
+}
+
+QString BrowserWindow::rememberedMediaDevice(const QString &kind, const QStringList &offered) const {
+  if (!services_.profileService) return {};
+  const QString name = services_.profileService->lastMediaDevice(kind);
+  return offered.contains(name) ? name : QString();
+}
+
+MediaPromptRequest BrowserWindow::mediaPromptRequestFor(const GeckoPermissionRequest &request) const {
+  MediaPromptRequest media;
+  media.origin = request.origin;
+  media.camera = request.type != SitePermission::PermissionType::MediaAudioCapture;
+  media.microphone = request.type != SitePermission::PermissionType::MediaVideoCapture;
+  media.cameras = request.cameras;
+  media.microphones = request.microphones;
+  media.preferredCamera = rememberedMediaDevice(QStringLiteral("camera"), media.cameras);
+  media.preferredMicrophone = rememberedMediaDevice(QStringLiteral("microphone"), media.microphones);
+  // A private window keeps nothing: "until I close the site" only.
+  media.allowPersistent = !(request.view && request.view->isPrivateBrowsing());
+  return media;
 }
 
 bool BrowserWindow::hasTabSessionPermission(uint64_t tabId, const QString &canonicalOrigin, const QString &permissionKey) const {
@@ -8539,9 +8773,14 @@ void BrowserWindow::clearAllTabSessionPermissionsForOrigin(const QString &canoni
   }
 }
 void BrowserWindow::setTabActiveMediaForTesting(int tabIndex, bool camera, bool mic) {
+  setTabActiveMedia(tabIndex, camera, mic);
+}
+// The tab's camera/microphone indicator (address bar icon, site controls).
+void BrowserWindow::setTabActiveMedia(int tabIndex, bool camera, bool mic) {
   if (tabIndex >= 0 && tabIndex < tabs_.size()) {
     tabs_[tabIndex].activeCamera = camera;
     tabs_[tabIndex].activeMicrophone = mic;
+    if (tabStrip_) tabStrip_->setTabRecording(tabIndex, mic || camera);
     updateOmniboxLeadingIcon();
     if (siteControlsBubble_ && siteControlsBubble_->isVisible()) {
       const auto &t = tabs_[tabIndex];
@@ -8557,41 +8796,125 @@ void BrowserWindow::setTabActiveMediaForTesting(int tabIndex, bool camera, bool 
   }
 }
 
+namespace {
+// Camera C1: the profile and session keys one Gecko permission answer
+// stands for. A camera+microphone answer is kept as both the camera and the
+// microphone key (never "cameraMicrophone"), so the site controls' Kamera
+// and Mikrofon rows show it and a later single request reuses it.
+QStringList permissionKeysFor(SitePermission::PermissionType type) {
+  if (type == SitePermission::PermissionType::MediaAudioVideoCapture)
+    return {QStringLiteral("camera"), QStringLiteral("microphone")};
+  const QString key = BrowserProfileService::permissionKeyFromType(type);
+  return key.isEmpty() ? QStringList{} : QStringList{key};
+}
+}  // namespace
+
 void BrowserWindow::handleGeckoPermissionRequest(uint64_t tabId, dalinira::engine::GeckoEngineView *view,
-                                                 const QString &permissionId, const QString &kind, const QUrl &origin) {
+                                                 const QString &permissionId, const QString &kind, const QUrl &origin,
+                                                 const QStringList &cameras, const QStringList &microphones) {
   using Type = SitePermission::PermissionType;
   const Type type = kind == QLatin1String("geolocation") ? Type::Geolocation
-                    : kind == QLatin1String("notifications") ? Type::Notifications : Type::Unsupported;
+                    : kind == QLatin1String("notifications") ? Type::Notifications
+                    : kind == QLatin1String("protected-content") ? Type::ProtectedContent
+                    : kind == QLatin1String("microphone") ? Type::MediaAudioCapture
+                    : kind == QLatin1String("camera") ? Type::MediaVideoCapture
+                    : kind == QLatin1String("camera-microphone") ? Type::MediaAudioVideoCapture
+                    : Type::Unsupported;
   const int index = findIndexByTabId(tabId);
   if (!view) return;
   if (type == Type::Unsupported || index < 0 || tabs_[index].engineView != view ||
-      !BrowserProfileService::isPermissibleWebOrigin(origin)) {
+      tabs_[index].isTor || !BrowserProfileService::isPermissibleWebOrigin(origin)) {
     view->answerPermission(permissionId, false);
     return;
   }
   const QString canon = BrowserProfileService::canonicalOrigin(origin);
-  const QString key = BrowserProfileService::permissionKeyFromType(type);
-  // This tab's session grant, then the profile's rules.
-  if (hasTabSessionPermission(tabId, canon, key)) {
-    view->answerPermission(permissionId, true);
+  const QStringList keys = permissionKeysFor(type);
+  // Camera C2: an answer without a prompt uses the devices the user last
+  // allowed with, when this request offers them.
+  const QString camera = rememberedMediaDevice(QStringLiteral("camera"), cameras);
+  const QString microphone = rememberedMediaDevice(QStringLiteral("microphone"), microphones);
+  // This tab's session grant (every key of a combined request), then the
+  // profile's rules.
+  if (!keys.isEmpty() && std::all_of(keys.cbegin(), keys.cend(), [&](const QString &key) {
+        return hasTabSessionPermission(tabId, canon, key);
+      })) {
+    view->answerPermission(permissionId, true, false, camera, microphone);
     return;
   }
   if (services_.profileService) {
     const auto policy = services_.profileService->evaluatePermissionPolicy(origin, type);
     if (policy != BrowserProfileService::OriginPolicyResult::Prompt) {
-      view->answerPermission(permissionId, policy == BrowserProfileService::OriginPolicyResult::Allow, true);
+      const bool allow = policy == BrowserProfileService::OriginPolicyResult::Allow;
+      view->answerPermission(permissionId, allow, true, allow ? camera : QString(), allow ? microphone : QString());
       return;
     }
   }
-  geckoPermissionQueue_.append({tabId, view, permissionId, type, origin, canon});
+  GeckoPermissionRequest request{tabId, view, permissionId, type, origin, canon, false};
+  request.cameras = cameras;
+  request.microphones = microphones;
+  geckoPermissionQueue_.append(request);
   updateGeckoPermissionPrompt();
+}
+
+void BrowserWindow::handleGeckoDrmEvent(uint64_t tabId, dalinira::engine::GeckoEngineView *view,
+                                        const QUrl &origin, const QString &keySystem, const QString &status) {
+  const int index = findIndexByTabId(tabId);
+  if (!view || index < 0 || tabs_[index].engineView != view || tabs_[index].isTor) {
+    return;
+  }
+  if (!BrowserProfileService::isPermissibleWebOrigin(origin)) {
+    return;
+  }
+  const QString canon = BrowserProfileService::canonicalOrigin(origin);
+  const QString key = BrowserProfileService::permissionKeyFromType(SitePermission::PermissionType::ProtectedContent);
+  if (status == QLatin1String("api-disabled") || status == QLatin1String("cdm-disabled")) {
+    if (services_.profileService) {
+      const auto policy =
+          services_.profileService->evaluatePermissionPolicy(origin, SitePermission::PermissionType::ProtectedContent);
+      if (policy == BrowserProfileService::OriginPolicyResult::Deny) {
+        return;  // Respect previously blocked sites without re-prompting.
+      }
+    }
+    const auto duplicate = [&](const GeckoPermissionRequest &r) {
+      return r.tabId == tabId && r.canonicalOrigin == canon &&
+             r.type == SitePermission::PermissionType::ProtectedContent;
+    };
+    if ((activeGeckoPermission_ && duplicate(*activeGeckoPermission_)) ||
+        std::any_of(geckoPermissionQueue_.begin(), geckoPermissionQueue_.end(), duplicate)) {
+      return;
+    }
+    geckoPermissionQueue_.append({tabId, view, QString(), SitePermission::PermissionType::ProtectedContent,
+                                  origin, canon, true});
+    updateGeckoPermissionPrompt();
+    return;
+  }
+  if (status == QLatin1String("cdm-not-installed")) {
+    const bool siteAllowed = hasTabSessionPermission(tabId, canon, key) ||
+        (services_.profileService &&
+         services_.profileService->evaluatePermissionPolicy(origin, SitePermission::PermissionType::ProtectedContent) ==
+             BrowserProfileService::OriginPolicyResult::Allow);
+    if (siteAllowed && services_.profileService && services_.profileService->isProtectedContentEnabled()) {
+      auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
+          dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+      if (gecko && gecko->supportsDrm() &&
+          gecko->lastDrmStatus().value(QStringLiteral("state")).toString() != QLatin1String("installing")) {
+        const QPointer<dalinira::engine::GeckoEngineView> viewGuard(view);
+        gecko->installWidevine([viewGuard](bool ok, const QJsonObject &, const QString &) {
+          if (ok && viewGuard) viewGuard->reload();
+        });
+      }
+    }
+    return;
+  }
+  if (status == QLatin1String("gmp-crashed") || status == QLatin1String("cdm-not-supported")) {
+    qWarning().noquote() << "DaliNira DRM event:" << status << "for" << keySystem << "on" << canon;
+  }
 }
 
 void BrowserWindow::cancelGeckoPermissionRequest(const QString &permissionId) {
   if (activeGeckoPermission_ && activeGeckoPermission_->permissionId == permissionId) {
     activeGeckoPermission_.reset();
-    disconnect(geckoPermissionChoice_);
-    if (permissionBubble_) permissionBubble_->hide();
+    hidePermissionPrompts();
   }
   geckoPermissionQueue_.removeIf([&](const GeckoPermissionRequest &r) { return r.permissionId == permissionId; });
   updateGeckoPermissionPrompt();
@@ -8599,17 +8922,26 @@ void BrowserWindow::cancelGeckoPermissionRequest(const QString &permissionId) {
 
 void BrowserWindow::updateGeckoPermissionPrompt() {
   // Every queue change comes through here: keep the sleep protection current.
-  const auto protectPending = qScopeGuard([this] { updatePermissionProtection(); });
+  const auto protectPending = qScopeGuard([this] {
+    updatePermissionProtection();
+    updatePermissionChip();
+  });
   const int current = tabStrip_ ? tabStrip_->currentIndex() : -1;
   const uint64_t currentTabId = current >= 0 && current < tabs_.size() ? tabs_[current].id : 0;
   if (activeGeckoPermission_) {
-    if (!permissionBubble_) return;
+    QWidget *prompt = activePermissionPrompt();
+    if (!prompt) return;
     if (activeGeckoPermission_->tabId == currentTabId) {
-      permissionBubble_->show();
+      // Shown again for its tab: a media prompt starts afresh (its devices
+      // were let go when it hid).
+      if (prompt == mediaPermissionBubble_ && prompt->isHidden())
+        mediaPermissionBubble_->setup(mediaPromptRequestFor(*activeGeckoPermission_));
+      prompt->show();
       updatePermissionBubblePosition();
-      keepOverlayAboveNativePage(permissionBubble_);
+      keepOverlayAboveNativePage(prompt);
     } else {
-      permissionBubble_->hide();
+      if (prompt == mediaPermissionBubble_) mediaPermissionBubble_->stopDevices();
+      prompt->hide();
     }
     return;
   }
@@ -8624,11 +8956,34 @@ void BrowserWindow::updateGeckoPermissionPrompt() {
   if (next == geckoPermissionQueue_.end()) return;  // shown once its tab is selected
   activeGeckoPermission_ = *next;
   geckoPermissionQueue_.erase(next);
+  // Camera C2: a camera or microphone request gets the media prompt.
+  if (!activeGeckoPermission_->drmActivationPrompt && isMediaPermission(activeGeckoPermission_->type)) {
+    if (!mediaPermissionBubble_) {
+      mediaPermissionBubble_ = new MediaPermissionPromptBubble(this);
+      mediaPermissionBubble_->hide();
+    }
+    if (!mediaPromptFrames_) mediaPromptFrames_ = new V4l2CameraPreviewSource(this);
+    if (!mediaPromptLevels_) mediaPromptLevels_ = new PipeWireMicrophoneLevelProbe(this);
+    mediaPermissionBubble_->setSources(mediaPromptFrames_, mediaPromptLevels_);
+    disconnect(mediaPermissionDecided_);
+    disconnect(mediaPermissionDismissed_);
+    mediaPermissionDecided_ = connect(mediaPermissionBubble_, &MediaPermissionPromptBubble::decided, this,
+                                      [this](const MediaPromptResult &result) { resolveGeckoMediaPermission(false, result); });
+    mediaPermissionDismissed_ = connect(mediaPermissionBubble_, &MediaPermissionPromptBubble::dismissed, this,
+                                        [this] { resolveGeckoMediaPermission(true, {}); });
+    mediaPermissionBubble_->setup(mediaPromptRequestFor(*activeGeckoPermission_));
+    mediaPermissionBubble_->show();
+    updatePermissionBubblePosition();
+    keepOverlayAboveNativePage(mediaPermissionBubble_);
+    return;
+  }
   if (!permissionBubble_) permissionBubble_ = new SitePermissionPromptBubble(this);
   disconnect(geckoPermissionChoice_);
   geckoPermissionChoice_ = connect(permissionBubble_, &SitePermissionPromptBubble::choiceMade, this,
                                    &BrowserWindow::resolveGeckoPermissionRequest);
-  permissionBubble_->setupPrompt(activeGeckoPermission_->origin, activeGeckoPermission_->type);
+  const bool allowPersistent =
+      !(activeGeckoPermission_->view && activeGeckoPermission_->view->isPrivateBrowsing());
+  permissionBubble_->setupPrompt(activeGeckoPermission_->origin, activeGeckoPermission_->type, allowPersistent);
   permissionBubble_->show();
   updatePermissionBubblePosition();
   keepOverlayAboveNativePage(permissionBubble_);
@@ -8638,22 +8993,54 @@ void BrowserWindow::resolveGeckoPermissionRequest(SitePermissionChoice choice) {
   if (!activeGeckoPermission_) return;
   const GeckoPermissionRequest request = *activeGeckoPermission_;
   activeGeckoPermission_.reset();
-  disconnect(geckoPermissionChoice_);
-  if (permissionBubble_) permissionBubble_->hide();
+  hidePermissionPrompts();
   // A stale UI choice must not persist a profile rule or a visit grant for
   // a replacement document, even before the host's cancellation arrives.
-  if (!request.view || !request.view->hasCurrentPermission(request.permissionId)) {
+  if (!request.view || (!request.drmActivationPrompt && !request.view->hasCurrentPermission(request.permissionId))) {
     updateGeckoPermissionPrompt();
     return;
   }
-  const QString key = BrowserProfileService::permissionKeyFromType(request.type);
+  const bool isPrivate = request.view->isPrivateBrowsing();
+  const QStringList keys = permissionKeysFor(request.type);
   const bool grant = choice == SitePermissionChoice::AllowThisVisit || choice == SitePermissionChoice::AlwaysAllow;
-  const bool remember = choice == SitePermissionChoice::AlwaysAllow || choice == SitePermissionChoice::Block;
-  if (choice == SitePermissionChoice::AllowThisVisit) {
-    tabSessionGrants_.insert(TabSessionPermissionKey{request.tabId, request.canonicalOrigin, key});
-  } else if ((choice == SitePermissionChoice::AlwaysAllow || choice == SitePermissionChoice::Block) &&
-             services_.profileService && !key.isEmpty()) {
-    services_.profileService->addSitePermissionRule(key, request.canonicalOrigin, grant);
+  const bool persistRule = !isPrivate && (choice == SitePermissionChoice::AlwaysAllow || choice == SitePermissionChoice::Block);
+  const bool remember = persistRule;
+  if (choice == SitePermissionChoice::AllowThisVisit || (isPrivate && grant)) {
+    for (const QString &key : keys)
+      tabSessionGrants_.insert(TabSessionPermissionKey{request.tabId, request.canonicalOrigin, key});
+  } else if (persistRule && services_.profileService && !keys.isEmpty()) {
+    for (const QString &key : keys) services_.profileService->addSitePermissionRule(key, request.canonicalOrigin, grant);
+    const int tabIdx = findIndexByTabId(request.tabId);
+    if (tabIdx >= 0 && !tabs_[tabIdx].icon.isNull()) {
+      cacheNewTabFavicon(services_.profileService, request.origin, tabs_[tabIdx].icon);
+    }
+  }
+  if (request.drmActivationPrompt) {
+    if (grant && services_.profileService) {
+      services_.profileService->setProtectedContentEnabled(true);
+      auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
+          dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+      const QPointer<dalinira::engine::GeckoEngineView> viewGuard(request.view);
+      if (gecko && gecko->supportsDrm()) {
+        const QJsonObject st = gecko->lastDrmStatus();
+        if (st.value(QStringLiteral("installed")).toBool() && st.value(QStringLiteral("valid")).toBool()) {
+          if (viewGuard) viewGuard->reload();
+        } else {
+          gecko->installWidevine([viewGuard](bool ok, const QJsonObject &, const QString &) {
+            if (ok && viewGuard) viewGuard->reload();
+          });
+        }
+      } else if (viewGuard) {
+        viewGuard->reload();
+      }
+    }
+    const auto sameDrm = [&](const GeckoPermissionRequest &r) {
+      return r.tabId == request.tabId && r.canonicalOrigin == request.canonicalOrigin && r.type == request.type;
+    };
+    geckoPermissionQueue_.removeIf(sameDrm);
+    if (siteControlsBubble_ && siteControlsBubble_->isVisible()) siteControlsBubble_->refreshPermissions();
+    updateGeckoPermissionPrompt();
+    return;
   }
   // The same question of the same tab and origin, asked again meanwhile,
   // gets the same answer. The host grants only to the asking document.
@@ -8662,7 +9049,66 @@ void BrowserWindow::resolveGeckoPermissionRequest(SitePermissionChoice choice) {
   };
   if (request.view) request.view->answerPermission(request.permissionId, grant, remember);
   for (const GeckoPermissionRequest &r : std::as_const(geckoPermissionQueue_)) {
-    if (same(r) && r.view) r.view->answerPermission(r.permissionId, grant, remember);
+    if (same(r) && !r.drmActivationPrompt && r.view) r.view->answerPermission(r.permissionId, grant, remember);
+  }
+  geckoPermissionQueue_.removeIf(same);
+  if (siteControlsBubble_ && siteControlsBubble_->isVisible()) siteControlsBubble_->refreshPermissions();
+  updateGeckoPermissionPrompt();
+}
+
+// Camera C2: the media prompt's answer.
+//   allow + "Siteyi kapatana kadar"  -> this tab's visit grant (no rule)
+//   allow + 24 saat / 1 hafta        -> allow rule ending then
+//   allow + "Her zaman"              -> allow rule without end
+//   block + "Siteyi kapatana kadar"  -> denied, nothing kept
+//   block + a duration               -> block rule, timed the same way
+//   dismissed (✕, Esc)               -> denied, nothing kept
+// A private window keeps nothing. Every key of a combined request gets the
+// same rule (C1). The chosen devices go to the host and are remembered.
+void BrowserWindow::resolveGeckoMediaPermission(bool dismissed, const MediaPromptResult &result) {
+  if (!activeGeckoPermission_) return;
+  const GeckoPermissionRequest request = *activeGeckoPermission_;
+  activeGeckoPermission_.reset();
+  hidePermissionPrompts();
+  if (!request.view || !request.view->hasCurrentPermission(request.permissionId)) {
+    updateGeckoPermissionPrompt();
+    return;
+  }
+  const bool isPrivate = request.view->isPrivateBrowsing();
+  const QStringList keys = permissionKeysFor(request.type);
+  const bool grant = !dismissed && result.allow;
+  const RememberDuration duration = isPrivate || dismissed ? RememberDuration::UntilClosed : result.remember;
+  const bool persist = duration != RememberDuration::UntilClosed && services_.profileService && !keys.isEmpty();
+  if (persist) {
+    const qint64 now = services_.profileService->permissionClockSecs();
+    const qint64 expiry = duration == RememberDuration::Day    ? now + 86400
+                          : duration == RememberDuration::Week ? now + 604800
+                                                               : 0;
+    for (const QString &key : keys)
+      services_.profileService->addSitePermissionRule(key, request.canonicalOrigin, grant, expiry);
+    const int tabIdx = findIndexByTabId(request.tabId);
+    if (tabIdx >= 0 && !tabs_[tabIdx].icon.isNull())
+      cacheNewTabFavicon(services_.profileService, request.origin, tabs_[tabIdx].icon);
+  } else if (grant) {
+    for (const QString &key : keys)
+      tabSessionGrants_.insert(TabSessionPermissionKey{request.tabId, request.canonicalOrigin, key});
+  }
+  const QString camera = grant ? result.camera : QString();
+  const QString microphone = grant ? result.microphone : QString();
+  if (grant && !isPrivate && services_.profileService) {
+    if (!camera.isEmpty()) services_.profileService->setLastMediaDevice(QStringLiteral("camera"), camera);
+    if (!microphone.isEmpty()) services_.profileService->setLastMediaDevice(QStringLiteral("microphone"), microphone);
+  }
+  // The same question of the same tab and origin, asked again meanwhile,
+  // gets the same answer.
+  const auto same = [&](const GeckoPermissionRequest &r) {
+    return r.tabId == request.tabId && r.canonicalOrigin == request.canonicalOrigin && r.type == request.type;
+  };
+  request.view->answerPermission(request.permissionId, grant, persist, camera, microphone);
+  for (const GeckoPermissionRequest &r : std::as_const(geckoPermissionQueue_)) {
+    if (same(r) && !r.drmActivationPrompt && r.view)
+      r.view->answerPermission(r.permissionId, grant, persist, r.cameras.contains(camera) ? camera : QString(),
+                               r.microphones.contains(microphone) ? microphone : QString());
   }
   geckoPermissionQueue_.removeIf(same);
   if (siteControlsBubble_ && siteControlsBubble_->isVisible()) siteControlsBubble_->refreshPermissions();

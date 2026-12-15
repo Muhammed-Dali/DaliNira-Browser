@@ -21,6 +21,12 @@ struct DocumentScript;
 enum class AudioOperation;
 }
 
+namespace dalinira::audio {
+struct AudioDspParams;
+class PipeWireAudioBridge;
+class MicrophoneEffectsController;
+}
+
 #include "../desktop_tabs/tab_performance_manager.h"
 
 // DaliNira's Web Audio effects engine (EQ, tone, reverb, compressor,
@@ -122,6 +128,15 @@ class WebAudioEffectsController final : public QObject {
   double crossfeedLevelPercent() const { return crossfeedLevelPercent_; }
   double crossfeedDelayMs() const { return crossfeedDelayMs_; }
   double crossfeedCutoffHz() const { return crossfeedCutoffHz_; }
+  // Spatial audio (Uzamsal Ses). Modes: "headphone", "speakers", "rotate".
+  bool spatialAudioEnabled() const;
+  QString spatialAudioMode() const { return spatialAudioMode_; }
+  double spatialAudioAngleDeg() const { return spatialAudioAngleDeg_; }
+  double spatialAudioHeadphoneRoomPercent() const { return spatialAudioHeadphoneRoomPercent_; }
+  double spatialAudioRotateRoomPercent() const { return spatialAudioRotateRoomPercent_; }
+  double spatialAudioMixPercent() const { return spatialAudioMixPercent_; }
+  double spatialAudioWidthPercent() const { return spatialAudioWidthPercent_; }
+  double spatialAudioRotationHz() const { return spatialAudioRotationHz_; }
   bool exciterEnabled() const;
   double exciterAmountPercent() const { return exciterAmountPercent_; }
   double exciterFrequencyHz() const { return exciterFrequencyHz_; }
@@ -166,6 +181,21 @@ class WebAudioEffectsController final : public QObject {
   int registeredPageCount() const;
   int audioEnabledWebViewCount() const;
   int activeGraphViewCount() const;
+
+  // Optional DaliNira-only native PipeWire DSP bridge (Linux). When active, all
+  // normal Gecko audio (including DRM/Widevine sites like Spotify and Netflix)
+  // is processed in real time without Web Audio double-processing.
+  void attachNativePipeWireBridge(dalinira::audio::PipeWireAudioBridge *bridge);
+  bool isNativePipeWireActive() const;
+  // Meeting microphone A2: the "Mikrofon" card of the Audio Effects page.
+  void setMicrophoneEffects(dalinira::audio::MicrophoneEffectsController *microphone) { microphoneEffects_ = microphone; }
+  dalinira::audio::MicrophoneEffectsController *microphoneEffects() const { return microphoneEffects_; }
+#ifdef DALINIRA_PIPEWIRE_TEST_HOOKS
+  dalinira::audio::AudioDspParams nativeDspParamsForTest() const;
+  bool nativeReopenPendingForTest() const;
+  int nativeReopenIntervalForTest() const;
+  void fireNativeReopenForTest();
+#endif
 
   // Sites the user added by domain; effects and profiles work there too.
   static constexpr int kMaxCustomSites = 32;
@@ -236,6 +266,15 @@ class WebAudioEffectsController final : public QObject {
   void setCrossfeedDelayMs(double value);
   void setCrossfeedCutoffHz(double value);
   void resetCrossfeed();
+  void setSpatialAudioEnabled(bool enabled);
+  void setSpatialAudioMode(const QString &mode);
+  void setSpatialAudioAngleDeg(double value);
+  void setSpatialAudioHeadphoneRoomPercent(double value);
+  void setSpatialAudioRotateRoomPercent(double value);
+  void setSpatialAudioMixPercent(double value);
+  void setSpatialAudioWidthPercent(double value);
+  void setSpatialAudioRotationHz(double value);
+  void resetSpatialAudio();
   void setExciterEnabled(bool enabled);
   void setExciterAmountPercent(double value);
   void setExciterFrequencyHz(double value);
@@ -316,6 +355,16 @@ class WebAudioEffectsController final : public QObject {
   void bootstrapPage(const Page &page);
   void updateAudioPolicyForPage(const Page &page, const QUrl &url);
   void updateStatusFromResult(const QVariant &result);
+  dalinira::audio::AudioDspParams buildDspParams() const;
+  void refreshActiveAudibleUrl();
+  void syncNativePipeWireParams();
+  void updateNativePipeWireStatus(bool streaming, int sampleRate);
+  // A bridge is attached (for the whole session, connected or not): in-page
+  // Web Audio stays off. isNativePipeWireActive() = connected right now.
+  bool isNativePipeWireMode() const;
+  void showNativeReconnectingStatus();
+  void scheduleNativeOutputReopen();
+  void runNativeOutputReopen();
   void persist();
   void schedulePersist();
   void scheduleApply();
@@ -325,6 +374,7 @@ class WebAudioEffectsController final : public QObject {
   void scheduleBassEnhancerStateChange(bool clearDeep);
   void scheduleAutoGainStateChange();
   void scheduleCrossfeedStateChange();
+  void scheduleSpatialAudioStateChange();
   void scheduleExciterStateChange();
   void scheduleLevellingStateChange();
 
@@ -378,6 +428,13 @@ class WebAudioEffectsController final : public QObject {
   double crossfeedLevelPercent_ = 30.0;
   double crossfeedDelayMs_ = 0.3;
   double crossfeedCutoffHz_ = 700.0;
+  QString spatialAudioMode_ = QStringLiteral("headphone");
+  double spatialAudioAngleDeg_ = 30.0;
+  double spatialAudioHeadphoneRoomPercent_ = 35.0;
+  double spatialAudioRotateRoomPercent_ = 45.0;
+  double spatialAudioMixPercent_ = 100.0;
+  double spatialAudioWidthPercent_ = 50.0;
+  double spatialAudioRotationHz_ = 0.08;
   double exciterAmountPercent_ = 40.0;
   double exciterFrequencyHz_ = 3000.0;
   double exciterMixPercent_ = 30.0;
@@ -401,7 +458,13 @@ class WebAudioEffectsController final : public QObject {
   mutable QString injectionScriptKey_;
   QTimer persistTimer_;
   QTimer applyTimer_;
+  QTimer nativeReopenTimer_;  // next reopen attempt after a PipeWire rebuild
+  int nativeReopenAttempt_ = 0;
   bool persistenceEnabled_ = true;
+  QPointer<dalinira::audio::PipeWireAudioBridge> nativePipeWireBridge_;
+  dalinira::audio::MicrophoneEffectsController *microphoneEffects_ = nullptr;
+  QPointer<QObject> activeAudiblePage_;
+  QUrl activeAudibleUrl_;
   friend int main(int argc, char *argv[]);
 };
 

@@ -1874,6 +1874,10 @@ def check_chain_room(source):
 EPOCH_SCHEMA = "dalinira-health-epoch-checkpoint-v1"
 EPOCH_STATEMENT = ("I reviewed the complete recovery chain, its sealed backup and the healthy head; "
                    "authorize this one epoch checkpoint.")
+EPOCH_STOPPED_LIMIT_STATEMENT = (
+    "I reviewed the complete 31-link recovery chain, its sealed backup, the stopped head "
+    "at the chain limit and the clean journal since STOP; authorize sealing this epoch "
+    "checkpoint (the STOP remains latched until separately recovered).")
 MAX_EPOCHS = 8
 EPOCH_VOLATILE = frozenset({"state.json", "checkpoint.intent", "checkpoint.commit", "checkpoint.commit.observed"})
 EPOCH_RECORD_FIELDS = {"schema", "action", "id", "number", "preparedAt", "boot", "root", "previous", "head",
@@ -1956,7 +1960,8 @@ def epoch_approval_check(approval, record, record_sha, when):
     require(approval["schema"] == SCHEMA and approval["action"] == "approve-epoch-checkpoint",
             "explicit operator epoch checkpoint approval required")
     require(approval["checkpointSha256"] == record_sha, "approval is for a different epoch checkpoint")
-    require(approval["statement"] == EPOCH_STATEMENT and isinstance(approval["operator"], str)
+    expected_statement = EPOCH_STOPPED_LIMIT_STATEMENT if "stoppedHead" in record else EPOCH_STATEMENT
+    require(approval["statement"] == expected_statement and isinstance(approval["operator"], str)
             and approval["operator"].strip(), "named operator and explicit epoch statement required")
     start, end = approval["approvedAt"], approval["expiresAt"]
     require(type(start) is int and type(end) is int and type(when) is int and type(record["preparedAt"]) is int,
@@ -1967,7 +1972,8 @@ def epoch_approval_check(approval, record, record_sha, when):
 
 def verify_epoch_record(record):
     """Read-only: every sealed byte is still exactly as approved."""
-    require(isinstance(record, dict) and set(record) == EPOCH_RECORD_FIELDS and record["schema"] == EPOCH_SCHEMA
+    allowed_fields = (EPOCH_RECORD_FIELDS, EPOCH_RECORD_FIELDS | {"stoppedHead"})
+    require(isinstance(record, dict) and set(record) in allowed_fields and record["schema"] == EPOCH_SCHEMA
             and record["action"] == "epoch-checkpoint", "invalid epoch checkpoint record")
     require(type(record["number"]) is int and 1 <= record["number"] <= MAX_EPOCHS, "invalid epoch number")
     require(isinstance(record["id"], str) and re.fullmatch(r"[0-9a-f]{32}", record["id"]), "invalid epoch id")
@@ -1987,6 +1993,11 @@ def verify_epoch_record(record):
     links = record["links"]
     require(isinstance(links, list) and 1 <= len(links) <= MAX_CHAIN and links[0] == head["directory"]
             and len(set(links)) == len(links), "invalid epoch links")
+    if "stoppedHead" in record:
+        sh = record["stoppedHead"]
+        require(isinstance(sh, dict) and set(sh) == {"stateSha256", "stopSha256"}
+                and _is_sha(sh["stateSha256"]) and _is_sha(sh["stopSha256"])
+                and len(links) == MAX_CHAIN, "invalid stopped-limit epoch head")
     require(record["exactDirectories"] == sorted(links[1:]), "invalid exact directory set")
     for path, sha in record["files"].items():
         try:
@@ -2114,15 +2125,24 @@ def epoch_journal_gate(head, reader=None, classify=None):
     return len(entries), end
 
 
-def prepare_epoch(head_path, root_path, backup_path, backup_sha, *, now=None, reader=None, classify=None):
+def prepare_epoch(head_path, root_path, backup_path, backup_sha, *, now=None, reader=None, classify=None,
+                  stopped_at_limit=False):
     """Write an epoch checkpoint proposal. Never writes an approval or marker."""
     head_path, root_path = _normal(head_path), _normal(root_path)
     head_raw = read_bytes(head_path)
     head = document(head_raw)
-    require(head.get("stopped") is None and isinstance(head.get("recovery"), dict),
-            "a healthy recovered head (not stopped) is required for sealing")
+    if stopped_at_limit:
+        require(isinstance(head.get("stopped"), str) and head["stopped"] and isinstance(head.get("recovery"), dict),
+                "a stopped recovered head is required for stopped-at-limit sealing")
+    else:
+        require(head.get("stopped") is None and isinstance(head.get("recovery"), dict),
+                "a healthy recovered head (not stopped) is required for sealing")
     require(head.get("boot") == current_boot(), "boot changed: same-boot sealing only")
     validate_successor(head_path, head)
+    if stopped_at_limit:
+        limit = min(MAX_CHAIN, guard_module()["RECOVERY_CHAIN_LINKS_MAX"])
+        require(chain_links(head) == limit,
+                "stopped-at-limit sealing is allowed only when the chain reached the %d-link limit" % limit)
     reviewed_entries, reviewed_through = epoch_journal_gate(head, reader, classify)
     epochs = sealed_index()["roots"].get(root_path, [])
     number = len(epochs) + 1
@@ -2151,6 +2171,9 @@ def prepare_epoch(head_path, root_path, backup_path, backup_sha, *, now=None, re
               "links": links, "exactDirectories": sorted(links[1:]), "files": files,
               "backupSha256": checksum, "codeHashes": code_hashes(),
               "journalReviewedThrough": reviewed_through, "journalReviewedEntries": reviewed_entries}
+    if stopped_at_limit:
+        record["stoppedHead"] = {"stateSha256": digest(head_raw),
+                                 "stopSha256": digest(head["stopped"].encode("utf-8"))}
     require(read_bytes(head_path) == head_raw, "guard advanced while sealing; stop guarded work first")
     verify_epoch_record(record)
     raw = encode(record)
@@ -2177,10 +2200,20 @@ def apply_epoch(proposal_path, approval_path, *, now=None, reader=None, classify
     root = _normal(record["root"]["path"])
     head_path = str(Path(record["head"]["directory"]) / "state.json")
     with source_lock(head_path):
-        head = document(read_bytes(head_path))
-        require(head.get("stopped") is None and head.get("recovery", {}).get("receiptSha256")
-                == record["head"]["receiptSha256"] and head.get("boot") == record["boot"] == current_boot(),
-                "sealed head changed, stopped or left this boot")
+        head_raw = read_bytes(head_path)
+        head = document(head_raw)
+        if "stoppedHead" in record:
+            sh = record["stoppedHead"]
+            require(digest(head_raw) == sh["stateSha256"]
+                    and isinstance(head.get("stopped"), str) and head["stopped"]
+                    and digest(head["stopped"].encode("utf-8")) == sh["stopSha256"]
+                    and head.get("recovery", {}).get("receiptSha256") == record["head"]["receiptSha256"]
+                    and head.get("boot") == record["boot"] == current_boot(),
+                    "stopped sealed head changed or left this boot")
+        else:
+            require(head.get("stopped") is None and head.get("recovery", {}).get("receiptSha256")
+                    == record["head"]["receiptSha256"] and head.get("boot") == record["boot"] == current_boot(),
+                    "sealed head changed, stopped or left this boot")
         sealed_stream, sealed_boot, sealed_seq = position(record["head"]["cursor"])
         stream, boot, seq = position(head["cursor"])
         require(stream == sealed_stream and boot == sealed_boot and seq >= sealed_seq, "head cursor rolled back")
@@ -2554,6 +2587,8 @@ def main():
     epoch_prepare.add_argument("--root", required=True)
     epoch_prepare.add_argument("--backup", required=True)
     epoch_prepare.add_argument("--backup-sha256", required=True)
+    epoch_prepare.add_argument("--stopped-at-limit", action="store_true",
+                               help="seal a stopped head that reached the exact MAX_CHAIN limit (STOP remains latched)")
     epoch_verify = commands.add_parser("verify-epoch", help="read-only: validate every applied epoch of a root")
     epoch_verify.add_argument("--root", required=True)
     epoch_apply = commands.add_parser("apply-epoch", help="publish one operator-approved epoch checkpoint")
@@ -2652,7 +2687,8 @@ def main():
         elif args.command == "apply":
             print("RECOVERY APPLIED: " + apply(args.plan, args.approval, durable_only=True))
         elif args.command == "prepare-epoch":
-            path, sha = prepare_epoch(args.head, args.root, args.backup, args.backup_sha256)
+            path, sha = prepare_epoch(args.head, args.root, args.backup, args.backup_sha256,
+                                      stopped_at_limit=args.stopped_at_limit)
             print("EPOCH PROPOSAL ONLY; checkpoint SHA256=" + sha + " " + path)
         elif args.command == "verify-epoch":
             base = epoch_base(args.root)

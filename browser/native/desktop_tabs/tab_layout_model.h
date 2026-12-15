@@ -24,6 +24,7 @@ struct TabModelItem {
   bool isSleeping = false;
   QVariant userData;
   bool isTor = false;
+  bool isRecording = false;  // a site uses the microphone (red mark)
 };
 
 class TabLayoutModel {

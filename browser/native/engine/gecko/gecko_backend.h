@@ -52,6 +52,15 @@ class GeckoBackend : public EngineBackend {
     bool testInput = false;  // GeckoHostProcess::Config::testInput (tests only)
     QString testExtensionXpi;  // GeckoHostProcess::Config::testExtensionXpi (tests only)
     QString standardFontsRoot = GeckoRuntime::standardFontsRoot();
+    // Optional DaliNira-only PipeWire DSP sink (never used when isolated=true / Tor).
+    QString audioSinkName;
+    // Meeting microphone A2: the description of DaliNira's virtual
+    // microphone, preferred by the host while it exists (empty: none).
+    QString microphoneName;
+    // The desktop's pointer theme and size for the host's GTK (never used
+    // when isolated=true / Tor); see GeckoHostProcess::Config::cursorTheme.
+    QString cursorTheme;
+    int cursorSize = 0;
     // The caller must start this backend's session with an isolated launcher.
     bool isolated = false;
   };
@@ -85,6 +94,9 @@ class GeckoBackend : public EngineBackend {
   // Selects the active fingerprinting protection strength ("standard" or "strict")
   // applied by privacy.js on top of Gecko's ESR defaults.
   void setFingerprintingProfile(const QString &profile);
+  // The desktop's pointer theme changed: the running host redraws the page's
+  // pointer with it, and a later host start uses it. Ignored when isolated (Tor).
+  void setCursorTheme(const QString &theme, int size);
   // Persist genuine Gecko ETP blocking events to the normal profile's local store.
   void bindTrackerStats(TrackerStatsStore *stats);
   // Forget a site: its cookies, storage and caches in the Gecko profile.
@@ -95,7 +107,14 @@ class GeckoBackend : public EngineBackend {
                          std::function<void(bool ok, const QJsonObject &data, const QString &error)> done) override;
   void clearSiteDataScoped(const QString &host, bool cookies, bool siteData, bool cache,
                            std::function<void(bool ok, const QJsonObject &data, const QString &error)> done) override;
-  GeckoSession *session() const { return session_; }
+  // Opt-in DRM / Google Widevine CDM management (drm-v1; disabled in isolated/Tor hosts).
+  bool supportsDrm() const;
+  QJsonObject lastDrmStatus() const { return lastDrmStatus_; }
+  void queryDrmStatus(std::function<void(bool ok, const QJsonObject &status, const QString &error)> done = {});
+  void installWidevine(std::function<void(bool ok, const QJsonObject &status, const QString &error)> done = {});
+  void checkWidevineUpdates(bool installIfAvailable,
+                            std::function<void(bool ok, const QJsonObject &status, const QString &error)> done = {});
+  void removeWidevine(std::function<void(bool ok, const QJsonObject &status, const QString &error)> done = {});  GeckoSession *session() const { return session_; }
   // Which extensions may run (QSettings kExtensionPolicyKey): "tested"
   // (DaliNira's tested list, the default) or "signed" (every Mozilla-signed
   // extension from addons.mozilla.org). Sent to the host when it is ready
@@ -166,6 +185,7 @@ class GeckoBackend : public EngineBackend {
   // or could not be created.
   void hostWindowReady(QWidget *window);
   void hostWindowFailed(QWidget *window, const QString &reason);
+  void drmStatusChanged(const QJsonObject &status);
 
  protected:
   bool eventFilter(QObject *watched, QEvent *event) override;
@@ -219,6 +239,7 @@ class GeckoBackend : public EngineBackend {
   void applyCookiePolicy();
   QJsonObject livePreferences_;
   void applyLivePreferences();
+  QJsonObject lastDrmStatus_;
   QList<QPointer<GeckoEngineView>> views_;
   QHash<const GeckoEngineView *, QString> adopted_;  // view → host tab it adopts
   QStringList spareTabs_;    // host tabs of the host's own (first tab, replacements)

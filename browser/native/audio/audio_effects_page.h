@@ -8,6 +8,7 @@
 #include <QWidget>
 #include <QTimer>
 #include <QVector>
+#include <QElapsedTimer>
 
 #include <functional>
 
@@ -27,6 +28,7 @@ class QShowEvent;
 class QStackedWidget;
 class QSlider;
 class WebAudioEffectsController;
+class MicrophoneLevelBar;
 
 class AudioEffectsPage final : public QWidget {
   Q_OBJECT
@@ -36,6 +38,11 @@ class AudioEffectsPage final : public QWidget {
   void setPlatformMeterSource(std::function<dalinira::engine::EngineView *()> source);
   // The browser's locally cached site icons; the page never fetches one.
   void setSiteIconProvider(std::function<QIcon(const QUrl &)> provider);
+  // Navigation row of a module id ("microphone", "compressor", ...), or -1.
+  int moduleRow(const char *id) const;
+  // Microphone meters: one poll tick now; whether the 50 ms poll runs.
+  void pollMicrophoneLevelsForTest() { pollMicrophoneLevels(); }
+  bool microphonePollActiveForTest() const { return microphonePollTimer_.isActive(); }
 
  signals:
   void eqPresetBrowserRequested();
@@ -54,10 +61,16 @@ class AudioEffectsPage final : public QWidget {
   void createAutoGainPage();
   void createParametricPage();
   void createCrossfeedPage();
+  void createSpatialAudioPage();
   void createExciterPage();
   void createLevellingPage();
   void createDialoguePage();
   void createSiteProfilesPage();
+  void createMicrophonePage();
+  // Microphone page: device line, hint and Dene text; the 50 ms meter poll.
+  void refreshMicrophonePanel();
+  void pollMicrophoneLevels();
+  void updateMicrophonePolling();
   QList<QWidget *> addSiteRow(int row, const QString &id, const QString &name, bool removable);
   void rebuildCustomSiteRows();
   void refreshSiteIcons();
@@ -74,8 +87,22 @@ class AudioEffectsPage final : public QWidget {
   WebAudioEffectsController *controller_ = nullptr;
   std::function<dalinira::engine::EngineView *()> platformMeterSource_;
   QTimer platformMeterTimeout_;
+  QTimer microphonePollTimer_;
+  QElapsedTimer microphonePollClock_;
+  float microphoneInputShownDb_ = -60.0f;
+  float microphoneOutputShownDb_ = -60.0f;
+  QLabel *microphoneDevice_ = nullptr;
+  MicrophoneLevelBar *microphoneInputMeter_ = nullptr;
+  MicrophoneLevelBar *microphoneOutputMeter_ = nullptr;
+  QLabel *microphoneInputValue_ = nullptr;
+  QLabel *microphoneOutputValue_ = nullptr;
+  QLabel *microphoneReduction_ = nullptr;
+  int microphoneReductionHold_ = 0;  // poll ticks the reduction label stays up
+  QLabel *microphoneHint_ = nullptr;
+  QPushButton *microphoneTry_ = nullptr;
   quint64 platformMeterGeneration_ = 0;
   QCheckBox *globalToggle_ = nullptr;
+  QLabel *globalStateLabel_ = nullptr;  // "Ses Efektleri • AÇIK/KAPALI"; not clickable
   QCheckBox *reverbToggle_ = nullptr;
   QCheckBox *compressorToggle_ = nullptr;
   QCheckBox *limiterToggle_ = nullptr;
@@ -155,6 +182,13 @@ class AudioEffectsPage final : public QWidget {
   std::array<QPushButton *, 6> parametricPresets_{};
   std::array<QDial *, 3> crossfeedDials_{};
   std::array<QLabel *, 3> crossfeedValues_{};
+  QLabel *crossfeedSpatialNote_ = nullptr;
+  // Spatial audio: headphone / speakers / rotate buttons, a dial page per
+  // mode, and every dial with its value label and setting name.
+  std::array<QPushButton *, 3> spatialModeButtons_{};
+  QStackedWidget *spatialModePages_ = nullptr;
+  struct SpatialDial { QDial *dial = nullptr; QLabel *value = nullptr; QString param; };
+  std::array<SpatialDial, 8> spatialDials_{};
   // Amount (percent), frequency (Hz), mix (percent).
   std::array<QDial *, 3> exciterDials_{};
   std::array<QLabel *, 3> exciterValues_{};

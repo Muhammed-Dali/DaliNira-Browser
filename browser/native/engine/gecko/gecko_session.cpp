@@ -183,9 +183,16 @@ void GeckoSessionView::deliverPolicyRequest(const QJsonObject &message) {
 
 GeckoRequest *GeckoSessionView::clearFind() { return command(QStringLiteral("find_clear")); }
 
-GeckoRequest *GeckoSessionView::answerPermission(const QString &permissionId, bool grant, bool remember) {
-  return command(QStringLiteral("permission_response"),
-                 {{"permissionId", permissionId}, {"grant", grant}, {"remember", remember}});
+// Ends every camera and microphone capture of the tab's documents (site
+// controls: microphone or camera switched off or its permission reset).
+GeckoRequest *GeckoSessionView::stopCapture() { return command(QStringLiteral("stop_capture")); }
+
+GeckoRequest *GeckoSessionView::answerPermission(const QString &permissionId, bool grant, bool remember,
+                                                 const QString &camera, const QString &microphone) {
+  QJsonObject fields{{"permissionId", permissionId}, {"grant", grant}, {"remember", remember}};
+  if (!camera.isEmpty()) fields.insert(QStringLiteral("camera"), camera);
+  if (!microphone.isEmpty()) fields.insert(QStringLiteral("microphone"), microphone);
+  return command(QStringLiteral("permission_response"), fields);
 }
 
 GeckoRequest *GeckoSessionView::fillLogin(const QString &documentId, const QString &origin,
@@ -355,6 +362,7 @@ bool GeckoSession::supportsTranslationOperations() const { return ipc_ && ipc_->
 bool GeckoSession::supportsAudioEffects() const { return ipc_ && ipc_->supportsAudioEffects(); }
 bool GeckoSession::supportsPageTools() const { return ipc_ && ipc_->supportsPageTools(); }
 bool GeckoSession::supportsLoginFill() const { return ipc_ && ipc_->supportsLoginFill(); }
+bool GeckoSession::supportsDrm() const { return ipc_ && ipc_->supportsDrm(); }
 bool GeckoSession::supportsPrivateWindows() const { return ipc_ && ipc_->supportsPrivateWindows(); }
 bool GeckoSession::supportsLifecycleFreeze() const { return ipc_ && ipc_->supportsLifecycleFreeze(); }
 bool GeckoSession::supportsLifecycleDiscard() const { return ipc_ && ipc_->supportsLifecycleDiscard(); }
@@ -493,6 +501,7 @@ bool GeckoSession::start(const Config &config, QString *error) {
   ipc_->setMultiWindowEnabled(config.multiWindow);
   ipc_->setTabMoveEnabled(config.tabMove);
   ipc_->setLoginCaptureEnabled(config.loginCapture);
+  ipc_->setDrmEnabled(config.drm);
   const quint64 generation = generation_;
   connect(ipc_, &GeckoIpcServer::messageReceived, this,
           [this, generation](const QJsonObject &message) { receive(generation, message); });
@@ -539,6 +548,10 @@ bool GeckoSession::start(const Config &config, QString *error) {
   launch.testInput = config.testInput;
   launch.testExtensionXpi = config.testExtensionXpi;
   launch.standardFontsRoot = config.standardFontsRoot;
+  launch.audioSinkName = config.audioSinkName;
+  launch.microphoneName = config.microphoneName;
+  launch.cursorTheme = config.cursorTheme;
+  launch.cursorSize = config.cursorSize;
   nativeDisplay_ = config.nativeDisplay;
   if (nativeDisplay_ && !nativeDisplay_->prepareLaunch(launch, generation_, error)) {
     // A busy transport may belong to another live session. A failed
@@ -677,8 +690,15 @@ GeckoRequest *GeckoSession::submit(const QString &type, QJsonObject fields, int 
       finish(id, QStringLiteral("rejected"), {{"code", "audio-feature-required"}});
       return;
     }
+    if ((pending.type == QLatin1String("drm_status") || pending.type == QLatin1String("drm_install_widevine") ||
+         pending.type == QLatin1String("drm_check_updates") || pending.type == QLatin1String("drm_remove_widevine")) &&
+        !supportsDrm()) {
+      finish(id, QStringLiteral("rejected"), {{"code", "drm-feature-required"}});
+      return;
+    }
     if ((pending.type == QLatin1String("set_zoom") || pending.type == QLatin1String("find") ||
-         pending.type == QLatin1String("find_clear") || pending.type == QLatin1String("permission_response")) &&
+         pending.type == QLatin1String("find_clear") || pending.type == QLatin1String("permission_response") ||
+         pending.type == QLatin1String("stop_capture")) &&
         !supportsCoreFeatures()) {
       finish(id, QStringLiteral("rejected"), {{"code", "core-feature-required"}});
       return;
@@ -1080,21 +1100,43 @@ void GeckoSession::receive(quint64 generation, const QJsonObject &message) {
     }
   } else if (type == QLatin1String("fullscreen")) {
     if (auto *item = view(id)) emit item->fullScreenChanged(message.value(QStringLiteral("fullscreen")).toBool());
+  } else if (type == QLatin1String("drm-status")) {
+    emit drmStatusChanged(message);
+  } else if (type == QLatin1String("drm-event")) {
+    if (auto *item = view(id)) {
+      const QString originSpec = message.value(QStringLiteral("origin")).toString();
+      if (isGeckoPageWebUrl(originSpec)) {
+        emit item->drmEventReported(message.value(QStringLiteral("documentId")).toString(),
+                                    QUrl(originSpec, QUrl::TolerantMode),
+                                    message.value(QStringLiteral("keySystem")).toString(),
+                                    message.value(QStringLiteral("status")).toString());
+      }
+    }
   } else if (type == QLatin1String("permission-request")) {
     // A request no browser tab can answer would wait forever: denied at once.
     const QString permissionId = message.value(QStringLiteral("permissionId")).toString();
     static const QMetaMethod requested = QMetaMethod::fromSignal(&GeckoSessionView::permissionRequested);
     auto *item = view(id);
     if (item && item->isSignalConnected(requested) && isGeckoPageWebUrl(message.value(QStringLiteral("origin")).toString())) {
+      const auto names = [&](const char *key) {
+        QStringList list;
+        for (const QJsonValue &name : message.value(QLatin1String(key)).toArray()) list.append(name.toString());
+        return list;
+      };
       emit item->permissionRequested(permissionId, message.value(QStringLiteral("kind")).toString(),
                                      QUrl(message.value(QStringLiteral("origin")).toString()),
-                                     message.value(QStringLiteral("documentId")).toString());
+                                     message.value(QStringLiteral("documentId")).toString(), names("cameras"),
+                                     names("microphones"));
     } else {
       submit(QStringLiteral("permission_response"),
              {{"tabId", id}, {"permissionId", permissionId}, {"grant", false}, {"remember", false}});
     }
   } else if (type == QLatin1String("permission-cancelled")) {
     if (auto *item = view(id)) emit item->permissionCancelled(message.value(QStringLiteral("permissionId")).toString());
+  } else if (type == QLatin1String("media-capture")) {
+    if (auto *item = view(id))
+      emit item->mediaCaptureChanged(message.value(QStringLiteral("camera")).toBool(),
+                                     message.value(QStringLiteral("microphone")).toBool());
   } else if (type == QLatin1String("download-request")) {
     if (view(id)) emit downloadRequested(id, message);
   } else if (type == QLatin1String("download-blocked")) {

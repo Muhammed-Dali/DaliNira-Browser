@@ -116,6 +116,12 @@ int testTorGeckoProfileIsolation(const QString &base) {
   CHECK(js.contains("user_pref(\"network.dns.disabled\", true);"));
   CHECK(js.contains("user_pref(\"network.trr.mode\", 5);"));
   CHECK(js.contains("user_pref(\"media.peerconnection.enabled\", false);"));
+  CHECK(js.contains("user_pref(\"media.eme.enabled\", false);"));
+  CHECK(js.contains("user_pref(\"media.eme.require-app-approval\", true);"));
+  CHECK(js.contains("user_pref(\"media.gmp-provider.enabled\", false);"));
+  CHECK(js.contains("user_pref(\"media.gmp-widevinecdm.enabled\", false);"));
+  CHECK(js.contains("user_pref(\"media.gmp-widevinecdm.visible\", false);"));
+  CHECK(js.contains("user_pref(\"media.gmp-manager.updateEnabled\", false);"));
   CHECK(js.contains("user_pref(\"security.sandbox.content.level\", 6);"));
   CHECK(js.contains("user_pref(\"browser.privatebrowsing.autostart\", true);"));
   CHECK(js.contains("user_pref(\"browser.cache.disk.enable\", false);"));
@@ -158,6 +164,7 @@ int testTorIpcGuard() {
 
   // Inbound Gecko -> Qt IPC filtering
   for (const char *blocked : {"download-request", "permission-request", "web-app", "extension-update",
+                              "drm-status", "drm-event", "media-capture",
                               "login-submitted", "login-form-detected", "login-field-focus",
                               "new-tab-suggestions-request", "translation-request", "open-external-uri",
                               "unknown-future-event"}) {
@@ -173,7 +180,8 @@ int testTorIpcGuard() {
 
   // Outbound Qt -> Gecko IPC filtering
   for (const char *blockedCmd : {"fill_login", "manage_extension", "install_extension_update",
-                                 "set_extension_state", "internal_suggestions"}) {
+                                 "set_extension_state", "internal_suggestions",
+                                 "drm_status", "drm_install_widevine", "drm_check_updates", "drm_remove_widevine"}) {
     const QJsonObject cmd{{QStringLiteral("type"), QString::fromLatin1(blockedCmd)}};
     CHECK(!evaluateQtToGeckoCommandForSession(true, cmd).allowed);
     CHECK(evaluateQtToGeckoCommandForSession(false, cmd).allowed);

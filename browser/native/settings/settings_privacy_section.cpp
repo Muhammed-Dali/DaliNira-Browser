@@ -10,6 +10,7 @@
 #include "engine/gecko/gecko_backend.h"
 #include "glow_toggle_switch.h"
 #include "i18n/i18n.h"
+#include "newtab/new_tab_scheme.h"
 
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -18,7 +19,9 @@
 #include <QDialog>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -28,10 +31,13 @@
 #include <QRadioButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QStackedWidget>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <memory>
 
 using namespace dalinira::settings_ui;
 
@@ -291,12 +297,34 @@ class PrivacyDetailSubpage final : public QWidget {
     auto *cookiesTitleLabel = new QLabel(I18n::text(QStringLiteral("settings.site.third_party_cookies_allowed_sites")), cookiesHeader);
     cookiesTitleLabel->setObjectName(QStringLiteral("settings-subpage-group-title"));
     cookiesHLayout->addWidget(cookiesTitleLabel, 1);
-    auto *addCookiesBtn = new QPushButton(I18n::text(QStringLiteral("common.add")), cookiesHeader);
-    addCookiesBtn->setObjectName(QStringLiteral("settings-add-btn"));
-    addCookiesBtn->setCursor(Qt::PointingHandCursor);
-    connect(addCookiesBtn, &QPushButton::clicked, this, [this] { showAddSiteDialog(true); });
-    cookiesHLayout->addWidget(addCookiesBtn);
     cookiesSecLayout->addWidget(cookiesHeader);
+
+    // An address field and Ekle in place (no dialog), as the never-sleep
+    // sites card; patterns such as [*.]example.com are kept as typed.
+    auto *cookieAddRow = new QWidget(cookiesSection);
+    auto *cookieAddLayout = new QHBoxLayout(cookieAddRow);
+    cookieAddLayout->setContentsMargins(18, 0, 18, 10);
+    cookieAddLayout->setSpacing(10);
+    auto *cookieInput = new QLineEdit(cookieAddRow);
+    cookieInput->setObjectName(QStringLiteral("settings-cookie-add-input"));
+    cookieInput->setPlaceholderText(I18n::text(QStringLiteral("settings.site.cookie_pattern_placeholder")));
+    cookieInput->setAccessibleName(I18n::text(QStringLiteral("settings.site.third_party_cookies_allowed_sites")));
+    cookieInput->setClearButtonEnabled(true);
+    auto *cookieAddBtn = new QPushButton(I18n::text(QStringLiteral("common.add")), cookieAddRow);
+    cookieAddBtn->setObjectName(QStringLiteral("settings-cookie-add-btn"));
+    cookieAddBtn->setCursor(Qt::PointingHandCursor);
+    cookieAddLayout->addWidget(cookieInput, 1);
+    cookieAddLayout->addWidget(cookieAddBtn, 0);
+    const auto addCookieException = [this, cookieInput] {
+      const QString raw = cookieInput->text().trimmed();
+      if (raw.isEmpty() || !profileService_ || key_.isEmpty()) return;
+      if (!profileService_->addSitePermissionRule(key_, raw, true)) return;
+      cookieInput->clear();
+      refresh();
+    };
+    connect(cookieAddBtn, &QPushButton::clicked, this, addCookieException);
+    connect(cookieInput, &QLineEdit::returnPressed, this, addCookieException);
+    cookiesSecLayout->addWidget(cookieAddRow);
 
     auto *noticeBox = new QFrame(cookiesSection);
     noticeBox->setObjectName(QStringLiteral("settings-cookies-notice"));
@@ -776,73 +804,6 @@ class PrivacyDetailSubpage final : public QWidget {
     }
   }
 
-  void showAddSiteDialog(bool allow) {
-    QDialog dialog(this);
-    dialog.setWindowTitle(I18n::text(QStringLiteral("settings.site.add_site_title")));
-    dialog.setWindowFlags(dialog.windowFlags() & ~Qt::WindowContextHelpButtonHint);
-    dialog.setMinimumWidth(440);
-    const QPalette pal = QApplication::palette();
-    const bool light = pal.color(QPalette::Window).lightness() >= 128;
-    const QColor accent = pal.color(QPalette::Highlight).isValid()
-        ? pal.color(QPalette::Highlight)
-        : (light ? QColor(QStringLiteral("#1873d1")) : QColor(QStringLiteral("#58a6c7")));
-    const QColor accentFg = pal.color(QPalette::HighlightedText).isValid()
-        ? pal.color(QPalette::HighlightedText)
-        : (light ? QColor(Qt::white) : QColor(QStringLiteral("#0b1620")));
-    dialog.setStyleSheet(QStringLiteral(R"CSS(
-      QDialog { background: %1; color: %2; border: 1px solid %4; border-radius: 12px; }
-      QLabel { color: %2; font-size: 13px; }
-      QLineEdit { min-height: 34px; background: %3; color: %2; border: 1px solid %4; border-radius: 7px; padding: 0 10px; font-size: 13px; }
-      QLineEdit:focus { border: 2px solid %5; padding: 0 9px; }
-      QPushButton { min-height: 32px; background: %6; color: %2; border: 1px solid %4; border-radius: 7px; padding: 0 16px; font-weight: 550; }
-      QPushButton:hover { background: %7; }
-      QPushButton#primary { background: %5; color: %8; border: 1px solid %5; }
-    )CSS").arg(light ? QStringLiteral("#ffffff") : QStringLiteral("#151d26"),
-               light ? QStringLiteral("#17212b") : QStringLiteral("#edf5fc"),
-               light ? QStringLiteral("#f4f7fa") : QStringLiteral("#111820"),
-               light ? QStringLiteral("#c7d1dc") : QStringLiteral("#3a4958"),
-               accent.name(QColor::HexRgb),
-               light ? QStringLiteral("#edf2f7") : QStringLiteral("#232b36"),
-               light ? QStringLiteral("#e1e8f0") : QStringLiteral("#2c3644"),
-               accentFg.name(QColor::HexRgb)));
-
-    auto *layout = new QVBoxLayout(&dialog);
-    layout->setContentsMargins(20, 20, 20, 20);
-    layout->setSpacing(14);
-
-    auto *titleLbl = new QLabel(I18n::text(QStringLiteral("settings.site.add_third_party_cookie_site")), &dialog);
-    titleLbl->setStyleSheet(QStringLiteral("font-size: 16px; font-weight: 650;"));
-    layout->addWidget(titleLbl);
-
-    auto *descLbl = new QLabel(I18n::text(QStringLiteral("settings.site.add_site_prompt_wildcard")), &dialog);
-    descLbl->setWordWrap(true);
-    layout->addWidget(descLbl);
-
-    auto *edit = new QLineEdit(&dialog);
-    edit->setPlaceholderText(I18n::text(QStringLiteral("settings.site.cookie_pattern_placeholder")));
-    layout->addWidget(edit);
-
-    auto *btnLayout = new QHBoxLayout;
-    btnLayout->addStretch();
-    auto *cancelBtn = new QPushButton(I18n::text(QStringLiteral("common.cancel")), &dialog);
-    auto *addBtn = new QPushButton(I18n::text(QStringLiteral("common.add")), &dialog);
-    addBtn->setObjectName(QStringLiteral("primary"));
-    btnLayout->addWidget(cancelBtn);
-    btnLayout->addWidget(addBtn);
-    layout->addLayout(btnLayout);
-
-    connect(cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
-    connect(addBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
-
-    if (dialog.exec() == QDialog::Accepted && profileService_) {
-      const QString raw = edit->text().trimmed();
-      if (!raw.isEmpty()) {
-        profileService_->addSitePermissionRule(key_, raw, allow);
-        refresh();
-      }
-    }
-  }
-
   void populateSiteList(QVBoxLayout *layout, const QStringList &origins) {
     while (QLayoutItem *item = layout->takeAt(0)) {
       if (item->widget()) delete item->widget();
@@ -1019,6 +980,7 @@ QWidget *SettingsPage::createPrivacySection() {
       }
     }
   };
+  openPrivacyDetailHook_ = openSubpage;
 
   auto *policy = profileService_->siteProtection() ? profileService_->siteProtection()->settings() : nullptr;
   const bool privateWindow = profileService_->isPrivate();
@@ -1902,6 +1864,370 @@ QWidget *SettingsPage::createPrivacySection() {
   section.layout->addWidget(extraSecCard);
 
   // =========================================================================
+  // KART 5B — DRM / KORUMALI İÇERİK (Gecko EME & Google Widevine CDM)
+  // =========================================================================
+  auto *drmCard = makeCard(section.page, I18n::text(QStringLiteral("settings.drm.card_title")));
+
+  auto *drmEnableSwitch = new GlowToggleSwitch(drmCard);
+  drmEnableSwitch->setObjectName(QStringLiteral("settings-privacy-drm-enabled"));
+  drmEnableSwitch->setAccessibleName(I18n::text(QStringLiteral("settings.drm.enable_title")));
+  drmEnableSwitch->setChecked(profileService_->isProtectedContentEnabled());
+  addRow(drmCard, settingRow(
+      drmCard,
+      I18n::text(QStringLiteral("settings.drm.enable_title")),
+      I18n::text(QStringLiteral("settings.drm.enable_desc")),
+      drmEnableSwitch,
+      BrowserIcon::ProtectedContent,
+      true));
+
+  auto *drmBody = new QWidget(drmCard);
+  auto *drmBodyLayout = new QVBoxLayout(drmBody);
+  drmBodyLayout->setContentsMargins(18, 12, 18, 16);
+  drmBodyLayout->setSpacing(10);
+
+  auto *drmStatusLabel = new QLabel(drmBody);
+  drmStatusLabel->setObjectName(QStringLiteral("settings-privacy-drm-status"));
+  drmStatusLabel->setWordWrap(true);
+  drmBodyLayout->addWidget(drmStatusLabel);
+
+  auto *drmVersionLabel = new QLabel(drmBody);
+  drmVersionLabel->setObjectName(QStringLiteral("settings-privacy-drm-version"));
+  drmVersionLabel->setWordWrap(true);
+  drmBodyLayout->addWidget(drmVersionLabel);
+
+  auto *drmFeedbackLabel = new QLabel(drmBody);
+  drmFeedbackLabel->setObjectName(QStringLiteral("settings-subpage-note"));
+  drmFeedbackLabel->setWordWrap(true);
+  drmFeedbackLabel->hide();
+  drmBodyLayout->addWidget(drmFeedbackLabel);
+
+  auto *drmActionsRow = new QHBoxLayout;
+  drmActionsRow->setSpacing(8);
+  auto *drmInstallBtn = new QPushButton(I18n::text(QStringLiteral("settings.drm.install_button")), drmBody);
+  drmInstallBtn->setObjectName(QStringLiteral("settings-privacy-drm-install"));
+  drmInstallBtn->setCursor(Qt::PointingHandCursor);
+  auto *drmCheckUpdatesBtn = new QPushButton(I18n::text(QStringLiteral("settings.drm.check_updates_button")), drmBody);
+  drmCheckUpdatesBtn->setObjectName(QStringLiteral("settings-privacy-drm-check-updates"));
+  drmCheckUpdatesBtn->setCursor(Qt::PointingHandCursor);
+  auto *drmRemoveBtn = new QPushButton(I18n::text(QStringLiteral("settings.drm.remove_button")), drmBody);
+  drmRemoveBtn->setObjectName(QStringLiteral("settings-privacy-drm-remove"));
+  drmRemoveBtn->setProperty("danger", true);
+  drmRemoveBtn->setCursor(Qt::PointingHandCursor);
+  drmActionsRow->addWidget(drmInstallBtn);
+  drmActionsRow->addWidget(drmCheckUpdatesBtn);
+  drmActionsRow->addWidget(drmRemoveBtn);
+  drmActionsRow->addStretch(1);
+  drmBodyLayout->addLayout(drmActionsRow);
+
+  auto *drmPrivacyNote = new QLabel(I18n::text(QStringLiteral("settings.drm.privacy_notice")), drmBody);
+  drmPrivacyNote->setObjectName(QStringLiteral("settings-subpage-note"));
+  drmPrivacyNote->setWordWrap(true);
+  drmBodyLayout->addWidget(drmPrivacyNote);
+
+  // Per-site DRM permissions (single source of truth in BrowserProfileService: customPermissions/protectedContent/*)
+  auto *drmSitesTitle = new QLabel(I18n::text(QStringLiteral("settings.drm.site_permissions_title")), drmBody);
+  drmSitesTitle->setObjectName(QStringLiteral("settings-row-title"));
+  drmBodyLayout->addWidget(drmSitesTitle);
+
+  auto *drmSitesDesc = new QLabel(I18n::text(QStringLiteral("settings.drm.site_permissions_desc")), drmBody);
+  drmSitesDesc->setObjectName(QStringLiteral("settings-row-description"));
+  drmSitesDesc->setWordWrap(true);
+  drmBodyLayout->addWidget(drmSitesDesc);
+
+  auto *drmSitesList = new QListWidget(drmBody);
+  drmSitesList->setObjectName(QStringLiteral("settings-privacy-drm-sites-list"));
+  drmSitesList->setIconSize(QSize(18, 18));
+  drmSitesList->setMinimumHeight(90);
+  drmSitesList->setMaximumHeight(160);
+  drmBodyLayout->addWidget(drmSitesList);
+  // Bounded per-widget RAM cache for DRM site favicons; pruned on refresh/remove and
+  // freed automatically when SettingsPage closes.
+  auto drmSiteIcons = std::make_shared<QHash<QString, QIcon>>();
+
+  QLineEdit *drmOriginEdit = nullptr;
+  QPushButton *drmAllowSiteBtn = nullptr;
+  QPushButton *drmDenySiteBtn = nullptr;
+  QPushButton *drmRemoveSiteBtn = nullptr;
+  if (!privateWindow) {
+    auto *drmSiteInputRow = new QHBoxLayout;
+    drmSiteInputRow->setSpacing(8);
+    drmOriginEdit = new QLineEdit(drmBody);
+    drmOriginEdit->setObjectName(QStringLiteral("settings-privacy-drm-site-input"));
+    drmOriginEdit->setPlaceholderText(QStringLiteral("https://www.netflix.com"));
+    drmOriginEdit->setMaxLength(256);
+    drmAllowSiteBtn = new QPushButton(I18n::text(QStringLiteral("settings.site.state_allowed")), drmBody);
+    drmAllowSiteBtn->setObjectName(QStringLiteral("settings-privacy-drm-site-allow"));
+    drmAllowSiteBtn->setCursor(Qt::PointingHandCursor);
+    drmDenySiteBtn = new QPushButton(I18n::text(QStringLiteral("permission.block")), drmBody);
+    drmDenySiteBtn->setObjectName(QStringLiteral("settings-privacy-drm-site-deny"));
+    drmDenySiteBtn->setCursor(Qt::PointingHandCursor);
+    drmRemoveSiteBtn = new QPushButton(I18n::text(QStringLiteral("common.remove")), drmBody);
+    drmRemoveSiteBtn->setObjectName(QStringLiteral("settings-privacy-drm-site-remove"));
+    drmRemoveSiteBtn->setProperty("danger", true);
+    drmRemoveSiteBtn->setCursor(Qt::PointingHandCursor);
+    drmSiteInputRow->addWidget(drmOriginEdit, 1);
+    drmSiteInputRow->addWidget(drmAllowSiteBtn);
+    drmSiteInputRow->addWidget(drmDenySiteBtn);
+    drmSiteInputRow->addWidget(drmRemoveSiteBtn);
+    drmBodyLayout->addLayout(drmSiteInputRow);
+  }
+
+  addRow(drmCard, drmBody);
+  section.layout->addWidget(drmCard);
+
+  const auto formatDrmStateText = [](const QJsonObject &st, bool drmPrefOn) -> QString {
+    if (st.isEmpty()) {
+      return drmPrefOn ? I18n::text(QStringLiteral("settings.drm.status_not_installed"))
+                       : I18n::text(QStringLiteral("settings.drm.status_disabled"));
+    }
+    const QString state = st.value(QStringLiteral("state")).toString();
+    if (state == QLatin1String("installed")) return I18n::text(QStringLiteral("settings.drm.status_installed"));
+    if (state == QLatin1String("installing")) return I18n::text(QStringLiteral("settings.drm.status_installing"));
+    if (state == QLatin1String("checking")) return I18n::text(QStringLiteral("settings.drm.status_checking"));
+    if (state == QLatin1String("disabled")) return I18n::text(QStringLiteral("settings.drm.status_disabled"));
+    if (state == QLatin1String("corrupted")) return I18n::text(QStringLiteral("settings.drm.status_corrupted"));
+    if (state == QLatin1String("incompatible")) return I18n::text(QStringLiteral("settings.drm.status_incompatible"));
+    if (state == QLatin1String("unsupported")) return I18n::text(QStringLiteral("settings.drm.status_unsupported"));
+    if (state == QLatin1String("tor-blocked")) return I18n::text(QStringLiteral("settings.drm.status_tor_blocked"));
+    if (state == QLatin1String("error")) return I18n::text(QStringLiteral("settings.drm.status_error"));
+    return I18n::text(QStringLiteral("settings.drm.status_not_installed"));
+  };
+
+  const auto refreshDrmUi = [this, drmEnableSwitch, drmStatusLabel, drmVersionLabel, drmFeedbackLabel,
+                             drmInstallBtn, drmCheckUpdatesBtn, drmRemoveBtn, drmSitesList, drmSiteIcons,
+                             formatDrmStateText](const QJsonObject &explicitStatus = QJsonObject()) {
+    const bool drmOn = profileService_->isProtectedContentEnabled();
+    {
+      const QSignalBlocker blocker(drmEnableSwitch);
+      drmEnableSwitch->setChecked(drmOn);
+    }
+    auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
+        dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+    const QJsonObject st = !explicitStatus.isEmpty() ? explicitStatus : (gecko ? gecko->lastDrmStatus() : QJsonObject());
+    const bool hostDrmReady = gecko && gecko->supportsDrm();
+    const QString state = st.value(QStringLiteral("state")).toString();
+    const bool busy = (state == QLatin1String("installing") || state == QLatin1String("checking"));
+    const bool installed = st.value(QStringLiteral("installed")).toBool();
+    const QString version = st.value(QStringLiteral("version")).toString();
+    const QString lastErr = st.value(QStringLiteral("lastError")).toString();
+
+    drmStatusLabel->setText(
+        I18n::text(QStringLiteral("settings.drm.status_label")).arg(formatDrmStateText(st, drmOn)));
+    drmVersionLabel->setText(
+        I18n::text(QStringLiteral("settings.drm.version_label"))
+            .arg(version.isEmpty() ? QStringLiteral("—") : version));
+
+    if (!lastErr.isEmpty() && state != QLatin1String("installing") && state != QLatin1String("checking")) {
+      drmFeedbackLabel->setText(I18n::text(QStringLiteral("settings.drm.error_detail")).arg(lastErr));
+      drmFeedbackLabel->show();
+    } else if (st.value(QStringLiteral("updateAvailable")).toBool() &&
+               !st.value(QStringLiteral("availableVersion")).toString().isEmpty()) {
+      drmFeedbackLabel->setText(I18n::text(QStringLiteral("settings.drm.update_available"))
+                                    .arg(st.value(QStringLiteral("availableVersion")).toString()));
+      drmFeedbackLabel->show();
+    } else {
+      drmFeedbackLabel->hide();
+    }
+
+    drmInstallBtn->setEnabled(hostDrmReady && !busy && state != QLatin1String("unsupported") &&
+                              state != QLatin1String("tor-blocked"));
+    drmCheckUpdatesBtn->setEnabled(hostDrmReady && !busy && state != QLatin1String("unsupported") &&
+                                   state != QLatin1String("tor-blocked"));
+    drmRemoveBtn->setEnabled(hostDrmReady && !busy && (installed || drmOn || state == QLatin1String("corrupted") ||
+                                                       state == QLatin1String("incompatible")));
+
+    drmSitesList->clear();
+    const QStringList allowed = profileService_->allowedOrigins(QStringLiteral("protectedContent"));
+    const QStringList denied = profileService_->deniedOrigins(QStringLiteral("protectedContent"));
+    QSet<QString> activeOrigins;
+    activeOrigins.reserve(allowed.size() + denied.size());
+    for (const QString &origin : allowed) activeOrigins.insert(origin);
+    for (const QString &origin : denied) activeOrigins.insert(origin);
+
+    // Prune any icons whose site is no longer in the DRM list so removed sites
+    // never linger in RAM.
+    for (auto it = drmSiteIcons->begin(); it != drmSiteIcons->end(); ) {
+      if (!activeOrigins.contains(it.key())) {
+        it = drmSiteIcons->erase(it);
+      } else {
+        ++it;
+      }
+    }
+    if (drmSiteIcons->isEmpty()) drmSiteIcons->squeeze();
+
+    const auto resolveDrmSiteIcon = [this, drmSiteIcons](const QString &origin) -> QIcon {
+      auto cached = drmSiteIcons->constFind(origin);
+      if (cached != drmSiteIcons->cend() && !cached.value().isNull()) {
+        return cached.value();
+      }
+      const QUrl url(origin, QUrl::TolerantMode);
+      QIcon icon;
+      if (url.isValid()) {
+        icon = cachedNewTabFavicon(profileService_, url);
+        if (icon.isNull()) {
+          icon = platformPresetFavicon(url);
+        }
+      }
+      if (!icon.isNull()) {
+        // Keep only a compact 32x32 icon in RAM for the list row.
+        const QPixmap compact = icon.pixmap(32, 32);
+        if (!compact.isNull()) {
+          const QIcon compactIcon(compact);
+          drmSiteIcons->insert(origin, compactIcon);
+          return compactIcon;
+        }
+      }
+      return BrowserIcons::icon(BrowserIcon::ProtectedContent);
+    };
+
+    for (const QString &origin : allowed) {
+      auto *item = new QListWidgetItem(
+          resolveDrmSiteIcon(origin),
+          QStringLiteral("%1 — %2").arg(origin, I18n::text(QStringLiteral("settings.site.state_allowed"))),
+          drmSitesList);
+      item->setData(Qt::UserRole, origin);
+    }
+    for (const QString &origin : denied) {
+      auto *item = new QListWidgetItem(
+          resolveDrmSiteIcon(origin),
+          QStringLiteral("%1 — %2").arg(origin, I18n::text(QStringLiteral("shield.cookies_blocked"))),
+          drmSitesList);
+      item->setData(Qt::UserRole, origin);
+    }
+    if (drmSitesList->count() == 0) {
+      auto *empty = new QListWidgetItem(I18n::text(QStringLiteral("settings.site.no_sites_added")), drmSitesList);
+      empty->setFlags(Qt::NoItemFlags);
+    }
+  };
+
+  connect(drmEnableSwitch, &QCheckBox::toggled, this, [this, refreshDrmUi](bool checked) {
+    profileService_->setProtectedContentEnabled(checked);
+    if (!checked) return;
+    auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
+        dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+    if (!gecko || !gecko->supportsDrm()) return;
+    const QJsonObject st = gecko->lastDrmStatus();
+    const QString state = st.value(QStringLiteral("state")).toString();
+    const bool validInstalled =
+        st.value(QStringLiteral("installed")).toBool() && st.value(QStringLiteral("valid")).toBool();
+    if (!validInstalled && state != QLatin1String("installing") && state != QLatin1String("checking")) {
+      const QPointer<SettingsPage> guard(this);
+      gecko->installWidevine([guard, refreshDrmUi](bool, const QJsonObject &updated, const QString &) {
+        if (guard) refreshDrmUi(updated);
+      });
+    }
+  });
+
+  connect(drmInstallBtn, &QPushButton::clicked, this, [this, drmFeedbackLabel, refreshDrmUi] {
+    profileService_->setProtectedContentEnabled(true);
+    auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
+        dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+    if (!gecko || !gecko->supportsDrm()) {
+      drmFeedbackLabel->setText(I18n::text(QStringLiteral("settings.drm.status_error")));
+      drmFeedbackLabel->show();
+      return;
+    }
+    const QPointer<SettingsPage> guard(this);
+    gecko->installWidevine([guard, refreshDrmUi](bool, const QJsonObject &st, const QString &) {
+      if (guard) refreshDrmUi(st);
+    });
+  });
+
+  connect(drmCheckUpdatesBtn, &QPushButton::clicked, this, [this, drmFeedbackLabel, refreshDrmUi] {
+    auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
+        dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+    if (!gecko || !gecko->supportsDrm()) return;
+    const QPointer<SettingsPage> guard(this);
+    gecko->checkWidevineUpdates(true, [guard, drmFeedbackLabel, refreshDrmUi](bool ok, const QJsonObject &st, const QString &) {
+      if (!guard) return;
+      refreshDrmUi(st);
+      if (ok && !st.value(QStringLiteral("updateAvailable")).toBool() && st.value(QStringLiteral("lastError")).toString().isEmpty()) {
+        drmFeedbackLabel->setText(I18n::text(QStringLiteral("settings.drm.up_to_date")));
+        drmFeedbackLabel->show();
+      }
+    });
+  });
+
+  connect(drmRemoveBtn, &QPushButton::clicked, this, [this, refreshDrmUi] {
+    profileService_->setProtectedContentEnabled(false);
+    auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
+        dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+    if (!gecko || !gecko->supportsDrm()) {
+      refreshDrmUi({});
+      return;
+    }
+    const QPointer<SettingsPage> guard(this);
+    gecko->removeWidevine([guard, refreshDrmUi](bool, const QJsonObject &st, const QString &) {
+      if (guard) refreshDrmUi(st);
+    });
+  });
+
+  if (drmOriginEdit && drmAllowSiteBtn && drmDenySiteBtn && drmRemoveSiteBtn) {
+    connect(drmSitesList, &QListWidget::itemClicked, this, [drmOriginEdit](QListWidgetItem *item) {
+      if (!item) return;
+      const QString origin = item->data(Qt::UserRole).toString();
+      if (!origin.isEmpty()) drmOriginEdit->setText(origin);
+    });
+    const auto normalizeDrmOrigin = [](const QString &raw) -> QString {
+      QString text = raw.trimmed();
+      if (text.isEmpty()) return {};
+      if (!text.contains(QStringLiteral("://"))) text.prepend(QStringLiteral("https://"));
+      const QUrl url(text, QUrl::TolerantMode);
+      if (!BrowserProfileService::isPermissibleWebOrigin(url)) return {};
+      return BrowserProfileService::canonicalOrigin(url);
+    };
+    connect(drmAllowSiteBtn, &QPushButton::clicked, this, [this, drmOriginEdit, normalizeDrmOrigin] {
+      const QString canon = normalizeDrmOrigin(drmOriginEdit->text());
+      if (canon.isEmpty()) return;
+      profileService_->addSitePermissionRule(QStringLiteral("protectedContent"), canon, true);
+      drmOriginEdit->clear();
+    });
+    connect(drmDenySiteBtn, &QPushButton::clicked, this, [this, drmOriginEdit, normalizeDrmOrigin] {
+      const QString canon = normalizeDrmOrigin(drmOriginEdit->text());
+      if (canon.isEmpty()) return;
+      profileService_->addSitePermissionRule(QStringLiteral("protectedContent"), canon, false);
+      drmOriginEdit->clear();
+    });
+    connect(drmRemoveSiteBtn, &QPushButton::clicked, this, [this, drmOriginEdit, drmSitesList, drmSiteIcons, normalizeDrmOrigin] {
+      QString target = normalizeDrmOrigin(drmOriginEdit->text());
+      if (target.isEmpty() && drmSitesList->currentItem()) {
+        target = drmSitesList->currentItem()->data(Qt::UserRole).toString();
+      }
+      if (target.isEmpty()) return;
+      drmSiteIcons->remove(target);
+      if (drmSiteIcons->isEmpty()) drmSiteIcons->squeeze();
+      const QUrl targetUrl(target, QUrl::TolerantMode);
+      if (targetUrl.isValid()) {
+        const QString targetHost = targetUrl.host().toLower();
+        bool stillBookmarked = false;
+        const QList<QUrl> savedBookmarks = profileService_->bookmarks();
+        for (const QUrl &bm : savedBookmarks) {
+          if (bm.host().toLower() == targetHost) {
+            stillBookmarked = true;
+            break;
+          }
+        }
+        evictNewTabFavicon(profileService_, targetUrl, !stillBookmarked);
+      }
+      profileService_->removeSitePermissionRule(QStringLiteral("protectedContent"), target);
+      drmOriginEdit->clear();
+    });
+  }
+
+  if (auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
+          dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko))) {
+    connect(gecko, &dalinira::engine::GeckoBackend::drmStatusChanged, this,
+            [refreshDrmUi](const QJsonObject &st) { refreshDrmUi(st); });
+    if (gecko->supportsDrm()) {
+      const QPointer<SettingsPage> guard(this);
+      gecko->queryDrmStatus([guard, refreshDrmUi](bool ok, const QJsonObject &st, const QString &) {
+        if (guard && ok) refreshDrmUi(st);
+      });
+    }
+  }
+  connect(profileService_, &BrowserProfileService::permissionsPolicyChanged, this, [refreshDrmUi] { refreshDrmUi({}); });
+
+  // =========================================================================
   // KART 6 — KORUMA İSTİSNALARI (Per-Site Protection Exceptions)
   // =========================================================================
   auto *exceptionsCard = makeCard(section.page, I18n::text(QStringLiteral("settings.privacy.exceptions_card")));
@@ -2118,7 +2444,7 @@ QWidget *SettingsPage::createPrivacySection() {
                      customKnownFpSwitch, customSuspectedFpCombo, gpcSwitch, stripTrackingSwitch, cookieNoticesSwitch,
                      autoReloadSwitch, cookiePolicyCombo, httpsSwitch, httpsOnlyCombo, dnsModeCombo, fingerprintSwitch,
                      strictRfpSwitch, standardFontsSwitch, standardFontsRequires, standardFontsState, sikiFontsSwitch, sikiFontsNote,
-                     sikiFontsState, adultSwitch, exceptionFilterCombo, sitePolicyCountLabel, sitePoliciesList] {
+                     sikiFontsState, adultSwitch, exceptionFilterCombo, sitePolicyCountLabel, sitePoliciesList, refreshDrmUi] {
     const bool masterOn = policy ? policy->protectionEnabled() : dalinira::privacy::kDefaultSiteProtectionEnabled;
     const QString etpMode = profileService_->etpMode();
     const auto syncCheck = [](QCheckBox *cb, bool checked, bool enabled = true) {
@@ -2288,6 +2614,7 @@ QWidget *SettingsPage::createPrivacySection() {
       }
     }
     if (updatePrivacySubtitles_) updatePrivacySubtitles_();
+    refreshDrmUi({});
   };
 
   if (policy) {
@@ -2346,4 +2673,9 @@ QWidget *SettingsPage::createPrivacySection() {
   privacyStack_->addWidget(section.page);
   privacyStack_->addWidget(privacySubpage_);
   return privacyStack_;
+}
+
+void SettingsPage::openPrivacyDetail(const QString &key) {
+  setCategory(Category::Privacy);
+  if (openPrivacyDetailHook_) openPrivacyDetailHook_(key);
 }

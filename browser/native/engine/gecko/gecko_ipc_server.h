@@ -118,6 +118,9 @@ class GeckoIpcServer : public QObject {
   // Login form detection & submission capture (login-capture-v1).
   void setLoginCaptureEnabled(bool enabled) { if (!authenticated_) loginCaptureRequested_ = enabled; }
   bool supportsLoginCapture() const { return authenticated_ && loginCapture_; }
+  // Opt-in DRM / Widevine CDM control & EME event reporting (drm-v1).
+  void setDrmEnabled(bool enabled) { if (!authenticated_) drmRequested_ = enabled; }
+  bool supportsDrm() const { return authenticated_ && drm_; }
   // Private display windows (private-windows-v1, with multi-window-v1).
   bool supportsPrivateWindows() const { return authenticated_ && privateWindows_; }
   bool supportsLifecycleFreeze() const { return lifecycleFreeze_; }
@@ -183,6 +186,10 @@ class GeckoIpcServer : public QObject {
   // shapes, bounded sizes, http(s) URLs only. Tab ids are checked separately.
   static bool isCoreEvent(const QString &type);
   static bool isValidCoreEvent(const QString &type, const QJsonObject &message);
+  // Camera C2: a camera or microphone name crossing IPC (1..256 characters,
+  // no control characters) and a list of them (an array of at most 16).
+  static bool isValidMediaDeviceName(const QString &name);
+  static bool isValidMediaDeviceNameList(const QJsonValue &value);
   // context-menu-v1: exactly {documentId, kind (page|link|selection), linkUrl
   // (http(s), no user info, only for a link), linkText, selectionText, x, y},
   // bounded; x and y are the pointer in the tab's view. Tab ids are checked separately.
@@ -219,6 +226,9 @@ class GeckoIpcServer : public QObject {
   // of the start URL's origin and an optional #rrggbb colour. Secure means
   // https, or http on localhost; never credentials. Tab ids are checked separately.
   static bool isValidWebAppEvent(const QJsonObject &message, bool withIdentity = false);
+  // drm-v1: validated Widevine/EME status and per-tab EME request events.
+  static bool isValidDrmStatusEvent(const QJsonObject &message);
+  static bool isValidDrmEvent(const QJsonObject &message);
 
   // Sends one command to the authenticated host; false if that is not possible.
   bool send(const QJsonObject &message);
@@ -300,6 +310,8 @@ class GeckoIpcServer : public QObject {
   bool loginFill_ = false;
   bool loginCapture_ = false;
   bool loginCaptureRequested_ = true;
+  bool drm_ = false;
+  bool drmRequested_ = true;
   bool privateWindows_ = false;
   bool lifecycleFreeze_ = false;
   bool lifecycleDiscard_ = false;

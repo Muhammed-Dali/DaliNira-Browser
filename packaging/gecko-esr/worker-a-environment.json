@@ -1,9 +1,9 @@
 {
   "builderId": "local-cachyos-i5-9300h",
-  "environmentId": "local-9b556367-20261206T2133Z",
+  "environmentId": "local-7ebb4da3-20261215T1803Z",
   "host": {
-    "kernel": "7.3.7-2-cachyos",
-    "kernelVersion": "#1 SMP PREEMPT_DYNAMIC Thu, 03 Dec 2026 10:41:20 +0000",
+    "kernel": "7.3.8-1-cachyos",
+    "kernelVersion": "#1 SMP PREEMPT_DYNAMIC Mon, 07 Dec 2026 10:17:12 +0000",
     "machine": "x86_64",
     "osRelease": {
       "ID": "cachyos",
@@ -15,6 +15,6 @@
     "runtime": "bwrap-unshare-net"
   },
   "label": "a",
-  "recordedAtUtc": "2026-12-06T21:34:06Z",
+  "recordedAtUtc": "2026-12-15T18:04:16Z",
   "schema": 1
 }

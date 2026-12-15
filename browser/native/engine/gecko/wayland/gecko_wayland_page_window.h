@@ -226,6 +226,8 @@ class GeckoWaylandPageWindow : public QWindow {
   int shmCopies() const { return shmCopies_; }
   qint64 copiedBytes() const { return copiedBytes_; }
   int bufferAccessesDuringRender() const { return bufferAccessesDuringRender_; }
+  void setImmediatePresentForTesting(bool on) { immediatePresent_ = on; }
+  void scheduleRenderForTesting() { scheduleRender(); }
   QJsonObject inspect() const;
 
  signals:
@@ -451,6 +453,26 @@ class GeckoWaylandPageWindow : public QWindow {
   bool wantKeyboard_ = false;
   bool contentSeen_ = false;
   bool rendering_ = false;
+  // DALINIRA_WAYLAND_FRAME_TIMING=1: one line per second of frame pacing
+  // (commits, renders, frame callback intervals, render cost). Off: null.
+  struct FrameTiming;
+  std::unique_ptr<FrameTiming> frameTiming_;
+  // Immediate present (GL default; DALINIRA_WAYLAND_IMMEDIATE_PRESENT=0/1):
+  // a client commit is presented at once (swap interval 0) instead of at
+  // the next UpdateRequest; frame callbacks wait for the UpdateRequest.
+  bool immediatePresent_ = false;
+  bool renderWanted_ = false;
+  bool commitPresentQueued_ = false;
+  bool deferCallbacks_ = false;
+  bool callbacksOwed_ = false;
+  bool callbackOnlyRequest_ = false;  // the pending UpdateRequest only releases callbacks
+  int commitPresents_ = 0;
+  int updateRequests_ = 0;
+  void scheduleCommitPresent();
+  void presentCommitted();
+  bool onlyStaleContent() const;  // a copy runs, nothing new to show
+  void noteDmabufIssued(qint64 startUs);
+  void sendFrameCallbacksNow();
   bool resizeContentToViewport_ = false;
   bool awaitingContentReady_ = false;
   QSize fenceTargetSize_;
@@ -488,6 +510,8 @@ class GeckoWaylandPageWindow : public QWindow {
   int rejectedBuffers_ = 0;
   std::unique_ptr<DmabufCommitImporter> dmabufImporter_;
   QTimer dmabufPollTimer_;
+  bool freshContent_ = false;     // imported, not yet rendered
+  bool refreshPending_ = false;   // presented, its UpdateRequest not yet seen
   quint64 dmabufSerial_ = 0;
   // Per submitted serial: what that commit applied, kept until the serial
   // is presented (or can no longer be).
@@ -496,6 +520,8 @@ class GeckoWaylandPageWindow : public QWindow {
     std::optional<AppliedCommit> applied;  // the index's record of this applied buffer
     quint64 sealFrame = 0;                 // the renderer seal of this buffer, 0 = none
     int commit = 0;                        // commits_ when it was committed
+    qint64 submittedUs = -1;               // frame timing only
+    qint64 copiedUs = -1;                  // frame timing only: copy issued
   };
   QMap<quint64, DmabufFrame> dmabufFrames_;
   int dmabufSubmitted_ = 0;

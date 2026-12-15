@@ -555,7 +555,7 @@ class TestGeckoWaylandCompositor : public QObject {
   // Forces a fresh frame from the owned copies and waits for it.
   static bool presentAgain(GeckoWaylandPageWindow *page) {
     const int before = page->framesPresented();
-    page->requestUpdate();
+    page->scheduleRenderForTesting();  // the path every production redraw takes
     return QTest::qWaitFor([&] { return page->framesPresented() > before; }, 3000);
   }
 
@@ -3552,6 +3552,32 @@ class TestGeckoWaylandCompositor : public QObject {
     finish(s);
   }
 
+  // Immediate present: a client commit is presented at once, not at the
+  // next UpdateRequest (one frame later). Frame callbacks still go out only
+  // at UpdateRequests (the outer display's pace), so the client never runs
+  // ahead of the display.
+  void commitPresentsAtOnceCallbacksStayPaced() {
+    Session s;
+    QVERIFY(mapClient(s, {QStringLiteral("--animate")}));
+    s.page->setImmediatePresentForTesting(true);
+    QTest::qWait(300);
+    const QJsonObject before = s.page->inspect();
+    const int callbacks = s.page->frameCallbacksSent();
+    QTest::qWait(600);
+    const QJsonObject after = s.page->inspect();
+    const int commitPresents = after.value("commitPresents").toInt() - before.value("commitPresents").toInt();
+    const int updates = after.value("updateRequests").toInt() - before.value("updateRequests").toInt();
+    const int sent = s.page->frameCallbacksSent() - callbacks;
+    qInfo() << "commit presents" << commitPresents << "update requests" << updates << "callback rounds" << sent;
+    QVERIFY2(commitPresents >= 5, qPrintable(QString::number(commitPresents)));
+    QVERIFY2(sent >= 5, qPrintable(QString::number(sent)));
+    QVERIFY2(sent <= updates + 1, qPrintable(QStringLiteral("%1 > %2").arg(sent).arg(updates)));
+    s.page->setImmediatePresentForTesting(false);
+    const int presented = s.page->framesPresented();
+    QVERIFY(QTest::qWaitFor([&] { return s.page->framesPresented() > presented + 3; }, 2000));
+    finish(s);
+  }
+
   void hiddenPageStopsFrameCallbacks() {
     Session s;
     QVERIFY(mapClient(s, {QStringLiteral("--animate")}));
@@ -4110,6 +4136,126 @@ class TestGeckoWaylandCompositor : public QObject {
     QCOMPARE(certified(s.page), 1);
     // Rendered on the next turn after the fence lifts.
     QTRY_VERIFY_WITH_TIMEOUT(solid(s.page->presentedFrame(), s.page->size(), kGreen), 3000);
+    finish(s);
+  }
+
+  // Scroll smoothness: a finished GPU copy goes to the screen at once. Waiting
+  // for the next outer UpdateRequest made frames land one or two refreshes
+  // late at random (duplicated and skipped animation steps).
+  void readyDmabufFrameIsPresentedWithoutWaitingForUpdateRequest() {
+    struct DropUpdateRequests : QObject {
+      bool eventFilter(QObject *, QEvent *e) override { return e->type() == QEvent::UpdateRequest; }
+    } drop;
+    FakeImportDevice device;
+    Session s;
+    QVERIFY(mapRaw(s, QStringLiteral("red"), {}, dmabufOptions));
+    s.compositor->setDmabufImportDevice(&device);
+    s.page->setImmediatePresentForTesting(true);
+    QVERIFY(presentAgain(s.page));
+    bool ok = false;
+    QVERIFY(runStep(s.client, QStringLiteral("dmabuf-attach red"), &ok)); QVERIFY(ok);
+    QVERIFY(QTest::qWaitFor([&] { return device.copies == 1; }, 3000));
+    QTest::qWait(200);
+    s.page->installEventFilter(&drop);
+    device.complete(1);
+    const bool shown = QTest::qWaitFor([&] { return solid(s.page->presentedFrame(), s.page->size(), kGreen); }, 1000);
+    s.page->removeEventFilter(&drop);
+    QVERIFY(shown);
+    finish(s);
+  }
+
+  // Frame callbacks drive the client's refresh (and its scroll animation), so
+  // they are released only at the outer display's refresh: the UpdateRequest
+  // that follows a present. While a commit's GPU copy is in flight and no
+  // present is outstanding, the old frame is presented once to get that
+  // refresh; further commits add no presents and release no callbacks early.
+  void inFlightDmabufCommitsArePacedByTheOuterRefresh() {
+    struct DropUpdateRequests : QObject {
+      bool eventFilter(QObject *, QEvent *e) override { return e->type() == QEvent::UpdateRequest; }
+    } drop;
+    FakeImportDevice device;
+    Session s;
+    QVERIFY(mapRaw(s, QStringLiteral("red"), {}, dmabufOptions));
+    s.compositor->setDmabufImportDevice(&device);
+    s.page->setImmediatePresentForTesting(true);
+    QVERIFY(presentAgain(s.page));
+    QTest::qWait(200);
+    s.page->installEventFilter(&drop);
+    const int presented = s.page->framesPresented();
+    const int callbacks = s.page->frameCallbacksSent();
+    bool ok = false;
+    QVERIFY(runStep(s.client, QStringLiteral("dmabuf-attach red"), &ok)); QVERIFY(ok);
+    QVERIFY(QTest::qWaitFor([&] { return device.copies == 1; }, 3000));
+    QVERIFY(QTest::qWaitFor([&] { return s.page->framesPresented() == presented + 1; }, 1000));
+    QVERIFY(runStep(s.client, QStringLiteral("dmabuf-attach red"), &ok)); QVERIFY(ok);
+    QVERIFY(QTest::qWaitFor([&] { return device.copies == 2; }, 3000));
+    QTest::qWait(150);
+    QCOMPARE(s.page->framesPresented(), presented + 1);
+    QCOMPARE(s.page->frameCallbacksSent(), callbacks);
+    s.page->removeEventFilter(&drop);
+    device.complete(1);
+    device.complete(2);
+    QVERIFY(QTest::qWaitFor([&] { return solid(s.page->presentedFrame(), s.page->size(), kGreen); }, 3000));
+    QVERIFY(QTest::qWaitFor([&] { return s.page->frameCallbacksSent() > callbacks; }, 1000));
+    finish(s);
+  }
+
+  // A finished frame is shown even though the next one is already being
+  // copied: in a running scroll something is always in flight.
+  void readyDmabufFrameIsPresentedWhileTheNextIsInFlight() {
+    FakeImportDevice device;
+    Session s;
+    QVERIFY(mapRaw(s, QStringLiteral("red"), {}, dmabufOptions));
+    s.compositor->setDmabufImportDevice(&device);
+    s.page->setImmediatePresentForTesting(true);
+    QVERIFY(presentAgain(s.page));
+    bool ok = false;
+    QVERIFY(runStep(s.client, QStringLiteral("dmabuf-attach red"), &ok)); QVERIFY(ok);
+    QVERIFY(QTest::qWaitFor([&] { return device.copies == 1; }, 3000));
+    QVERIFY(runStep(s.client, QStringLiteral("dmabuf-attach red"), &ok)); QVERIFY(ok);
+    QVERIFY(QTest::qWaitFor([&] { return device.copies == 2; }, 3000));
+    QTest::qWait(200);
+    device.complete(1);
+    QVERIFY(QTest::qWaitFor([&] { return solid(s.page->presentedFrame(), s.page->size(), kGreen); }, 60));
+    device.complete(2);
+    finish(s);
+  }
+
+  // The frame timing line must say where a GPU frame spent its time.
+  void frameTimingSplitsTheGpuStages() {
+    static QStringList lines;
+    static QtMessageHandler previous = nullptr;
+    lines.clear();
+    qputenv("DALINIRA_WAYLAND_FRAME_TIMING", "1");
+    previous = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext &context, const QString &message) {
+      if (message.startsWith(QLatin1String("gecko-wayland timing:"))) lines << message;
+      previous(type, context, message);
+    });
+    const auto restore = qScopeGuard([] {
+      qInstallMessageHandler(previous);
+      qunsetenv("DALINIRA_WAYLAND_FRAME_TIMING");
+    });
+    FakeImportDevice device;
+    Session s;
+    QVERIFY(mapRaw(s, QStringLiteral("red"), {}, dmabufOptions));
+    s.compositor->setDmabufImportDevice(&device);
+    QVERIFY(presentAgain(s.page));
+    bool ok = false;
+    QVERIFY(runStep(s.client, QStringLiteral("dmabuf-attach red"), &ok)); QVERIFY(ok);
+    QVERIFY(QTest::qWaitFor([&] { return device.copies == 1; }, 3000));
+    QTest::qWait(40);  // the copy takes at least this long
+    device.complete(1);
+    const QRegularExpression copy(QStringLiteral("\\| gpu copy ms p50 (\\d+\\.\\d)"));
+    double ms = -1;
+    QVERIFY(QTest::qWaitFor([&] {
+      for (const QString &line : std::as_const(lines))
+        if (const auto m = copy.match(line); m.hasMatch()) ms = m.captured(1).toDouble();
+      return ms >= 0;
+    }, 3000));
+    QVERIFY2(ms >= 30, qPrintable(lines.join(QLatin1Char('\n'))));
+    const QString all = lines.join(QLatin1Char('\n'));
+    for (const char *field : {"| acquire ms ", "| copy cpu ms ", "| poll gap ms ", "superseded ", "refused "})
+      QVERIFY2(all.contains(QLatin1String(field)), field);
     finish(s);
   }
 
@@ -4965,6 +5111,21 @@ class TestGeckoWaylandCompositor : public QObject {
   // High-resolution wheels and touchpads deliver fractions of a notch
   // (angleDelta 8, 15, 20...). They reach GDK exactly (120 = one notch =
   // 1.0), not truncated to whole axis units (8 was lost, 20 lost 40 %).
+  // Frame callback and input event times are what clients take for
+  // CLOCK_MONOTONIC milliseconds: Gecko's vsync source discards callback
+  // times more than 50 ms from that clock and falls back to wake-up times.
+  void compositorClockIsMonotonic() {
+    Session s;
+    QVERIFY(mapGtk(s, {}, QSize(200, 150)));
+    timespec now{};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    const qint64 mono = qint64(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
+    const qint64 ours = qint64(s.compositor->waylandCompositor()->currentTimeMsecs());
+    QVERIFY2(std::abs(qint64(quint32(mono)) - ours) < 50,
+             qPrintable(QStringLiteral("compositor %1, monotonic %2").arg(ours).arg(quint32(mono))));
+    finish(s);
+  }
+
   void gtkFractionalWheelIsExact() {
     Session s;
     const QSize area(400, 300);
@@ -4993,6 +5154,17 @@ class TestGeckoWaylandCompositor : public QObject {
       const double dy = e.value("dy").toDouble();
       return e.value("ev").toString() == "scroll" && dy < -0.99 && dy > -1.01;
     }));
+    // Wheel event times are CLOCK_MONOTONIC milliseconds, as a desktop
+    // compositor sends them: Gecko turns them into its event timestamps on
+    // that assumption, and its smooth wheel animation starts at that time.
+    // A compositor-local clock placed every notch hours in the past.
+    for (const QJsonObject &e : readEvents(s.client.out)) {
+      if (e.value("ev").toString() != "scroll") continue;
+      const qint64 skew = qint64(quint32(e.value("mono").toDouble())) - qint64(quint32(e.value("time").toDouble()));
+      QVERIFY2(skew >= 0 && skew < 2000, qPrintable(QStringLiteral("event time %1, monotonic %2")
+                                                      .arg(qint64(e.value("time").toDouble()))
+                                                      .arg(qint64(e.value("mono").toDouble()))));
+    }
     finish(s);
   }
 

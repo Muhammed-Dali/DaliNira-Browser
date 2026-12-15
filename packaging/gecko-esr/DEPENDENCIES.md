@@ -1,6 +1,6 @@
 # System Dependencies and Sandbox Requirements — Gecko ESR Runtime
 
-Runtime Version: Firefox ESR 153.7.0esr (x86_64)
+Runtime Version: Firefox ESR 153.9.0esr (x86_64)
 
 ## 1. System Shared Libraries (ELF Dependencies)
 

@@ -75,7 +75,9 @@
 #include "core/browser_policy.h"
 #include "core/browser_profile_service.h"
 #include "core/keyboard_shortcut_service.h"
+#include "core/omnibox_permission_chip.h"
 #include "core/site_permission_prompt_bubble.h"
+#include "core/site_controls_bubble.h"
 #include "core/web_app_installer.h"
 #include "desktop_tabs/find_bar_widget.h"
 #include "desktop_tabs/tab_drag_controller.h"
@@ -107,6 +109,37 @@
 #include "newtab/new_tab_background_store.h"
 #include "security_baseline.h"
 #include "session/session_store.h"
+#include "audio/microphone_level_probe.h"
+#include "core/media_permission_prompt_bubble.h"
+#include "media/camera_preview_source.h"
+
+#include <QKeyEvent>
+
+// Camera C2: the media prompt's preview and level sources, recorded; no
+// camera or microphone is opened by the test.
+namespace {
+QStringList c2DeviceCalls;
+class C2FakeFrames final : public CameraFrameSource {
+public:
+  void start(const QString &name) override {
+    c2DeviceCalls << QStringLiteral("frames:start:") + name;
+    on_ = true;
+  }
+  void stop() override {
+    c2DeviceCalls << QStringLiteral("frames:stop");
+    on_ = false;
+  }
+  bool running() const override { return on_; }
+
+private:
+  bool on_ = false;
+};
+class C2FakeLevels final : public MicrophoneLevelSource {
+public:
+  void start(const QString &name) override { c2DeviceCalls << QStringLiteral("levels:start:") + name; }
+  void stop() override { c2DeviceCalls << QStringLiteral("levels:stop"); }
+};
+}  // namespace
 
 #define CHECK(condition)                                                       \
   do {                                                                         \
@@ -2479,6 +2512,8 @@ public:
   int synchronizations = 0;
   int geometryRetries = 0;
   void retryGeometry() override { ++geometryRetries; }
+  static inline int tabSwitchHolds = 0; // holdForTabSwitch calls
+  void holdForTabSwitch() override { ++tabSwitchHolds; }
   void refuseGeometry() {
     emit embeddedGeometryRefused(QStringLiteral("fixture size fight"));
   }
@@ -3105,6 +3140,49 @@ int runFocusHandoff(QApplication &app, GeckoBackend *gecko,
   std::cout << "PASS geometry retry resets the backend episode; repeated "
                "refusal remains visible"
             << std::endl;
+
+  // Closing an internal page (Ses Efektleri) shows a Gecko tab that is not
+  // the host's active tab: the shared page surface still holds the last
+  // presented tab's frame (YouTube), so the backend must hold it back before
+  // the surface is shown, not only once activate_tab is sent.
+  auto *neighbour = qobject_cast<GeckoEngineView *>(gecko->createView(&top));
+  CHECK(neighbour);
+  layout->addWidget(neighbour);
+  const auto hostActive = [&] {
+    return session->supportsMultiWindow()
+               ? session->activeTabId(surface->hostWindowId().isEmpty()
+                                          ? session->primaryWindowId()
+                                          : surface->hostWindowId())
+               : session->activeTabId();
+  };
+  neighbour->hide();
+  view->show();
+  view->setEngineActive(true);
+  CHECK(waitUntil([&] {
+    return !view->sessionTabId().isEmpty() && hostActive() == view->sessionTabId();
+  }));
+  pump();
+  view->setEngineActive(false);  // an internal page is the current tab
+  view->hide();
+  pump();
+  CHECK(waitUntil([&] { return !neighbour->sessionTabId().isEmpty(); }));
+  pump();
+  CHECK(hostActive() != neighbour->sessionTabId());
+  const int holdsBefore = FakePresentation::tabSwitchHolds;
+  neighbour->show();
+  neighbour->setEngineActive(true);  // the internal tab closed; its neighbour shows
+  CHECK(FakePresentation::tabSwitchHolds == holdsBefore + 1);
+  CHECK(waitUntil([&] { return hostActive() == neighbour->sessionTabId(); }));
+  pump();
+  const int holdsAfterSwitch = FakePresentation::tabSwitchHolds;
+  CHECK(surface->present(neighbour));  // the host's active tab again: nothing held
+  CHECK(FakePresentation::tabSwitchHolds == holdsAfterSwitch);
+  std::cout << "PASS a tab shown after an internal page holds the previous "
+               "tab's frame before the surface is shown"
+            << std::endl;
+  neighbour->setEngineActive(false);
+  surface->release(neighbour);
+  delete neighbour;
 
   FakePresentation::onAttach = nullptr;
   surface->release(view);
@@ -8582,6 +8660,37 @@ int main(int argc, char *argv[]) {
               {"origin", origin}});
       return id;
     };
+    // Camera C2: camera and microphone requests get the media prompt.
+    C2FakeFrames c2Frames;
+    C2FakeLevels c2Levels;
+    window->setMediaPromptSourcesForTesting(&c2Frames, &c2Levels);
+    const auto mediaBubble = [&] { return window->mediaPromptForTesting(); };
+    const auto mediaPrompting = [&] { return mediaBubble() && mediaBubble()->isVisible(); };
+    const auto anyPrompting = [&] { return prompting() || mediaPrompting(); };
+    const auto mediaChoose = [&](bool allow, RememberDuration duration) {
+      CHECK(mediaPrompting());
+      mediaBubble()->setRememberForTest(duration);
+      if (allow) mediaBubble()->clickAllowForTest();
+      else mediaBubble()->clickBlockForTest();
+    };
+    const auto mediaDismiss = [&] {
+      CHECK(mediaPrompting());
+      QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+      QApplication::sendEvent(mediaBubble(), &esc);
+    };
+    const auto askMedia = [&](GeckoEngineView *view, const QString &kind, const QString &origin,
+                              const QStringList &cameras, const QStringList &microphones) {
+      const QString id = QUuid::createUuid().toString(QUuid::Id128);
+      inject({{"type", "permission-request"},
+              {"tabId", view->hostTabId()},
+              {"documentId", session->view(view->hostTabId())->documentId()},
+              {"permissionId", id},
+              {"kind", kind},
+              {"origin", origin},
+              {"cameras", QJsonArray::fromStringList(cameras)},
+              {"microphones", QJsonArray::fromStringList(microphones)}});
+      return id;
+    };
     int answered = answers();
     ask(core, QStringLiteral("geolocation"),
         QStringLiteral("https://maps.example"));
@@ -8634,9 +8743,14 @@ int main(int argc, char *argv[]) {
           !reply("permission_response").value("granted").toBool() &&
           reply("permission_response").value("remembered").toBool() &&
           !prompting());
+    // Camera C1: the camera is asked for now; dismissing the prompt denies
+    // without a rule.
     ask(core, QStringLiteral("camera"), QStringLiteral("https://cam.example"));
+    CHECK(waitUntil(mediaPrompting) && !prompting() && answers() == answered + 4);
+    mediaDismiss();
     CHECK(waitUntil([&] { return answers() == answered + 5; }) &&
-          !reply("permission_response").value("granted").toBool());
+          !reply("permission_response").value("granted").toBool() &&
+          !reply("permission_response").value("remembered").toBool());
     // Another tab's request waits until that tab is selected; a request the
     // host withdrew (its document is gone) closes the prompt unanswered.
     window->switchTab(indexOfHostTab(window, a->hostTabId()));
@@ -8694,6 +8808,230 @@ int main(int argc, char *argv[]) {
       return document() != QLatin1String("replacement-permission-document") &&
              !core->isLoading();
     }));
+
+    // Meeting microphone (A1): DaliNira's prompt decides, the answer is
+    // remembered as the profile's microphone rule, and the tab's capture
+    // state drives its microphone indicator.
+    answered = answers();
+    ask(core, QStringLiteral("microphone"), QStringLiteral("https://meet.example"));
+    CHECK(waitUntil(mediaPrompting));
+    mediaChoose(true, RememberDuration::Forever);
+    CHECK(waitUntil([&] { return answers() == answered + 1; }) &&
+          reply("permission_response").value("granted").toBool() &&
+          reply("permission_response").value("remembered").toBool());
+    CHECK(profileService.evaluatePermissionPolicy(
+              QUrl(QStringLiteral("https://meet.example")),
+              SitePermission::PermissionType::MediaAudioCapture) ==
+          BrowserProfileService::OriginPolicyResult::Allow);
+    ask(core, QStringLiteral("microphone"), QStringLiteral("https://meet.example"));
+    CHECK(waitUntil([&] { return answers() == answered + 2; }) &&
+          reply("permission_response").value("granted").toBool() && !anyPrompting());
+    const int micTabIndex = window->indexOfEngineView(core);
+    CHECK(!window->tabActiveMicrophoneForTesting(micTabIndex));
+    inject({{"type", "media-capture"}, {"tabId", core->hostTabId()}, {"microphone", true}, {"camera", false}});
+    CHECK(waitUntil([&] { return window->tabActiveMicrophoneForTesting(micTabIndex); }));
+    // As in Chrome, switching the microphone off in the site controls ends
+    // the tab's running capture at once (host command stop_capture).
+    const auto stops = [&] {
+      int n = 0;
+      for (const auto &r : replies) n += r.value("command") == QLatin1String("stop_capture");
+      return n;
+    };
+    const int stopped = stops();
+    window->toggleSiteControlsBubble();
+    auto *siteControls = window->siteControlsBubble();
+    CHECK(siteControls && siteControls->isMicrophoneRowVisible() && siteControls->microphoneSwitchEnabled());
+    if (siteControls) siteControls->setMicrophoneSwitch(false);
+    CHECK(waitUntil([&] { return stops() == stopped + 1; }));
+    CHECK(reply("stop_capture").value("tabId").toString() == core->hostTabId());
+    // The host reports the capture ended; "İzni sıfırla" then leaves no rule
+    // and no capture, yet the row keeps its place while the bubble is open
+    // (it used to vanish and slide "Çerezler" under the pointer).
+    inject({{"type", "media-capture"}, {"tabId", core->hostTabId()}, {"microphone", false}, {"camera", false}});
+    CHECK(waitUntil([&] { return !window->tabActiveMicrophoneForTesting(micTabIndex); }));
+    if (siteControls) siteControls->triggerMicrophoneReset();
+    CHECK(siteControls && siteControls->isMicrophoneRowVisible() &&
+          siteControls->microphoneRowSubtitle() == QStringLiteral("Sor"));
+    window->dismissSiteControlsBubble();
+    window->toggleSiteControlsBubble();
+    CHECK(siteControls && !siteControls->isMicrophoneRowVisible());  // reopened: nothing to show
+    window->dismissSiteControlsBubble();
+    CHECK(waitUntil([&] { return !window->tabActiveMicrophoneForTesting(micTabIndex); }));
+    std::cout << "PASS Gecko microphone: prompt, remembered rule and capture indicator"
+              << std::endl;
+
+    // Camera C1: the camera alone, or with the microphone, is one question;
+    // a combined answer is kept as both the camera and the microphone rule.
+    {
+      using Type = SitePermission::PermissionType;
+      using Policy = BrowserProfileService::OriginPolicyResult;
+      const auto policy = [&](const char *origin, Type type) {
+        return profileService.evaluatePermissionPolicy(QUrl(QString::fromLatin1(origin)), type);
+      };
+      auto *chip = window->permissionChipForTesting();
+      answered = answers();
+      ask(core, QStringLiteral("camera"), QStringLiteral("https://cam-only.example"));
+      CHECK(waitUntil(mediaPrompting) && chip && chip->mode() == OmniboxPermissionChip::Mode::Asking &&
+            chip->text() == QStringLiteral("Kamera kullanılsın mı?"));
+      mediaChoose(true, RememberDuration::Forever);
+      CHECK(waitUntil([&] { return answers() == answered + 1; }) &&
+            reply("permission_response").value("granted").toBool() &&
+            reply("permission_response").value("remembered").toBool());
+      CHECK(policy("https://cam-only.example", Type::MediaVideoCapture) == Policy::Allow &&
+            policy("https://cam-only.example", Type::MediaAudioCapture) == Policy::Prompt);
+
+      // "Kamera ve mikrofon kullanılsın mı?" — always allow writes both keys.
+      ask(core, QStringLiteral("camera-microphone"), QStringLiteral("https://call.example"));
+      CHECK(waitUntil(mediaPrompting) && chip &&
+            chip->text() == QStringLiteral("Kamera ve mikrofon kullanılsın mı?"));
+      mediaChoose(true, RememberDuration::Forever);
+      CHECK(waitUntil([&] { return answers() == answered + 2; }) &&
+            reply("permission_response").value("granted").toBool());
+      CHECK(profileService.allowedOrigins(QStringLiteral("camera")).contains(QStringLiteral("https://call.example")) &&
+            profileService.allowedOrigins(QStringLiteral("microphone")).contains(QStringLiteral("https://call.example")) &&
+            profileService.allowedOrigins(QStringLiteral("cameraMicrophone")).isEmpty());
+      ask(core, QStringLiteral("camera-microphone"), QStringLiteral("https://call.example"));
+      CHECK(waitUntil([&] { return answers() == answered + 3; }) &&
+            reply("permission_response").value("granted").toBool() && !anyPrompting());
+
+      // "Yalnız bu sefer" on a combined request covers a later microphone-only
+      // or camera-only request of the same tab and site (Review Focus 2).
+      ask(core, QStringLiteral("camera-microphone"), QStringLiteral("https://visit.example"));
+      CHECK(waitUntil(mediaPrompting));
+      mediaChoose(true, RememberDuration::UntilClosed);
+      CHECK(waitUntil([&] { return answers() == answered + 4; }) &&
+            reply("permission_response").value("granted").toBool() &&
+            !reply("permission_response").value("remembered").toBool());
+      CHECK(policy("https://visit.example", Type::MediaVideoCapture) == Policy::Prompt);
+      ask(core, QStringLiteral("microphone"), QStringLiteral("https://visit.example"));
+      CHECK(waitUntil([&] { return answers() == answered + 5; }) &&
+            reply("permission_response").value("granted").toBool() && !anyPrompting());
+      ask(core, QStringLiteral("camera"), QStringLiteral("https://visit.example"));
+      CHECK(waitUntil([&] { return answers() == answered + 6; }) &&
+            reply("permission_response").value("granted").toBool() && !anyPrompting());
+
+      // One half blocked: the combined request is denied whole, without a
+      // prompt (Review Focus 1).
+      profileService.addSitePermissionRule(QStringLiteral("camera"), QStringLiteral("https://half.example"), true);
+      profileService.addSitePermissionRule(QStringLiteral("microphone"), QStringLiteral("https://half.example"), false);
+      ask(core, QStringLiteral("camera-microphone"), QStringLiteral("https://half.example"));
+      CHECK(waitUntil([&] { return answers() == answered + 7; }) &&
+            !reply("permission_response").value("granted").toBool() && !anyPrompting());
+
+      // Blocking a combined request blocks both.
+      ask(core, QStringLiteral("camera-microphone"), QStringLiteral("https://nope.example"));
+      CHECK(waitUntil(mediaPrompting));
+      mediaChoose(false, RememberDuration::Forever);
+      CHECK(waitUntil([&] { return answers() == answered + 8; }) &&
+            !reply("permission_response").value("granted").toBool());
+      CHECK(policy("https://nope.example", Type::MediaVideoCapture) == Policy::Deny &&
+            policy("https://nope.example", Type::MediaAudioCapture) == Policy::Deny);
+
+      // The host's capture state drives the camera indicator and chip.
+      const int camTabIndex = window->indexOfEngineView(core);
+      inject({{"type", "media-capture"}, {"tabId", core->hostTabId()}, {"microphone", false}, {"camera", true}});
+      CHECK(waitUntil([&] { return window->tabActiveCameraForTesting(camTabIndex); }) &&
+            !window->tabActiveMicrophoneForTesting(camTabIndex));
+      CHECK(chip && chip->mode() == OmniboxPermissionChip::Mode::InUse &&
+            chip->text() == QStringLiteral("Kamera kullanılıyor"));
+      inject({{"type", "media-capture"}, {"tabId", core->hostTabId()}, {"microphone", true}, {"camera", true}});
+      CHECK(waitUntil([&] { return window->tabActiveMicrophoneForTesting(camTabIndex); }) &&
+            chip && chip->text() == QStringLiteral("Kamera ve mikrofon kullanılıyor"));
+      // Switching the camera off in the site controls stops the tab's capture
+      // (Gecko ends camera and microphone together; Review Focus 3).
+      const int stoppedBefore = stops();
+      window->toggleSiteControlsBubble();
+      auto *controls = window->siteControlsBubble();
+      CHECK(controls && controls->isCameraRowVisible() && controls->cameraSwitchEnabled());
+      if (controls) controls->setCameraSwitch(false);
+      CHECK(waitUntil([&] { return stops() == stoppedBefore + 1; }));
+      window->dismissSiteControlsBubble();
+      inject({{"type", "media-capture"}, {"tabId", core->hostTabId()}, {"microphone", false}, {"camera", false}});
+      CHECK(waitUntil([&] { return !window->tabActiveCameraForTesting(camTabIndex); }) &&
+            !window->tabActiveMicrophoneForTesting(camTabIndex) && chip &&
+            chip->mode() == OmniboxPermissionChip::Mode::Hidden);
+      std::cout << "PASS Gecko camera: camera and camera+microphone prompts, both-key rules, "
+                   "partial block, capture indicator and stop"
+                << std::endl;
+    }
+
+    // Camera C2: the media prompt — device lists, the chosen devices sent to
+    // the host and remembered, timed rules, and the preview let go on a tab
+    // switch.
+    {
+      static qint64 c2Clock = 1800000000;
+      profileService.setClockForTest([] { return c2Clock; });
+      const QString site = QStringLiteral("https://c2.example");
+      const QStringList cams{QStringLiteral("DaliNira Test"), QStringLiteral("Cam B")};
+      const QStringList mics{QStringLiteral("Mic A")};
+      answered = answers();
+      askMedia(core, QStringLiteral("camera-microphone"), site, cams, mics);
+      CHECK(waitUntil(mediaPrompting) && !prompting());
+      CHECK(mediaBubble()->selectedCamera() == QLatin1String("DaliNira Test") &&
+            mediaBubble()->selectedMicrophone() == QLatin1String("Mic A") && mediaBubble()->rememberOptionCount() == 4);
+      // The preview runs only after the click, and stops when the tab changes.
+      CHECK(!c2DeviceCalls.join(' ').contains(QStringLiteral("frames:start")));
+      mediaBubble()->togglePreviewForTest();
+      CHECK(c2DeviceCalls.contains(QStringLiteral("frames:start:DaliNira Test")));
+      window->switchTab(indexOfHostTab(window, a->hostTabId()));
+      CHECK(waitUntil([&] { return !mediaPrompting(); }) && c2DeviceCalls.last() != QLatin1String("frames:start:DaliNira Test") &&
+            c2DeviceCalls.lastIndexOf(QStringLiteral("frames:stop")) >
+                c2DeviceCalls.lastIndexOf(QStringLiteral("frames:start:DaliNira Test")) &&
+            !c2Frames.running());
+      window->switchTab(window->indexOfEngineView(core));
+      CHECK(waitUntil(mediaPrompting) && !mediaBubble()->previewShown() && answers() == answered);
+      // "24 saat": both keys allowed until then; the devices go to the host.
+      mediaBubble()->selectCameraForTest(1);
+      mediaChoose(true, RememberDuration::Day);
+      CHECK(waitUntil([&] { return answers() == answered + 1; }) &&
+            reply("permission_response").value("granted").toBool() &&
+            reply("permission_response").value("remembered").toBool() &&
+            reply("permission_response").value("camera").toString() == QLatin1String("Cam B") &&
+            reply("permission_response").value("microphone").toString() == QLatin1String("Mic A"));
+      CHECK(profileService.sitePermissionExpiry(QStringLiteral("camera"), site) == c2Clock + 86400 &&
+            profileService.sitePermissionExpiry(QStringLiteral("microphone"), site) == c2Clock + 86400);
+      CHECK(profileService.lastMediaDevice(QStringLiteral("camera")) == QLatin1String("Cam B") &&
+            profileService.lastMediaDevice(QStringLiteral("microphone")) == QLatin1String("Mic A"));
+      CHECK(!c2Frames.running());
+      // Asked again: no prompt, the remembered devices.
+      askMedia(core, QStringLiteral("camera-microphone"), site, cams, mics);
+      CHECK(waitUntil([&] { return answers() == answered + 2; }) && !anyPrompting() &&
+            reply("permission_response").value("granted").toBool() &&
+            reply("permission_response").value("camera").toString() == QLatin1String("Cam B"));
+      // A remembered device the request does not offer is not sent.
+      askMedia(core, QStringLiteral("camera"), site, {QStringLiteral("Other")}, {});
+      CHECK(waitUntil([&] { return answers() == answered + 3; }) &&
+            reply("permission_response").value("granted").toBool() &&
+            !reply("permission_response").contains("camera"));
+      // A day later the rule has ended: asked again; "Siteyi kapatana kadar"
+      // + Engelle keeps nothing.
+      c2Clock += 86401;
+      askMedia(core, QStringLiteral("camera-microphone"), site, cams, mics);
+      CHECK(waitUntil(mediaPrompting) && mediaBubble()->selectedCamera() == QLatin1String("Cam B"));
+      mediaChoose(false, RememberDuration::UntilClosed);
+      CHECK(waitUntil([&] { return answers() == answered + 4; }) &&
+            !reply("permission_response").value("granted").toBool() &&
+            !reply("permission_response").value("remembered").toBool() &&
+            !reply("permission_response").contains("camera"));
+      CHECK(!profileService.deniedOrigins(QStringLiteral("camera")).contains(site) &&
+            !profileService.allowedOrigins(QStringLiteral("camera")).contains(site));
+      CHECK(waitUntil([&] { return !anyPrompting(); }));
+      // "1 hafta" + Engelle: a timed block on both keys.
+      askMedia(core, QStringLiteral("camera-microphone"), site, cams, mics);
+      CHECK(waitUntil(mediaPrompting));
+      mediaChoose(false, RememberDuration::Week);
+      CHECK(waitUntil([&] { return answers() == answered + 5; }) &&
+            !reply("permission_response").value("granted").toBool() &&
+            reply("permission_response").value("remembered").toBool());
+      CHECK(profileService.sitePermissionExpiry(QStringLiteral("camera"), site) == c2Clock + 604800 &&
+            profileService.deniedOrigins(QStringLiteral("microphone")).contains(site));
+      profileService.removeSitePermissionRule(QStringLiteral("camera"), site);
+      profileService.removeSitePermissionRule(QStringLiteral("microphone"), site);
+      profileService.setClockForTest({});
+      std::cout << "PASS Gecko camera C2: media prompt devices reach the host and are remembered, "
+                   "timed allow/block rules, preview released on tab switch"
+                << std::endl;
+    }
 
     // A view no browser window decides for denies at once.
     auto *detachedView =

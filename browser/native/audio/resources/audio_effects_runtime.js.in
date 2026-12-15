@@ -56,6 +56,7 @@
     const dialogue = %33;
     const loudness = %34;
     const parametric = %35;
+    const spatialAudio = %36;
 
     const root = window.__DALINIRA_WEB_DALI_OUTPUT__ = window.__DALINIRA_WEB_DALI_OUTPUT__ || {};
     root.graphs = root.graphs || new WeakMap();
@@ -223,6 +224,10 @@
         try { clearInterval(graph.levellingTimer); } catch (_) {}
         graph.levellingTimer = null;
       }
+      if (graph.spatialAudioTimer) {
+        try { clearInterval(graph.spatialAudioTimer); } catch (_) {}
+        graph.spatialAudioTimer = null;
+      }
       try { if (graph.outputGraph && typeof graph.outputGraph.disconnect === 'function') graph.outputGraph.disconnect(); } catch (_) {}
       const nodes = graph.eqNodes || [];
       for (const node of nodes) { try { node.disconnect(); } catch (_) {} }
@@ -254,14 +259,19 @@
       graph.bassEnhancerBodyDip = null;
       graph.bassEnhancerOutputTrim = null;
       graph.bassEnhancerEnabled = false;
+      if (graph.reverbImpulseTimer) {
+        try { clearTimeout(graph.reverbImpulseTimer); } catch (_) {}
+        graph.reverbImpulseTimer = null;
+      }
       graph.reverbInputGain = null;
       graph.reverbDryGain = null;
-      graph.reverbDelay = null;
+      graph.reverbFeed = null;
+      graph.reverbConvolver = null;
       graph.reverbLowpass = null;
-      graph.reverbFeedbackGain = null;
       graph.reverbWetGain = null;
       graph.reverbSum = null;
       graph.reverbEnabled = false;
+      graph._daliniraReverbImpulse = '';
       graph.bass = null;
       graph.mid = null;
       graph.treble = null;
@@ -274,6 +284,15 @@
       graph.crossfeedDelays = null;
       graph.crossfeedLowpasses = null;
       graph.crossfeedEnabled = false;
+      graph.spatialAudioEnabled = false;
+      graph.spatialAudioMode = '';
+      graph.spatialAudioPaths = null;
+      graph.spatialAudioReflections = null;
+      graph.spatialAudioTrim = null;
+      graph.spatialAudioWet = null;
+      graph.spatialAudioDry = null;
+      graph.spatialAudioWidth = null;
+      graph.spatialAudioWidthLowpass = null;
       graph.exciterDry = null;
       graph.exciterDrive = null;
       graph.exciterWet = null;
@@ -331,7 +350,11 @@
       const autoGainActive = !levellingActive && !!(cfg && cfg.autoGain && cfg.autoGain.enabled);
       if (autoGainActive !== !!graph.autoGainEnabled) return true;
 
-      const crossfeedActive = !!(cfg && cfg.crossfeed && cfg.crossfeed.enabled);
+      // Spatial audio replaces crossfeed while it is on.
+      const spatialAudioActive = !!(cfg && cfg.spatialAudio && cfg.spatialAudio.enabled);
+      if (spatialAudioActive !== !!graph.spatialAudioEnabled) return true;
+      if (spatialAudioActive && root.computeSpatialAudioParams(cfg.spatialAudio).mode !== graph.spatialAudioMode) return true;
+      const crossfeedActive = !spatialAudioActive && !!(cfg && cfg.crossfeed && cfg.crossfeed.enabled);
       if (crossfeedActive !== !!graph.crossfeedEnabled) return true;
 
       const exciterActive = !!(cfg && cfg.exciter && cfg.exciter.enabled);
@@ -616,6 +639,134 @@
       }
     };
 
+    // Spatial audio (Uzamsal Ses), the Web Audio twin of the native
+    // SpatialAudioProcessor: a spherical head (Woodworth ITD, Brown–Duda
+    // shadow as a frontal-normalised high shelf), the mid as one virtual
+    // centre source, the side as a ±angle speaker pair, early reflections,
+    // and the bass below 120 Hz untouched.
+    root.spatialAudioTaps = root.spatialAudioTaps || {
+      ownMs: [3.1, 7.9, 13.3, 19.6], ownGain: [0.80, 0.62, 0.48, 0.36],
+      crossMs: [5.2, 10.7, 16.1, 23.8], crossGain: [0.70, 0.55, 0.42, 0.30]
+    };
+
+    root.computeSpatialAudioParams = root.computeSpatialAudioParams || function(input) {
+      const clamp = function(value, minimum, maximum, fallback) {
+        const numeric = Number(value);
+        return Math.max(minimum, Math.min(maximum, Number.isFinite(numeric) ? numeric : fallback));
+      };
+      const mode = input && (input.mode === 'speakers' || input.mode === 'rotate') ? input.mode : 'headphone';
+      const roomPercent = mode === 'rotate' ? clamp(input && input.rotateRoomPercent, 0, 100, 45)
+                                            : clamp(input && input.headphoneRoomPercent, 0, 100, 35);
+      const roomGain = mode === 'speakers' ? 0 : roomPercent / 100 * 0.45;
+      const taps = root.spatialAudioTaps;
+      const tapEnergy = taps.ownGain.concat(taps.crossGain).reduce(function(sum, g) { return sum + g * g; }, 0);
+      const widthPercent = clamp(input && input.widthPercent, 0, 100, 50);
+      return {
+        enabled: !!(input && input.enabled),
+        mode: mode,
+        angleRad: clamp(input && input.angleDeg, 20, 60, 30) * Math.PI / 180,
+        roomGain: roomGain,
+        // A rotating source passes each near ear, whose highs the shelf lifts.
+        trim: (mode === 'rotate' ? 0.871 : 1) / Math.sqrt(1 + roomGain * roomGain * tapEnergy),
+        mix: clamp(input && input.mixPercent, 0, 100, 100) / 100,
+        width: 0.5 * Math.sqrt(widthPercent / 100),
+        widthLowpassHz: 2000 + 40 * widthPercent,
+        rotationHz: clamp(input && input.rotationHz, 0.02, 0.5, 0.08)
+      };
+    };
+
+    // Delay (s) and shadow shelf (dB) at each ear for a source at `azimuth`
+    // (radians, 0 ahead, positive to the right).
+    root.spatialAudioEars = root.spatialAudioEars || function(azimuth) {
+      const a = 0.0875, c = 343, thetaMin = 150 * Math.PI / 180, alphaMin = 0.1;
+      const wrap = function(x) {
+        while (x > Math.PI) x -= 2 * Math.PI;
+        while (x < -Math.PI) x += 2 * Math.PI;
+        return x;
+      };
+      const wood = function(psi) { return (a / c) * (1 + (psi <= Math.PI / 2 ? -Math.cos(psi) : psi - Math.PI / 2)); };
+      const alpha = function(psi) { return (1 + alphaMin / 2) + (1 - alphaMin / 2) * Math.cos(psi / thetaMin * Math.PI); };
+      const frontal = alpha(Math.PI / 2);
+      const psi = [Math.abs(wrap(azimuth + Math.PI / 2)), Math.abs(wrap(azimuth - Math.PI / 2))];
+      const times = psi.map(wood);
+      const nearest = Math.min(times[0], times[1]);
+      return psi.map(function(p, i) { return { delay: times[i] - nearest, shelfDb: 20 * Math.log10(alpha(p) / frontal) }; });
+    };
+
+    // Two-channel impulse of the early reflections from one side (own or cross).
+    root.makeSpatialAudioReflections = root.makeSpatialAudioReflections || function(ctx, which) {
+      const taps = root.spatialAudioTaps;
+      const times = which === 'cross' ? taps.crossMs : taps.ownMs;
+      const gains = which === 'cross' ? taps.crossGain : taps.ownGain;
+      const rate = Number(ctx.sampleRate) || 48000;
+      const length = Math.ceil(0.03 * rate);
+      const buffer = ctx.createBuffer(2, length, rate);
+      const k = 1 - Math.exp(-2 * Math.PI * 5000 / rate);
+      for (let channel = 0; channel < 2; ++channel) {
+        const data = buffer.getChannelData(channel);
+        const raw = new Float32Array(length);
+        for (let i = 0; i < times.length; ++i) raw[Math.min(length - 1, Math.round(times[i] * rate / 1000))] += gains[i];
+        let state = 0;
+        for (let n = 0; n < length; ++n) { state += k * (raw[n] - state); data[n] = state; }
+      }
+      return buffer;
+    };
+
+    // Sources: centre (mid), A at −angle fed +side, B at +angle fed −side.
+    root.setSpatialAudioGeometry = root.setSpatialAudioGeometry || function(graph, centre, angle, when) {
+      if (!graph || !graph.spatialAudioPaths) return;
+      const azimuths = [centre, centre - angle, centre + angle];
+      for (let s = 0; s < 3; ++s) {
+        const ears = root.spatialAudioEars(azimuths[s]);
+        for (let ear = 0; ear < 2; ++ear) {
+          const path = graph.spatialAudioPaths[s * 2 + ear];
+          if (when === null) {
+            root.smoothParam(path.delay.delayTime, ears[ear].delay, graph.ctx, 0.05);
+            root.smoothParam(path.shelf.gain, ears[ear].shelfDb, graph.ctx, 0.05);
+          } else {
+            if (!path.anchored) {
+              // A ramp with no earlier event would start at time 0 and jump.
+              const now = Number(graph.ctx.currentTime) || 0;
+              path.delay.delayTime.setValueAtTime(path.delay.delayTime.value, now);
+              path.shelf.gain.setValueAtTime(path.shelf.gain.value, now);
+              path.anchored = true;
+            }
+            path.delay.delayTime.linearRampToValueAtTime(ears[ear].delay, when);
+            path.shelf.gain.linearRampToValueAtTime(ears[ear].shelfDb, when);
+          }
+        }
+      }
+    };
+
+    // 8D: every 100 ms schedule the next position 150 ms ahead, so the
+    // automation is one continuous ramp even when the timer is late.
+    root.runSpatialAudioRotation = root.runSpatialAudioRotation || function(graph) {
+      const params = graph && graph.spatialAudioParams;
+      if (!params || !graph.spatialAudioPaths || params.mode !== 'rotate') return;
+      graph.spatialAudioPhase = ((graph.spatialAudioPhase || 0) + 2 * Math.PI * params.rotationHz * 0.1) % (2 * Math.PI);
+      const when = (Number(graph.ctx.currentTime) || 0) + 0.15;
+      root.setSpatialAudioGeometry(graph, graph.spatialAudioPhase, 20 * Math.PI / 180, when);
+    };
+
+    root.applySpatialAudioParams = root.applySpatialAudioParams || function(graph, cfg, force) {
+      if (!graph || graph.bypass || !graph.spatialAudioEnabled || !graph.spatialAudioWet) return;
+      const params = root.computeSpatialAudioParams(cfg && cfg.spatialAudio);
+      graph.spatialAudioParams = params;
+      const key = [params.mode, params.angleRad, params.roomGain, params.trim, params.mix, params.width,
+        params.widthLowpassHz, params.rotationHz].join();
+      if (!force && graph._daliniraSpatialAudio === key) return;
+      graph._daliniraSpatialAudio = key;
+      root.smoothParam(graph.spatialAudioWet.gain, params.mix, graph.ctx, 0.02);
+      root.smoothParam(graph.spatialAudioDry.gain, 1 - params.mix, graph.ctx, 0.02);
+      for (const node of graph.spatialAudioTrim || []) root.smoothParam(node.gain, params.trim, graph.ctx, 0.05);
+      for (const node of graph.spatialAudioReflections || []) root.smoothParam(node.gain, params.roomGain, graph.ctx, 0.05);
+      if (graph.spatialAudioWidth) {
+        root.smoothParam(graph.spatialAudioWidth.gain, params.width, graph.ctx, 0.02);
+        root.smoothParam(graph.spatialAudioWidthLowpass.frequency, params.widthLowpassHz, graph.ctx, 0.02);
+      }
+      if (params.mode === 'headphone') root.setSpatialAudioGeometry(graph, 0, params.angleRad, null);
+    };
+
     // Exciter: the side path is wet * tanh(kx) / tanh(k). The curve is fixed
     // (a WaveShaper curve is set once); k lives in the gain before it.
     root.computeExciterParams = root.computeExciterParams || function(input) {
@@ -842,37 +993,36 @@
       }
       graph._daliniraExciter = '';
 
-      // 6. Reverb - Lazy allocation
+      // 6. Reverb - Lazy allocation. The dry signal plus a diffuse room tail:
+      // a mono feed through the Freeverb impulse (makeReverbImpulse, the same
+      // tank as the native DSP), lowpassed by HF ratio.
       const reverbCfg = cfg && cfg.reverb;
       if (reverbCfg && reverbCfg.enabled) {
-        const roomSizeMs = Math.max(0, Math.min(3000, Number(reverbCfg.roomSizeMs) || 1000));
-        const damping = Math.max(0, Math.min(1, Number(reverbCfg.damping) || 0.5));
-        const wetDryDb = Math.max(-96, Math.min(0, Number(reverbCfg.wetDryDb) || -10));
-        const hfRatio = Math.max(0.001, Math.min(0.999, Number(reverbCfg.hfRatio) || 0.7));
-        const inputGainDb = Math.max(-96, Math.min(12, Number(reverbCfg.inputGainDb) || 0));
-
-        const reverbInputGain = new GainNode(ctx, { gain: root.dbToGain(inputGainDb) });
-        const wetVal = root.dbToGain(wetDryDb);
-        const reverbDryGain = new GainNode(ctx, { gain: Math.max(0.55, Math.min(1, 1 - wetVal * 0.35)) });
-        const reverbDelay = new DelayNode(ctx, { maxDelayTime: 0.35, delayTime: Math.max(0.01, Math.min(0.28, (roomSizeMs / 1000) * 0.09)) });
-        const reverbLowpass = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: Math.max(900, Math.min(18000, 900 + hfRatio * 12000)), Q: 0.707 });
-        const reverbFeedbackGain = new GainNode(ctx, { gain: Math.max(0.15, Math.min(0.78, 0.18 + (1 - damping) * 0.55)) });
-        const reverbWetGain = new GainNode(ctx, { gain: wetVal });
+        const params = root.computeReverbParams(reverbCfg, true);
+        const reverbInputGain = new GainNode(ctx, { gain: params.inputGain });
+        const reverbDryGain = new GainNode(ctx, { gain: params.dryGain });
+        const reverbFeed = new GainNode(ctx, { gain: 1, channelCount: 1, channelCountMode: 'explicit',
+                                               channelInterpretation: 'speakers' });
+        const reverbConvolver = new ConvolverNode(ctx, { disableNormalization: true });
+        reverbConvolver.buffer = root.makeReverbImpulse(ctx, params);
+        const reverbLowpass = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: params.lowpassHz, Q: 0.707 });
+        const reverbWetGain = new GainNode(ctx, { gain: params.wetGain });
         const reverbSum = new GainNode(ctx, { gain: 1 });
 
-        nodes.push(reverbInputGain, reverbDryGain, reverbDelay, reverbLowpass, reverbFeedbackGain, reverbWetGain, reverbSum);
+        nodes.push(reverbInputGain, reverbDryGain, reverbFeed, reverbConvolver, reverbLowpass, reverbWetGain, reverbSum);
         previous.connect(reverbInputGain);
         reverbInputGain.connect(reverbDryGain); reverbDryGain.connect(reverbSum);
-        reverbInputGain.connect(reverbDelay); reverbDelay.connect(reverbLowpass); reverbLowpass.connect(reverbWetGain);
-        reverbWetGain.connect(reverbSum); reverbLowpass.connect(reverbFeedbackGain); reverbFeedbackGain.connect(reverbDelay);
+        reverbInputGain.connect(reverbFeed); reverbFeed.connect(reverbConvolver);
+        reverbConvolver.connect(reverbLowpass); reverbLowpass.connect(reverbWetGain); reverbWetGain.connect(reverbSum);
         previous = reverbSum;
 
-        graph.reverbInputGain = reverbInputGain; graph.reverbDryGain = reverbDryGain; graph.reverbDelay = reverbDelay;
-        graph.reverbLowpass = reverbLowpass; graph.reverbFeedbackGain = reverbFeedbackGain;
-        graph.reverbWetGain = reverbWetGain; graph.reverbSum = reverbSum;
+        graph.reverbInputGain = reverbInputGain; graph.reverbDryGain = reverbDryGain;
+        graph.reverbFeed = reverbFeed; graph.reverbConvolver = reverbConvolver;
+        graph.reverbLowpass = reverbLowpass; graph.reverbWetGain = reverbWetGain; graph.reverbSum = reverbSum;
+        graph._daliniraReverbImpulse = params.impulseKey;
         graph.reverbEnabled = true;
       } else {
-        graph.reverbInputGain = null; graph.reverbDelay = null;
+        graph.reverbInputGain = null; graph.reverbFeed = null; graph.reverbConvolver = null;
         graph.reverbEnabled = false;
       }
 
@@ -968,7 +1118,8 @@
 
       // 7b. Headphone Crossfeed - Lazy allocation
       const crossfeedCfg = cfg && cfg.crossfeed;
-      if (crossfeedCfg && crossfeedCfg.enabled) {
+      const spatialAudioCfg = cfg && cfg.spatialAudio;
+      if (crossfeedCfg && crossfeedCfg.enabled && !(spatialAudioCfg && spatialAudioCfg.enabled)) {
         const params = root.computeCrossfeedParams(crossfeedCfg);
         // Mono reaches both ears and surround keeps its centre before the split.
         const input = new GainNode(ctx, { channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers' });
@@ -997,6 +1148,124 @@
         graph.crossfeedLowpasses = null; graph.crossfeedEnabled = false;
       }
       graph._daliniraCrossfeed = '';
+
+      // 7b'. Spatial audio - replaces crossfeed while it is on.
+      if (spatialAudioCfg && spatialAudioCfg.enabled) {
+        const params = root.computeSpatialAudioParams(spatialAudioCfg);
+        graph.spatialAudioParams = params;
+        const stereo = { channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers' };
+        const input = new GainNode(ctx, stereo);
+        const split = new ChannelSplitterNode(ctx, { numberOfOutputs: 2 });
+        const lowMerge = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
+        const dryMerge = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
+        const wetMerge = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
+        const dry = new GainNode(ctx, Object.assign({ gain: 1 - params.mix }, stereo));
+        const wet = new GainNode(ctx, Object.assign({ gain: params.mix }, stereo));
+        const output = new GainNode(ctx, stereo);
+        nodes.push(input, split, lowMerge, dryMerge, wetMerge, dry, wet, output);
+        previous.connect(input);
+        input.connect(split);
+        const highs = [];
+        for (const side of [0, 1]) {
+          // LR4 crossover at 120 Hz: the bass below it is never moved.
+          const lp1 = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 120, Q: -3.01 });
+          const lp2 = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 120, Q: -3.01 });
+          const hp1 = new BiquadFilterNode(ctx, { type: 'highpass', frequency: 120, Q: -3.01 });
+          const hp2 = new BiquadFilterNode(ctx, { type: 'highpass', frequency: 120, Q: -3.01 });
+          const high = new GainNode(ctx, { gain: 1 });
+          nodes.push(lp1, lp2, hp1, hp2, high);
+          split.connect(lp1, side); lp1.connect(lp2); lp2.connect(lowMerge, 0, side);
+          split.connect(hp1, side); hp1.connect(hp2); hp2.connect(high);
+          high.connect(dryMerge, 0, side);
+          highs.push(high);
+        }
+        const mid = new GainNode(ctx, { gain: 0.5 });
+        const sideSignal = new GainNode(ctx, { gain: 0.5 });
+        const invertRight = new GainNode(ctx, { gain: -1 });
+        const ears = [new GainNode(ctx, { gain: 1 }), new GainNode(ctx, { gain: 1 })];
+        nodes.push(mid, sideSignal, invertRight, ears[0], ears[1]);
+        highs[0].connect(mid); highs[1].connect(mid);
+        highs[0].connect(sideSignal); highs[1].connect(invertRight); invertRight.connect(sideSignal);
+        if (params.mode === 'speakers') {
+          // Mid untouched; the side gets a delayed, lowpassed copy of itself.
+          const delay = new DelayNode(ctx, { maxDelayTime: 0.01, delayTime: 0.0001 });
+          const lowpass = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: params.widthLowpassHz, Q: -3.01 });
+          const width = new GainNode(ctx, { gain: params.width });
+          const wide = new GainNode(ctx, { gain: 1 });
+          const invert = new GainNode(ctx, { gain: -1 });
+          nodes.push(delay, lowpass, width, wide, invert);
+          sideSignal.connect(wide); sideSignal.connect(delay); delay.connect(lowpass); lowpass.connect(width); width.connect(wide);
+          mid.connect(ears[0]); mid.connect(ears[1]);
+          wide.connect(ears[0]); wide.connect(invert); invert.connect(ears[1]);
+          ears[0].connect(wetMerge, 0, 0); ears[1].connect(wetMerge, 0, 1);
+          graph.spatialAudioWidth = width;
+          graph.spatialAudioWidthLowpass = lowpass;
+        } else {
+          const negativeSide = new GainNode(ctx, { gain: -1 });
+          nodes.push(negativeSide);
+          sideSignal.connect(negativeSide);
+          const sources = [mid, sideSignal, negativeSide];
+          const weights = [1, 0.5, 0.5];
+          const angle = params.mode === 'rotate' ? 20 * Math.PI / 180 : params.angleRad;
+          const azimuths = [0, -angle, angle];
+          graph.spatialAudioPaths = [];
+          for (let s = 0; s < 3; ++s) {
+            const placed = root.spatialAudioEars(azimuths[s]);
+            for (const ear of [0, 1]) {
+              const delay = new DelayNode(ctx, { maxDelayTime: 0.002, delayTime: placed[ear].delay });
+              const shelf = new BiquadFilterNode(ctx, { type: 'highshelf', frequency: 343 / (Math.PI * 0.0875), gain: placed[ear].shelfDb });
+              const weight = new GainNode(ctx, { gain: weights[s] });
+              nodes.push(delay, shelf, weight);
+              sources[s].connect(delay); delay.connect(shelf); shelf.connect(weight); weight.connect(ears[ear]);
+              graph.spatialAudioPaths.push({ delay: delay, shelf: shelf });
+            }
+          }
+          // Early reflections: own-side taps on (L, R), cross taps on (R, L).
+          const ownIn = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
+          const crossIn = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
+          const own = new ConvolverNode(ctx, { disableNormalization: true });
+          const cross = new ConvolverNode(ctx, { disableNormalization: true });
+          const reflectionSplit = new ChannelSplitterNode(ctx, { numberOfOutputs: 2 });
+          nodes.push(ownIn, crossIn, own, cross, reflectionSplit);
+          own.buffer = root.makeSpatialAudioReflections(ctx, 'own');
+          cross.buffer = root.makeSpatialAudioReflections(ctx, 'cross');
+          highs[0].connect(ownIn, 0, 0); highs[1].connect(ownIn, 0, 1);
+          highs[1].connect(crossIn, 0, 0); highs[0].connect(crossIn, 0, 1);
+          ownIn.connect(own); crossIn.connect(cross);
+          own.connect(reflectionSplit); cross.connect(reflectionSplit);
+          graph.spatialAudioReflections = [];
+          graph.spatialAudioTrim = [];
+          for (const ear of [0, 1]) {
+            const reflections = new GainNode(ctx, { gain: params.roomGain });
+            const frontCue = new BiquadFilterNode(ctx, { type: 'peaking', frequency: 3000, Q: 1, gain: 1.5 });
+            const trim = new GainNode(ctx, { gain: params.trim });
+            nodes.push(reflections, frontCue, trim);
+            reflectionSplit.connect(reflections, ear); reflections.connect(ears[ear]);
+            ears[ear].connect(frontCue); frontCue.connect(trim); trim.connect(wetMerge, 0, ear);
+            graph.spatialAudioReflections.push(reflections);
+            graph.spatialAudioTrim.push(trim);
+          }
+          if (params.mode === 'rotate') {
+            graph.spatialAudioPhase = 0;
+            graph.spatialAudioTimer = setInterval(function() { root.runSpatialAudioRotation(graph); }, 100);
+          }
+        }
+        lowMerge.connect(output);
+        dryMerge.connect(dry); dry.connect(output);
+        wetMerge.connect(wet); wet.connect(output);
+        previous = output;
+        graph.spatialAudioWet = wet;
+        graph.spatialAudioDry = dry;
+        graph.spatialAudioEnabled = true;
+        graph.spatialAudioMode = params.mode;
+      } else {
+        graph.spatialAudioEnabled = false;
+        graph.spatialAudioMode = '';
+        graph.spatialAudioPaths = null; graph.spatialAudioReflections = null; graph.spatialAudioTrim = null;
+        graph.spatialAudioWet = null; graph.spatialAudioDry = null;
+        graph.spatialAudioWidth = null; graph.spatialAudioWidthLowpass = null;
+      }
+      graph._daliniraSpatialAudio = '';
 
       // 7c. Loudness Levelling - Lazy allocation. The loudness meter hears a
       // K-weighted copy (BS.1770 shape); the peak meter hears the signal itself.
@@ -1309,41 +1578,125 @@
       graph.userLimiterBypassed = !enabled;
     };
 
-    root.applyReverbParams = root.applyReverbParams || function(graph, cfg, force) {
-      if (!graph || graph.bypass || !graph.reverbInputGain || !graph.reverbDryGain || !graph.reverbDelay
-          || !graph.reverbLowpass || !graph.reverbFeedbackGain || !graph.reverbWetGain) return;
-      const source = cfg && cfg.reverb ? cfg.reverb : {};
+    // Reverb levels and room. Room size is the decay time (RT60); the wet
+    // level is Freeverb's (tank fed at 0.015, wet output scaled by 3).
+    root.computeReverbParams = root.computeReverbParams || function(input, forceEnabled) {
+      const source = input || {};
       const clamp = function(value, minimum, maximum, fallback) {
         const numeric = Number(value);
         const safe = Number.isFinite(numeric) ? numeric : fallback;
         return Math.max(minimum, Math.min(maximum, safe));
       };
-      const enabled = !!source.enabled;
+      const enabled = !!forceEnabled || !!source.enabled;
       const roomSizeMs = clamp(source.roomSizeMs, 0, 3000, 1000);
       const damping = clamp(source.damping, 0, 1, 0.5);
       const wetDryDb = clamp(source.wetDryDb, -96, 0, -10);
       const hfRatio = clamp(source.hfRatio, 0.001, 0.999, 0.7);
       const inputGainDb = clamp(source.inputGainDb, -96, 12, 0);
+      const wetLevel = root.dbToGain(wetDryDb);
+      return {
+        enabled: enabled, roomSizeMs: roomSizeMs, damping: damping,
+        wetGain: enabled ? wetLevel * 3 : 0,
+        dryGain: enabled ? clamp(1 - wetLevel * 0.35, 0.55, 1, 1) : 1,
+        lowpassHz: enabled ? clamp(900 + hfRatio * 12000, 900, 18000, 9300) : 18000,
+        inputGain: enabled ? root.dbToGain(inputGainDb) : 1,
+        impulseKey: [roomSizeMs, damping].join()
+      };
+    };
+
+    // Freeverb (Jezar at Dreampoint, public domain), the tank the native DSP
+    // runs: 8 damped combs into 4 allpasses per side, right side spread by 23
+    // samples, a short pre-delay. The tank is linear, so its impulse response
+    // in a ConvolverNode gives the same tail. The feed node downmixes to
+    // (L + R) / 2, hence 2 * 0.015 here.
+    root.makeReverbImpulse = root.makeReverbImpulse || function(ctx, params) {
+      const combTuning = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
+      const allpassTuning = [556, 441, 341, 225];
+      const sampleRate = ctx.sampleRate;
+      const rt60 = Math.max(100, params.roomSizeMs) / 1000;
+      const damp = params.damping * 0.4;
+      const scale = sampleRate / 44100;
+      const preDelay = Math.min(8191, Math.round(Math.min(25, params.roomSizeMs * 0.01) * sampleRate / 1000));
+      const length = preDelay + Math.ceil(Math.min(4.5, rt60 * 1.4 + 0.05) * sampleRate);
+      const impulse = ctx.createBuffer(2, length, sampleRate);
+      for (let side = 0; side < 2; side += 1) {
+        const spread = side * 23;
+        const combs = combTuning.map(function(tuning) {
+          const size = Math.max(1, Math.round((tuning + spread) * scale));
+          return { buffer: new Float32Array(size), index: 0, store: 0,
+                   feedback: Math.min(0.985, Math.pow(10, -3 * size / (sampleRate * rt60))) };
+        });
+        const allpasses = allpassTuning.map(function(tuning) {
+          return { buffer: new Float32Array(Math.max(1, Math.round((tuning + spread) * scale))), index: 0 };
+        });
+        const out = impulse.getChannelData(side);
+        for (let k = 0; k < length; k += 1) {
+          const feed = k === preDelay ? 0.03 : 0;
+          let sum = 0;
+          for (const comb of combs) {
+            const value = comb.buffer[comb.index];
+            comb.store = value * (1 - damp) + comb.store * damp;
+            comb.buffer[comb.index] = feed + comb.store * comb.feedback;
+            comb.index = comb.index + 1 >= comb.buffer.length ? 0 : comb.index + 1;
+            sum += value;
+          }
+          for (const allpass of allpasses) {
+            const delayed = allpass.buffer[allpass.index];
+            allpass.buffer[allpass.index] = sum + delayed * 0.5;
+            allpass.index = allpass.index + 1 >= allpass.buffer.length ? 0 : allpass.index + 1;
+            sum = delayed - sum;
+          }
+          out[k] = sum;
+        }
+      }
+      return impulse;
+    };
+
+    root.applyReverbParams = root.applyReverbParams || function(graph, cfg, force) {
+      if (!graph || graph.bypass || !graph.reverbInputGain || !graph.reverbDryGain || !graph.reverbFeed
+          || !graph.reverbConvolver || !graph.reverbLowpass || !graph.reverbWetGain) return;
+      const params = root.computeReverbParams(cfg && cfg.reverb, false);
       const same = function(left, right) { return Number.isFinite(left) && Math.abs(left - right) < 0.0001; };
       const update = function(key, param, value, rampSeconds) {
         if (!param || (!force && same(graph[key], value))) return;
         graph[key] = value;
         root.smoothParam(param, value, graph.ctx, rampSeconds);
       };
-      const wetGain = enabled ? root.dbToGain(wetDryDb) : 0;
-      const dryGain = enabled ? clamp(1 - wetGain * 0.35, 0.55, 1, 1) : 1;
-      const feedback = enabled ? clamp(0.18 + (1 - damping) * 0.55, 0.15, 0.78, 0.42) : 0;
-      const delaySeconds = clamp((roomSizeMs / 1000) * 0.09, 0.01, 0.28, 0.09);
-      const lowpassHz = enabled ? clamp(900 + hfRatio * 12000, 900, 18000, 9300) : 18000;
-      const inputGain = enabled ? root.dbToGain(inputGainDb) : 1;
-      update('_daliniraReverbInputGain', graph.reverbInputGain.gain, inputGain, 0.012);
-      update('_daliniraReverbDryGain', graph.reverbDryGain.gain, dryGain, 0.012);
-      update('_daliniraReverbWetGain', graph.reverbWetGain.gain, wetGain, 0.012);
-      update('_daliniraReverbFeedback', graph.reverbFeedbackGain.gain, feedback, 0.014);
-      update('_daliniraReverbDelay', graph.reverbDelay.delayTime, delaySeconds, 0.014);
-      update('_daliniraReverbLowpass', graph.reverbLowpass.frequency, lowpassHz, 0.016);
-      graph.reverbEnabled = enabled;
-      graph.reverbBypassed = !enabled;
+      update('_daliniraReverbInputGain', graph.reverbInputGain.gain, params.inputGain, 0.012);
+      update('_daliniraReverbDryGain', graph.reverbDryGain.gain, params.dryGain, 0.012);
+      update('_daliniraReverbWetGain', graph.reverbWetGain.gain, params.wetGain, 0.012);
+      update('_daliniraReverbLowpass', graph.reverbLowpass.frequency, params.lowpassHz, 0.016);
+      // A new room needs a new impulse: build it once the knob settles, feed
+      // the new convolver and let the old one ring out before removing it.
+      if (params.enabled && graph._daliniraReverbImpulse !== params.impulseKey) {
+        graph._daliniraReverbImpulse = params.impulseKey;
+        if (graph.reverbImpulseTimer) clearTimeout(graph.reverbImpulseTimer);
+        graph.reverbImpulseTimer = setTimeout(function() {
+          graph.reverbImpulseTimer = null;
+          if (!graph.reverbFeed || !graph.reverbLowpass || graph._daliniraReverbImpulse !== params.impulseKey) return;
+          try {
+            const next = new ConvolverNode(graph.ctx, { disableNormalization: true });
+            next.buffer = root.makeReverbImpulse(graph.ctx, params);
+            next.connect(graph.reverbLowpass);
+            graph.reverbFeed.connect(next);
+            const previousConvolver = graph.reverbConvolver;
+            graph.reverbConvolver = next;
+            if (graph.eqNodes) graph.eqNodes.push(next);
+            if (previousConvolver) {
+              try { graph.reverbFeed.disconnect(previousConvolver); } catch (_) {}
+              const ringMs = previousConvolver.buffer ? previousConvolver.buffer.duration * 1000 + 100 : 100;
+              setTimeout(function() {
+                try { previousConvolver.disconnect(); } catch (_) {}
+                if (graph.eqNodes) graph.eqNodes = graph.eqNodes.filter(function(node) { return node !== previousConvolver; });
+              }, ringMs);
+            }
+          } catch (error) {
+            root.lastRuntimeError = 'Reverb impulse update failed: ' + String(error && error.message ? error.message : error);
+          }
+        }, 150);
+      }
+      graph.reverbEnabled = params.enabled;
+      graph.reverbBypassed = !params.enabled;
     };
 
     root.applyAutoGainParams = root.applyAutoGainParams || function(graph, cfg, force) {
@@ -1414,6 +1767,7 @@
       root.applyReverbParams(graph, cfg, force);
       root.applyExciterParams(graph, cfg, force);
       root.applyCrossfeedParams(graph, cfg, force);
+      root.applySpatialAudioParams(graph, cfg, force);
       root.applyLevellingParams(graph, cfg);
       root.applyNightParams(graph, cfg, force);
       root.applyParametricParams(graph, cfg, force);
@@ -1857,7 +2211,7 @@
       bassDb: bassDb, midDb: midDb, trebleDb: trebleDb, toneActive: toneActive,
       stereoExpanderPercent: stereoExpanderPercent, balance: balance, spatialActive: spatialActive,
       reverb: reverb, compressor: compressor, limiter: limiter, bassEnhancer: bassEnhancer,
-      autoGain: autoGain, crossfeed: crossfeed, exciter: exciter, levelling: levelling, night: night, dialogue: dialogue, loudness: loudness, parametric: parametric, policyMode: policyMode, panelVisible: panelVisible, activeSubpanel: activeSubpanel
+      autoGain: autoGain, crossfeed: crossfeed, exciter: exciter, levelling: levelling, night: night, dialogue: dialogue, loudness: loudness, parametric: parametric, spatialAudio: spatialAudio, policyMode: policyMode, panelVisible: panelVisible, activeSubpanel: activeSubpanel
     });
   } catch (error) {
     return { ok: false, enabled: %3, mediaCount: 0, sampleRates: [], error: String(error && error.message ? error.message : error) };

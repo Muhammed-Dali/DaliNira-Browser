@@ -181,20 +181,30 @@ class TestDmabufImporter : public QObject {
     QVERIFY(imp.drain());
   }
 
-  void newerCommitSupersedesOneNotYetRead() {
+  // A client whose rendering takes longer than one commit interval: replacing
+  // the waiting commit with each newer one starved the screen (live run: half
+  // of all frames lost). The oldest waiting commit is kept; only the newest
+  // behind it is replaced.
+  void oldestWaitingCommitIsNotStarvedByNewerOnes() {
     FakeDevice dev;
     dev.acquirePendingCalls = 100;
     Importer imp(&dev, fakeFences(&fences_));
     QVERIFY(imp.submit(1, layout(), lease()));
-    QCOMPARE(leases_, 1);
     QVERIFY(imp.submit(2, layout(), lease()));
-    QCOMPARE(leases_, 1);  // commit 1 released at once: nothing read it
+    QCOMPARE(leases_, 2);
+    QCOMPARE(imp.counters().superseded, 0);
+    QVERIFY(imp.submit(3, layout(), lease()));
+    QCOMPARE(leases_, 2);  // commit 2 released at once: nothing read it
     QCOMPARE(imp.counters().superseded, 1);
     dev.acquirePendingCalls = 0;
     imp.poll();
-    dev.complete(1);  // image 1 is commit 2's copy
+    QCOMPARE(imp.copiesInFlight(), 2);
+    dev.complete(1);  // image 1 is commit 1's copy
     QVERIFY(imp.poll());
-    QCOMPARE(imp.current()->serial, quint64(2));
+    QCOMPARE(imp.current()->serial, quint64(1));
+    dev.complete(2);  // image 2 is commit 3's copy
+    QVERIFY(imp.poll());
+    QCOMPARE(imp.current()->serial, quint64(3));
     QVERIFY(imp.drain());
   }
 
@@ -225,18 +235,23 @@ class TestDmabufImporter : public QObject {
     QVERIFY(imp.drain());
   }
 
-  void tooManyCopiesAreRefused() {
+  // Beyond the copy limit a commit waits for a slot; it is not thrown away
+  // (the last frame of a scroll must reach the screen).
+  void commitsBeyondTheCopyLimitWait() {
     FakeDevice dev;
     Importer imp(&dev, fakeFences(&fences_), 2);
     QVERIFY(imp.submit(1, layout(), lease()));
     QVERIFY(imp.submit(2, layout(), lease()));
-    QString why;
-    QVERIFY(!imp.submit(3, layout(), lease(), &why));
-    QCOMPARE(imp.counters().refusedBusy, 1);
-    QCOMPARE(leases_, 2);
+    QVERIFY(imp.submit(3, layout(), lease()));
+    QCOMPARE(imp.copiesInFlight(), 2);
+    QCOMPARE(leases_, 3);
     dev.complete(1);
     dev.complete(2);
     imp.poll();
+    QCOMPARE(imp.copiesInFlight(), 1);
+    dev.complete(3);
+    QVERIFY(imp.poll());
+    QCOMPARE(imp.current()->serial, quint64(3));
     QVERIFY(imp.drain());
   }
 

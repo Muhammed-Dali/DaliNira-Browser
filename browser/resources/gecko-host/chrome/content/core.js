@@ -13,15 +13,21 @@
  * asks where to save it. Anything that reached Gecko's own download list
  * anyway is cancelled and its partial data removed.
  *
- * Permissions: only geolocation and notifications are offered, through
- * DaliNira's prompt, and only to the tab's current top-level document. Every
- * other request (camera, microphone, screen capture, storage, MIDI, ...) is
- * denied.
+ * Permissions: only geolocation, notifications, protected content, the
+ * microphone and the camera (getUserMedia, via the DaliNiraMediaWindow actor:
+ * kinds microphone, camera, camera-microphone) are offered, through
+ * DaliNira's prompt, and only to the tab's current top-level document (or a
+ * frame of the same principal). Every other request (screen capture,
+ * storage, MIDI, ...) is denied.
  */
 "use strict";
 const DngCore = (() => {
   const FEATURE = "core-features-v1";
-  const PERMISSION_KINDS = { geolocation: "geolocation", "desktop-notification": "notifications" };
+  const PERMISSION_KINDS = {
+    geolocation: "geolocation",
+    "desktop-notification": "notifications",
+    "media-key-system-access": "protected-content",
+  };
   const MAX_PENDING_PER_TAB = 4;
   const MAX_FAVICONS_PER_DOCUMENT = 8;
   const MAX_FAVICON_BYTES = 16384;
@@ -236,14 +242,18 @@ const DngCore = (() => {
     const type = types.length === 1 ? types.queryElementAt(0, Ci.nsIContentPermissionType).type : "";
     const kind = PERMISSION_KINDS[type];
     const t = request.element ? DngTabs.tabForBrowser(request.element) : null;
+    // A notification only from a user gesture.
+    offerPermission(request, t, kind, request.principal, request.isRequestDelegatedToUnsafeThirdParty ||
+      (kind === "notifications" && !request.hasValidTransientUserGestureActivation));
+  }
+  // `request` needs principal-free allow()/cancel()/notifyShown().
+  // `extra`: Camera C2's device names for a media request (validated).
+  function offerPermission(request, t, kind, principal, refused, extra = {}) {
     const wg = t?.browser.browsingContext?.currentWindowGlobal;
-    const principal = request.principal;
     // Only the tab's current top-level document (or a same-origin frame of
-    // it); a notification only from a user gesture. Tor profiles deny host
-    // geolocation/notification permissions fail-closed.
-    if (isTorProfileMode() || !enabled || !kind || !t || !wg || t.crashed || request.isRequestDelegatedToUnsafeThirdParty ||
+    // it). Tor profiles deny every host permission fail-closed.
+    if (isTorProfileMode() || !enabled || !kind || !t || !wg || t.crashed || refused ||
         !webPrincipal(principal) || !webPrincipal(wg.documentPrincipal) || !principal.equals(wg.documentPrincipal) ||
-        (kind === "notifications" && !request.hasValidTransientUserGestureActivation) ||
         [...permissions.values()].filter(p => p.tabId === t.id).length >= MAX_PENDING_PER_TAB) {
       request.cancel();
       return;
@@ -256,7 +266,7 @@ const DngCore = (() => {
     const origin = principal.originNoSuffix;
     permissions.set(id, { request, tabId: t.id, documentId: String(wg.innerWindowId), principal, kind });
     if (!report("permission-request", { tabId: t.id, documentId: String(wg.innerWindowId), permissionId: id,
-      kind, origin })) {
+      kind, origin, ...(MEDIA_KINDS.has(kind) ? extra : {}) })) {
       cancelPermission(id, false);
       return;
     }
@@ -276,8 +286,13 @@ const DngCore = (() => {
   function answerPermission(t, msg) {
     if (typeof msg.permissionId !== "string" || !/^[0-9a-f]{32}$/.test(msg.permissionId) ||
         typeof msg.grant !== "boolean" || typeof msg.remember !== "boolean") throw new Error("invalid-argument");
+    // Camera C2: the camera and microphone the user picked (optional names).
+    for (const key of ["camera", "microphone"]) {
+      if (key in msg && !mediaRules.validMediaDeviceName(msg[key])) throw new Error("invalid-argument");
+    }
     const p = permissions.get(msg.permissionId);
     if (!p || p.tabId !== t.id) throw new Error("unknown-permission");
+    if (("camera" in msg || "microphone" in msg) && !MEDIA_KINDS.has(p.kind)) throw new Error("invalid-argument");
     permissions.delete(msg.permissionId);
     const wg = t.browser.browsingContext?.currentWindowGlobal;
     const current = wg && String(wg.innerWindowId) === p.documentId && webPrincipal(wg.documentPrincipal) &&
@@ -298,8 +313,129 @@ const DngCore = (() => {
       Services.perms.addFromPrincipal(p.principal, "desktop-notification", Services.perms.ALLOW_ACTION,
         Services.perms.EXPIRE_SESSION);
     }
-    p.request.allow();
+    if (MEDIA_KINDS.has(p.kind)) p.request.allow({ camera: msg.camera, microphone: msg.microphone });
+    else p.request.allow();
     return true;
+  }
+
+  // ---- Microphone and camera (meeting microphone A1, camera C1) -----------
+
+  const MEDIA_KINDS = new Set(["microphone", "camera", "camera-microphone"]);
+  const mediaRules = ChromeUtils.importESModule("chrome://dng/content/DaliNiraMediaRules.sys.mjs");
+  const MAX_MEDIA_DEVICE_NAMES = 16;
+  // Camera C2: a list of device names from the content process, or null when
+  // it is malformed (not an array, more than 16, or a name that cannot cross
+  // IPC). A missing list is an empty one.
+  function mediaDeviceNameList(list) {
+    if (list === undefined) return [];
+    if (!Array.isArray(list) || list.length > MAX_MEDIA_DEVICE_NAMES || !list.every(mediaRules.validMediaDeviceName)) return null;
+    return [...list];
+  }
+  // tab id -> Map(innerWindowId -> { microphone, camera }) of the documents
+  // that capture; Qt hears the tab-level state whenever it changes.
+  const mediaCaptures = new Map();
+  function tabMediaState(t) {
+    const state = { microphone: false, camera: false };
+    for (const w of (mediaCaptures.get(t.id)?.values() ?? [])) {
+      state.microphone ||= w.microphone;
+      state.camera ||= w.camera;
+    }
+    return state;
+  }
+  function setMediaCapture(t, windowId, microphone, camera) {
+    const before = tabMediaState(t);
+    const windows = mediaCaptures.get(t.id) ?? new Map();
+    if (microphone || camera) windows.set(windowId, { microphone, camera }); else windows.delete(windowId);
+    if (windows.size) mediaCaptures.set(t.id, windows); else mediaCaptures.delete(t.id);
+    const after = tabMediaState(t);
+    if (before.microphone !== after.microphone || before.camera !== after.camera) {
+      report("media-capture", { tabId: t.id, microphone: after.microphone, camera: after.camera });
+    }
+  }
+  // Documents that are gone no longer capture.
+  function pruneMediaCaptures(t) {
+    for (const id of [...(mediaCaptures.get(t.id)?.keys() ?? [])]) {
+      let wg = null;
+      try { wg = WindowGlobalParent.getByInnerWindowId(id); } catch (e) {}
+      if (!wg || wg.isClosed || tabOf(wg.browsingContext) !== t) setMediaCapture(t, id, false, false);
+    }
+  }
+  // From a document's DaliNiraMediaWindow actor: a microphone, camera or
+  // camera+microphone request (the content process already refused screen
+  // and capture requests) or the document's capture state.
+  function receiveMedia(actor, message) {
+    const wg = actor.manager;
+    const t = tabOf(wg?.browsingContext);
+    if (message.name === "Media:Capture") {
+      const { microphone, camera } = message.data ?? {};
+      if (t && enabled && typeof microphone === "boolean" && typeof camera === "boolean") {
+        setMediaCapture(t, wg.innerWindowId, microphone && !wg.isClosed, camera && !wg.isClosed);
+      }
+      return;
+    }
+    const callID = message.data?.callID;
+    const kind = message.data?.kind;
+    if (message.name !== "Media:Request" || typeof callID !== "string" || !callID || callID.length > 128) return;
+    if (!MEDIA_KINDS.has(kind)) {
+      try { actor.sendAsyncMessage("Media:Deny", { callID }); } catch (e) {}
+      return;
+    }
+    let settled = false;
+    const answer = (name, names = {}) => {
+      if (settled) return;
+      settled = true;
+      try { actor.sendAsyncMessage(name, { callID, ...names }); } catch (e) {}
+    };
+    // Camera C2: the request's device names for DaliNira's prompt.
+    const cameras = mediaDeviceNameList(message.data?.cameras);
+    const microphones = mediaDeviceNameList(message.data?.microphones);
+    if (!cameras || !microphones) {
+      answer("Media:Deny");
+      return;
+    }
+    // Camera: CamerasParent opens the device only for a principal holding a
+    // one-shot "MediaManagerVideo" session permission (it removes it on use),
+    // which Firefox's WebRTCParent adds on allow. Without it the allowed
+    // camera fails with NotReadableError. It is not cleared when a request
+    // starts: a site's parallel requests would remove each other's grant
+    // before the device opens, and Gecko allocates only after an allow.
+    const principal = wg?.documentPrincipal;
+    const camera = kind !== "microphone";
+    // `choice`: the camera and microphone names the user picked, if any.
+    const allow = choice => {
+      const names = {};
+      for (const key of ["camera", "microphone"]) {
+        if (mediaRules.validMediaDeviceName(choice?.[key])) names[key] = choice[key];
+      }
+      if (camera && webPrincipal(principal)) {
+        try {
+          Services.perms.addFromPrincipal(principal, "MediaManagerVideo", Services.perms.ALLOW_ACTION,
+            Services.perms.EXPIRE_SESSION);
+        } catch (e) {
+          answer("Media:Deny");
+          return;
+        }
+      }
+      answer("Media:Allow", names);
+    };
+    const request = { allow, cancel: () => answer("Media:Deny"), notifyShown() {} };
+    // Only a document that is still its frame's current one may ask.
+    offerPermission(request, t, kind, principal,
+      !wg || wg.isClosed || wg.browsingContext?.currentWindowGlobal !== wg, { cameras, microphones });
+  }
+
+  // DaliNira's site controls switched the microphone or the camera off (or
+  // reset it): end the capture of every document of the tab at once, as
+  // Chrome does. Gecko's revoke ends the window's camera and microphone
+  // together (MediaManager OnNavigation).
+  function stopCapture(t) {
+    const top = t.browser.browsingContext;
+    if (!top) return;
+    for (const bc of top.getAllBrowsingContextsInSubtree()) {
+      try {
+        bc.currentWindowGlobal?.getActor("DaliNiraMediaWindow")?.sendAsyncMessage("Media:Stop", {});
+      } catch (e) {}  // a document without the actor (not http/https) captures nothing
+    }
   }
 
   // ---- Zoom and find ------------------------------------------------------
@@ -398,11 +534,32 @@ const DngCore = (() => {
       "@mozilla.org/helperapplauncherdialog;1", helperAppDialog);
     register("{4d1c0c5b-5d61-4e0e-a6a4-1f7b9e2c8d33}", "DaliNira permission prompt",
       "@mozilla.org/content-permission/prompt;1", permissionPrompt);
-    // Camera, microphone and screen capture: denied in each content process,
-    // where getUserMedia asks (DaliNiraMediaChild).
+    // getUserMedia is decided in each content process, where it asks
+    // (DaliNiraMediaChild): a plain microphone request goes to DaliNira's
+    // prompt through the document's DaliNiraMediaWindow actor; camera and
+    // screen capture are denied. RTCPeerConnection is allowed, as in Firefox.
     ChromeUtils.registerProcessActor("DaliNiraMedia", {
       safeForUntrustedWebProcess: true, includeParent: false,
-      child: { esModuleURI: "chrome://dng/content/DaliNiraMediaChild.sys.mjs", observers: ["getUserMedia:request"] },
+      child: { esModuleURI: "chrome://dng/content/DaliNiraMediaChild.sys.mjs",
+        observers: ["getUserMedia:request", "PeerConnection:request", "recording-device-events",
+          "recording-window-ended"] },
+    });
+    // Meeting microphone A2: DaliNira's noise-suppressed virtual microphone,
+    // preferred by name while it exists. Never in a Tor profile.
+    try {
+      const microphoneName = Services.env.get("DNG_MICROPHONE_NAME");
+      if (!isTorProfileMode() && /^[\x20-\x7e -ɏ]{1,64}$/.test(microphoneName)) {
+        Services.ppmm.sharedData.set("DaliNira:MicrophoneName", microphoneName);
+        Services.ppmm.sharedData.flush();
+      }
+    } catch (e) {
+      dump(`DNG-CORE microphone name unavailable: ${e}\n`);
+    }
+    ChromeUtils.registerWindowActor("DaliNiraMediaWindow", {
+      safeForUntrustedWebProcess: true, allFrames: true, includeChrome: false,
+      messageManagerGroups: ["browsers"], matches: ["http://*/*", "https://*/*"],
+      parent: { esModuleURI: "chrome://dng/content/DaliNiraMediaParent.sys.mjs" },
+      child: { esModuleURI: "chrome://dng/content/DaliNiraMediaChild.sys.mjs" },
     });
     guardDownloadList().catch(e => dump(`DNG-CORE download list guard failed: ${e}\n`));
     ChromeUtils.registerWindowActor("DaliNiraFavicon", {
@@ -426,9 +583,11 @@ const DngCore = (() => {
     for (const [id, p] of permissions) {
       if (p.tabId === t.id && p.documentId !== documentId) cancelPermission(id, true);
     }
+    pruneMediaCaptures(t);
   }
   function retire(t) {
     retireNavigation(t);
+    mediaCaptures.delete(t.id);
     for (const [id, p] of permissions) if (p.tabId === t.id) cancelPermission(id, false);
     if (t.findListener) {
       try { t.browser.finder.removeResultListener(t.findListener); } catch (e) {}
@@ -460,7 +619,7 @@ const DngCore = (() => {
     forwardDownload(uri, "", "", -1, t.browser.browsingContext.id);
   }
   return { feature: FEATURE, get enabled() { return enabled; }, install, negotiate, poll, retire,
-    setZoom, find, clearFind, endFind, answerPermission, receiveFavicon, hasPendingPermission, saveLink,
+    setZoom, find, clearFind, endFind, answerPermission, stopCapture, receiveFavicon, receiveMedia, hasPendingPermission, saveLink,
     confirmNavigation, retireNavigation, permitUnload };
 })();
 // The favicon parent actor reaches it through its window (DngNewTab alike).

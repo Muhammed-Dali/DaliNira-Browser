@@ -25,6 +25,11 @@ class GeckoPresentationBackend : public QObject {
   // A new presentation attempt after a reported geometry failure gets a
   // fresh, bounded correction episode. Normal layout sync must not reset it.
   virtual void retryGeometry() {}
+  // A view whose tab is not yet the host's active tab is about to be shown
+  // (for example after an internal page closed). The shared page surface
+  // still holds the previously presented tab's frame: keep it off screen
+  // until the switched-to document presents its own frame.
+  virtual void holdForTabSwitch() {}
   virtual QJsonObject inspect(QWidget *owner, QWidget *container) const = 0;
   // Whether the keyboard is on the top-level window the page is embedded in
   // itself (not the page, not another window or application).

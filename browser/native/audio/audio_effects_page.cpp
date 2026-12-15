@@ -5,6 +5,9 @@
 #include "engine/engine_view.h"
 #include "glow_toggle_switch.h"
 #include "web_audio_effects_controller.h"
+#include "microphone_effects_controller.h"
+#include "microphone_meter.h"
+#include "pipewire_microphone_bridge.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -16,11 +19,13 @@
 #include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLinearGradient>
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QPainter>
 #include <QProgressBar>
+#include <QRadialGradient>
 #include <QScrollArea>
 #include <QShowEvent>
 #include <QHideEvent>
@@ -69,12 +74,13 @@ QString nameArg(const char *nameOrKey) {
   const QString value = QString::fromUtf8(nameOrKey);
   return value.startsWith(QLatin1String("audio.")) ? QLatin1Char('@') + value : value;
 }
-constexpr std::array<ModuleDefinition, 13> kModules = {{
-    {"output", "audio.module_output"}, {"eq32", "audio.module_eq32"},
+constexpr std::array<ModuleDefinition, 15> kModules = {{
+    {"output", "audio.module_output"}, {"microphone", "audio.module_microphone"},
+    {"eq32", "audio.module_eq32"},
     {"reverb", "audio.reverb_heading"}, {"compressor", "audio.module_compressor"},
     {"limiter", "audio.limiter"}, {"bassboost", "audio.module_bass_booster"},
     {"autogain", "audio.auto_gain"}, {"peq", "audio.module_parametric"},
-    {"crossfeed", "audio.module_crossfeed"},
+    {"crossfeed", "audio.module_crossfeed"}, {"spatialaudio", "audio.module_spatial_audio"},
     {"exciter", "audio.module_exciter"}, {"levelling", "audio.module_levelling_night"},
     {"dialogue", "audio.module_dialogue"}, {"siteprofiles", "audio.module_site_profiles"}
 }};
@@ -299,6 +305,205 @@ class EffectDial final : public QDial {
   bool dragging_ = false;
   Style style_ = Style::Tone;
 };
+
+// Master Gain (Preamp) dial for the Audio Output tab: preserves the original
+// steel-blue circular knob body while smoothly coloring ONLY the active radial
+// measurement ticks (green -> yellow -> orange -> red) and matching the inner
+// circular indicator fill to the active level color.
+class PreampDial final : public QDial {
+ public:
+  explicit PreampDial(QWidget *parent = nullptr) : QDial(parent) {
+    setNotchesVisible(true);
+    setWrapping(false);
+    setTracking(true);
+    setFocusPolicy(Qt::StrongFocus);
+    animTimer_.setInterval(16);
+    connect(&animTimer_, &QTimer::timeout, this, [this] {
+      const double diff = targetRatio_ - displayRatio_;
+      if (std::abs(diff) <= 0.0008) {
+        displayRatio_ = targetRatio_;
+        animTimer_.stop();
+      } else {
+        displayRatio_ += diff * 0.26;
+      }
+      update();
+    });
+  }
+
+ protected:
+  void sliderChange(SliderChange change) override {
+    QDial::sliderChange(change);
+    if (change == SliderValueChange || change == SliderRangeChange) {
+      syncTargetRatio();
+    }
+  }
+
+  void wheelEvent(QWheelEvent *event) override {
+    const int steps = event->angleDelta().y() != 0 ? event->angleDelta().y() / 120
+                                                    : event->pixelDelta().y() / 20;
+    if (steps != 0) setValue(qBound(minimum(), value() + steps * singleStep(), maximum()));
+    event->accept();
+  }
+
+  void hideEvent(QHideEvent *event) override {
+    animTimer_.stop();
+    displayRatio_ = targetRatio_;
+    QDial::hideEvent(event);
+  }
+
+  void paintEvent(QPaintEvent *) override {
+    if (!hasPainted_) {
+      hasPainted_ = true;
+      targetRatio_ = currentRatio();
+      displayRatio_ = targetRatio_;
+    }
+
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    if (!isEnabled()) painter.setOpacity(0.35);
+
+    const QRectF bounds(rect());
+    const QPointF center = bounds.center();
+    const qreal half = std::min(bounds.width(), bounds.height()) * 0.5;
+
+    // Match standard QDial sweep: 300 degrees clockwise from 7 o'clock (240 deg)
+    // around top (90 deg) to 5 o'clock (-60 deg).
+    constexpr double kStartDeg = 240.0;
+    constexpr double kSweepDeg = 300.0;
+    constexpr int kTickCount = 49;  // -24..+24 dB => 1 dB per tick, major every 6 dB
+    const double ratio = qBound(0.0, displayRatio_, 1.0);
+    const double tickStep = 1.0 / static_cast<double>(kTickCount - 1);
+
+    const qreal outerMajorR = half - 3.5;
+    const qreal outerMinorR = half - 5.0;
+    const qreal innerMajorR = half - 13.5;
+    const qreal innerMinorR = half - 12.0;
+
+    // 1. Radial measurement ticks: ONLY reached ticks up to the current level
+    // light up along a smooth green -> lime -> yellow -> orange -> red ramp.
+    for (int i = 0; i < kTickCount; ++i) {
+      const double tickT = static_cast<double>(i) * tickStep;
+      const double deg = kStartDeg - kSweepDeg * tickT;
+      const double rad = qDegreesToRadians(deg);
+      const qreal cosA = std::cos(rad);
+      const qreal sinA = std::sin(rad);
+      const bool major = (i % 6 == 0);
+
+      double active = 0.0;
+      if (tickT <= ratio) {
+        active = 1.0;
+      } else if (tickT - ratio < tickStep) {
+        active = 1.0 - (tickT - ratio) / tickStep;
+      }
+
+      const QColor inactiveColor = major ? QColor(QStringLiteral("#46535c"))
+                                         : QColor(QStringLiteral("#333d45"));
+      const QColor tickColor = active > 0.001 ? blendColor(inactiveColor, levelColor(tickT), active)
+                                              : inactiveColor;
+      const qreal penWidth = (major ? 1.85 : 1.45) + (active * 0.35);
+
+      const qreal rIn = major ? innerMajorR : innerMinorR;
+      const qreal rOut = major ? outerMajorR : outerMinorR;
+      const QPointF p1(center.x() + cosA * rIn, center.y() - sinA * rIn);
+      const QPointF p2(center.x() + cosA * rOut, center.y() - sinA * rOut);
+
+      painter.setPen(QPen(tickColor, penWidth, Qt::SolidLine, Qt::RoundCap));
+      painter.drawLine(p1, p2);
+    }
+
+    // 2. Knob body: preserve the original muted steel-blue metallic appearance.
+    const qreal knobR = half - 19.5;
+    const QRectF knobRect(center.x() - knobR, center.y() - knobR, knobR * 2.0, knobR * 2.0);
+
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(12, 18, 23, 180));
+    painter.drawEllipse(knobRect.translated(0.0, 1.5).adjusted(-1.0, -1.0, 1.0, 1.0));
+
+    QLinearGradient bodyGrad(knobRect.topLeft(), knobRect.bottomRight());
+    bodyGrad.setColorAt(0.0, QColor(QStringLiteral("#84b3ca")));
+    bodyGrad.setColorAt(0.5, QColor(QStringLiteral("#76a2b8")));
+    bodyGrad.setColorAt(1.0, QColor(QStringLiteral("#648ca0")));
+    painter.setBrush(bodyGrad);
+    painter.setPen(QPen(QColor(QStringLiteral("#3a5361")), 1.2));
+    painter.drawEllipse(knobRect);
+
+    // Subtle inner rim highlight so the knob keeps its clean machined edge.
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(QColor(255, 255, 255, 38), 1.0));
+    painter.drawEllipse(knobRect.adjusted(1.2, 1.2, -1.2, -1.2));
+
+    // 3. Inner circular indicator dot: matches the active level color smoothly.
+    const double activeDeg = kStartDeg - kSweepDeg * ratio;
+    const double activeRad = qDegreesToRadians(activeDeg);
+    const qreal dotOrbit = knobR - 11.5;
+    const QPointF dotCenter(center.x() + std::cos(activeRad) * dotOrbit,
+                            center.y() - std::sin(activeRad) * dotOrbit);
+    const qreal dotR = 6.2;
+
+    const QColor activeColor = levelColor(ratio);
+    QRadialGradient dotGrad(dotCenter.x() - dotR * 0.25, dotCenter.y() - dotR * 0.25, dotR * 1.35);
+    dotGrad.setColorAt(0.0, activeColor.lighter(128));
+    dotGrad.setColorAt(0.55, activeColor);
+    dotGrad.setColorAt(1.0, activeColor.darker(130));
+
+    painter.setPen(QPen(QColor(255, 255, 255, 70), 1.0));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawEllipse(dotCenter, dotR + 0.9, dotR + 0.9);
+
+    painter.setPen(QPen(QColor(QStringLiteral("#273e4b")), 1.3));
+    painter.setBrush(dotGrad);
+    painter.drawEllipse(dotCenter, dotR, dotR);
+  }
+
+ private:
+  static QColor blendColor(const QColor &a, const QColor &b, double t) {
+    const double k = qBound(0.0, t, 1.0);
+    return QColor(qRound(a.red() + (b.red() - a.red()) * k),
+                  qRound(a.green() + (b.green() - a.green()) * k),
+                  qRound(a.blue() + (b.blue() - a.blue()) * k));
+  }
+
+  static QColor levelColor(double t) {
+    const double x = qBound(0.0, t, 1.0);
+    struct Stop { double pos; QColor color; };
+    static const Stop kStops[] = {
+        {0.00, QColor(QStringLiteral("#22c55e"))},  // Emerald green (start)
+        {0.32, QColor(QStringLiteral("#84cc16"))},  // Lime green
+        {0.56, QColor(QStringLiteral("#facc15"))},  // Warm yellow
+        {0.78, QColor(QStringLiteral("#f97316"))},  // Orange
+        {1.00, QColor(QStringLiteral("#ef4444"))},  // Vibrant red (max)
+    };
+    for (std::size_t i = 0; i + 1 < std::size(kStops); ++i) {
+      if (x <= kStops[i + 1].pos) {
+        const double localT = (x - kStops[i].pos) / (kStops[i + 1].pos - kStops[i].pos);
+        return blendColor(kStops[i].color, kStops[i + 1].color, localT);
+      }
+    }
+    return kStops[std::size(kStops) - 1].color;
+  }
+
+  double currentRatio() const {
+    const int span = maximum() - minimum();
+    if (span <= 0) return 0.5;
+    return qBound(0.0, static_cast<double>(value() - minimum()) / static_cast<double>(span), 1.0);
+  }
+
+  void syncTargetRatio() {
+    targetRatio_ = currentRatio();
+    if (!hasPainted_ || !isVisible()) {
+      displayRatio_ = targetRatio_;
+      animTimer_.stop();
+      update();
+      return;
+    }
+    if (!animTimer_.isActive()) animTimer_.start();
+  }
+
+  double displayRatio_ = 0.5;
+  double targetRatio_ = 0.5;
+  bool hasPainted_ = false;
+  QTimer animTimer_;
+};
 }  // namespace
 
 AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidget *parent)
@@ -319,10 +524,17 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
   globalToggle_ = new GlowToggleSwitch(top);
   globalToggle_->setObjectName(QStringLiteral("audio-effects-global-toggle"));
   globalToggle_->setChecked(controller_ && controller_->enabled());
+  // The switch alone toggles; its state is spelled out in a plain label
+  // beside it, sized by its own (bold) font so it is never clipped.
+  globalStateLabel_ = label({}, top, QStringLiteral("audio-effects-global-state"));
+  globalStateLabel_->setTextInteractionFlags(Qt::NoTextInteraction);
+  globalStateLabel_->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
   statusLabel_ = label({}, top, QStringLiteral("audio-effects-runtime-status"));
   statusLabel_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
   topLayout->addWidget(icon);
   topLayout->addWidget(globalToggle_);
+  topLayout->addSpacing(8);
+  topLayout->addWidget(globalStateLabel_);
   topLayout->addStretch();
   topLayout->addWidget(statusLabel_);
   root->addWidget(top);
@@ -344,6 +556,7 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
   pages_ = new QStackedWidget(body);
   pages_->setObjectName(QStringLiteral("audio-effects-module-pages"));
   createOutputPage();
+  createMicrophonePage();
   createEqualizerPage();
   createReverbPage();
   createCompressorPage();
@@ -352,6 +565,7 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
   createAutoGainPage();
   createParametricPage();
   createCrossfeedPage();
+  createSpatialAudioPage();
   createExciterPage();
   createLevellingPage();
   createDialoguePage();
@@ -369,6 +583,7 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     updateCompressorMeterPolling();
     updateLimiterMeterPolling();
     updateAutoGainStatusPolling();
+    updateMicrophonePolling();
   });
   connect(globalToggle_, &QCheckBox::toggled, controller_, &WebAudioEffectsController::setEnabled);
   controllerSyncTimer_.setSingleShot(true);
@@ -415,6 +630,7 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QFrame#audio-effects-topbar { background: #0b1014; border-bottom: 1px solid #15333c; }
     QLabel#audio-effects-top-icon { color: #ffffff; border: 1px solid #454545; border-radius: 8px; background: #101010; font-size: 19px; }
     QLabel#audio-effects-runtime-status { color: #aebfca; font-size: 11px; }
+    QLabel#audio-effects-global-state { color: #f3f5f7; font-size: 13px; font-weight: 700; }
     QListWidget#audio-effects-navigation { background: #0a0c0e; border: 0; border-right: 1px solid #20272c; min-width: 205px; max-width: 205px; padding: 8px; outline: 0; }
     QListWidget#audio-effects-navigation::item { color: #e3e8ed; min-height: 36px; margin: 2px 0; padding: 5px 8px; border: 1px solid #20272c; border-radius: 8px; font-weight: 600; }
     QListWidget#audio-effects-navigation::item:hover { background: #111c22; border-color: #287c93; }
@@ -425,7 +641,7 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QWidget#audio-effects-limiter-content, QWidget#audio-effects-limiter-controls,
     QWidget#audio-effects-bass-enhancer-content, QWidget#audio-effects-bass-enhancer-controls,
     QWidget#audio-effects-auto-gain-content, QWidget#audio-effects-auto-gain-controls,
-    QWidget#audio-effects-peq-content, QWidget#audio-effects-crossfeed-content, QWidget#audio-effects-peq-controls, QWidget#audio-effects-crossfeed-controls, QWidget#audio-effects-exciter-content, QWidget#audio-effects-levelling-content, QWidget#audio-effects-siteprofiles-content, QWidget#audio-effects-dialogue-content, QWidget#audio-effects-night-content, QWidget#audio-effects-loudness-content, QWidget#audio-effects-exciter-controls, QWidget#audio-effects-levelling-controls, QWidget#audio-effects-siteprofiles-controls, QWidget#audio-effects-dialogue-controls, QWidget#audio-effects-night-controls, QWidget#audio-effects-loudness-controls { background: #050708; }
+    QWidget#audio-effects-peq-content, QWidget#audio-effects-crossfeed-content, QWidget#audio-effects-peq-controls, QWidget#audio-effects-crossfeed-controls, QWidget#audio-effects-spatialaudio-content, QWidget#audio-effects-spatialaudio-controls, QWidget#audio-effects-spatialaudio-mode-page, QWidget#audio-effects-exciter-content, QWidget#audio-effects-levelling-content, QWidget#audio-effects-siteprofiles-content, QWidget#audio-effects-dialogue-content, QWidget#audio-effects-microphone-content, QWidget#audio-effects-microphone-controls, QWidget#audio-effects-night-content, QWidget#audio-effects-loudness-content, QWidget#audio-effects-exciter-controls, QWidget#audio-effects-levelling-controls, QWidget#audio-effects-siteprofiles-controls, QWidget#audio-effects-dialogue-controls, QWidget#audio-effects-night-controls, QWidget#audio-effects-loudness-controls { background: #050708; }
     QFrame#audio-effects-card { background: #0e151a; border: 1px solid #1b5362; border-radius: 12px; }
     QLabel#audio-effects-title { font-size: 24px; font-weight: 700; color: #f3f5f7; }
     QLabel#audio-effects-subtitle, QLabel#audio-effects-detail { color: #9caab4; font-size: 12px; }
@@ -460,6 +676,16 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QProgressBar#audio-effects-compressor-meter { border: 1px solid #26343b; border-radius: 7px; background: #12181c; min-height: 14px; max-height: 14px; }
     QProgressBar#audio-effects-compressor-meter::chunk { background: #35d07f; width: 3px; margin: 1px 2px 1px 0; }
     QLabel#audio-effects-compressor-meter-marker { color: #89969f; font-size: 10px; }
+    QFrame#audio-effects-microphone-meter-card { background: #0b0e10; border: 1px solid #12181c; border-radius: 12px; }
+    QLabel#audio-effects-microphone-device { color: #e4edf1; font-size: 13px; font-weight: 700; }
+    QLabel#audio-effects-microphone-meter-label { color: #c9d4da; font-size: 12px; }
+    QLabel#audio-effects-microphone-meter-value { color: #64dcff; font-size: 12px; font-weight: 700; }
+    QLabel#audio-effects-microphone-reduction { color: #35d07f; font-size: 12px; font-weight: 700; }
+    QLabel#audio-effects-microphone-hint { color: #89969f; font-size: 12px; }
+    QPushButton#audio-effects-microphone-try { color: #04131a; background: #64dcff; border: 0; border-radius: 8px; padding: 8px 22px; font-weight: 700; }
+    QPushButton#audio-effects-microphone-try:hover { background: #8be6ff; }
+    QPushButton#audio-effects-microphone-try:checked { color: #e6f1f5; background: #1b2830; border: 1px solid #456171; }
+    QPushButton#audio-effects-microphone-try:disabled { color: #6b767c; background: #1b2226; }
     QFrame#audio-effects-limiter-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
     QFrame#audio-effects-limiter-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
     QLabel#audio-effects-limiter-icon-glyph { color: #ffffff; font-size: 25px; font-weight: 700; }
@@ -488,14 +714,14 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QPushButton#audio-effects-bass-enhancer-deep { color: #d8e1ec; background: #111b20; border: 1px solid #245b69; border-radius: 8px; padding: 8px 16px; font-weight: 650; }
     QPushButton#audio-effects-bass-enhancer-deep:hover { background: #15303a; border-color: #39bada; }
     QPushButton#audio-effects-bass-enhancer-deep[active="true"] { color: #ecfbff; background: #0d5367; border-color: #32cbed; }
-    QFrame#audio-effects-auto-gain-header, QFrame#audio-effects-peq-header, QFrame#audio-effects-crossfeed-header, QFrame#audio-effects-exciter-header, QFrame#audio-effects-levelling-header, QFrame#audio-effects-siteprofiles-header, QFrame#audio-effects-dialogue-header, QFrame#audio-effects-night-header, QFrame#audio-effects-loudness-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
-    QFrame#audio-effects-auto-gain-icon, QFrame#audio-effects-peq-icon, QFrame#audio-effects-crossfeed-icon, QFrame#audio-effects-exciter-icon, QFrame#audio-effects-levelling-icon, QFrame#audio-effects-siteprofiles-icon, QFrame#audio-effects-dialogue-icon, QFrame#audio-effects-night-icon, QFrame#audio-effects-loudness-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
-    QLabel#audio-effects-auto-gain-icon-glyph, QLabel#audio-effects-peq-icon-glyph, QLabel#audio-effects-crossfeed-icon-glyph, QLabel#audio-effects-exciter-icon-glyph, QLabel#audio-effects-levelling-icon-glyph, QLabel#audio-effects-siteprofiles-icon-glyph, QLabel#audio-effects-dialogue-icon-glyph, QLabel#audio-effects-night-icon-glyph, QLabel#audio-effects-loudness-icon-glyph { color: #ffffff; font-size: 24px; font-weight: 700; }
-    QLabel#audio-effects-auto-gain-title, QLabel#audio-effects-peq-title, QLabel#audio-effects-crossfeed-title, QLabel#audio-effects-exciter-title, QLabel#audio-effects-levelling-title, QLabel#audio-effects-siteprofiles-title, QLabel#audio-effects-dialogue-title, QLabel#audio-effects-night-title, QLabel#audio-effects-loudness-title { font-size: 24px; font-weight: 700; color: #f4f7fa; }
-    QLabel#audio-effects-auto-gain-subtitle, QLabel#audio-effects-peq-subtitle, QLabel#audio-effects-crossfeed-subtitle, QLabel#audio-effects-exciter-subtitle, QLabel#audio-effects-levelling-subtitle, QLabel#audio-effects-siteprofiles-subtitle, QLabel#audio-effects-dialogue-subtitle, QLabel#audio-effects-night-subtitle { color: #aab7c1; font-size: 12px; }
-    QDial#audio-effects-auto-gain-dial, QDial#audio-effects-peq-dial, QDial#audio-effects-crossfeed-dial, QDial#audio-effects-exciter-dial, QDial#audio-effects-levelling-dial, QDial#audio-effects-siteprofiles-dial, QDial#audio-effects-dialogue-dial, QDial#audio-effects-night-dial, QDial#audio-effects-loudness-dial { background: #272727; border: 5px solid #333333; border-radius: 64px; }
-    QLabel#audio-effects-auto-gain-value, QLabel#audio-effects-peq-value, QLabel#audio-effects-crossfeed-value, QLabel#audio-effects-exciter-value, QLabel#audio-effects-levelling-value, QLabel#audio-effects-siteprofiles-value, QLabel#audio-effects-dialogue-value, QLabel#audio-effects-night-value, QLabel#audio-effects-loudness-value { color: #f3f6f8; font-size: 15px; font-weight: 700; }
-    QLabel#audio-effects-auto-gain-label, QLabel#audio-effects-peq-label, QLabel#audio-effects-crossfeed-label, QLabel#audio-effects-exciter-label, QLabel#audio-effects-levelling-label, QLabel#audio-effects-siteprofiles-label, QLabel#audio-effects-dialogue-label, QLabel#audio-effects-night-label, QLabel#audio-effects-loudness-label { color: #9ba7af; font-size: 11px; }
+    QFrame#audio-effects-auto-gain-header, QFrame#audio-effects-peq-header, QFrame#audio-effects-crossfeed-header, QFrame#audio-effects-spatialaudio-header, QFrame#audio-effects-exciter-header, QFrame#audio-effects-levelling-header, QFrame#audio-effects-siteprofiles-header, QFrame#audio-effects-dialogue-header, QFrame#audio-effects-microphone-header, QFrame#audio-effects-night-header, QFrame#audio-effects-loudness-header { background: #050708; border-bottom: 1px solid #121d22; min-height: 106px; }
+    QFrame#audio-effects-auto-gain-icon, QFrame#audio-effects-peq-icon, QFrame#audio-effects-crossfeed-icon, QFrame#audio-effects-spatialaudio-icon, QFrame#audio-effects-exciter-icon, QFrame#audio-effects-levelling-icon, QFrame#audio-effects-siteprofiles-icon, QFrame#audio-effects-dialogue-icon, QFrame#audio-effects-microphone-icon, QFrame#audio-effects-night-icon, QFrame#audio-effects-loudness-icon { background: #101010; border: 1px solid #454545; border-radius: 18px; }
+    QLabel#audio-effects-auto-gain-icon-glyph, QLabel#audio-effects-peq-icon-glyph, QLabel#audio-effects-crossfeed-icon-glyph, QLabel#audio-effects-spatialaudio-icon-glyph, QLabel#audio-effects-exciter-icon-glyph, QLabel#audio-effects-levelling-icon-glyph, QLabel#audio-effects-siteprofiles-icon-glyph, QLabel#audio-effects-dialogue-icon-glyph, QLabel#audio-effects-microphone-icon-glyph, QLabel#audio-effects-night-icon-glyph, QLabel#audio-effects-loudness-icon-glyph { color: #ffffff; font-size: 24px; font-weight: 700; }
+    QLabel#audio-effects-auto-gain-title, QLabel#audio-effects-peq-title, QLabel#audio-effects-crossfeed-title, QLabel#audio-effects-spatialaudio-title, QLabel#audio-effects-exciter-title, QLabel#audio-effects-levelling-title, QLabel#audio-effects-siteprofiles-title, QLabel#audio-effects-dialogue-title, QLabel#audio-effects-microphone-title, QLabel#audio-effects-night-title, QLabel#audio-effects-loudness-title { font-size: 24px; font-weight: 700; color: #f4f7fa; }
+    QLabel#audio-effects-auto-gain-subtitle, QLabel#audio-effects-peq-subtitle, QLabel#audio-effects-crossfeed-subtitle, QLabel#audio-effects-spatialaudio-subtitle, QLabel#audio-effects-exciter-subtitle, QLabel#audio-effects-levelling-subtitle, QLabel#audio-effects-siteprofiles-subtitle, QLabel#audio-effects-dialogue-subtitle, QLabel#audio-effects-microphone-subtitle, QLabel#audio-effects-night-subtitle { color: #aab7c1; font-size: 12px; }
+    QDial#audio-effects-auto-gain-dial, QDial#audio-effects-peq-dial, QDial#audio-effects-crossfeed-dial, QDial#audio-effects-spatialaudio-dial, QDial#audio-effects-exciter-dial, QDial#audio-effects-levelling-dial, QDial#audio-effects-siteprofiles-dial, QDial#audio-effects-dialogue-dial, QDial#audio-effects-night-dial, QDial#audio-effects-loudness-dial { background: #272727; border: 5px solid #333333; border-radius: 64px; }
+    QLabel#audio-effects-auto-gain-value, QLabel#audio-effects-peq-value, QLabel#audio-effects-crossfeed-value, QLabel#audio-effects-spatialaudio-value, QLabel#audio-effects-exciter-value, QLabel#audio-effects-levelling-value, QLabel#audio-effects-siteprofiles-value, QLabel#audio-effects-dialogue-value, QLabel#audio-effects-night-value, QLabel#audio-effects-loudness-value { color: #f3f6f8; font-size: 15px; font-weight: 700; }
+    QLabel#audio-effects-auto-gain-label, QLabel#audio-effects-peq-label, QLabel#audio-effects-crossfeed-label, QLabel#audio-effects-spatialaudio-label, QLabel#audio-effects-exciter-label, QLabel#audio-effects-levelling-label, QLabel#audio-effects-siteprofiles-label, QLabel#audio-effects-dialogue-label, QLabel#audio-effects-microphone-label, QLabel#audio-effects-night-label, QLabel#audio-effects-loudness-label { color: #9ba7af; font-size: 11px; }
     QFrame#audio-effects-auto-gain-presets { background: #0b0e10; border: 1px solid #12181c; border-radius: 12px; }
     QLabel#audio-effects-auto-gain-presets-title { color: #d8e0e5; font-size: 13px; font-weight: 700; }
     QPushButton#audio-effects-auto-gain-preset { color: #d8e1ec; background: #202838; border: 1px solid #4b5970; border-radius: 8px; padding: 9px 16px; font-weight: 600; }
@@ -513,9 +739,9 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QLabel#audio-effects-peq-band { color: #f4f7fa; font-size: 15px; font-weight: 700; }
     QComboBox#audio-effects-peq-type { color: #e4edf1; background: #14191c; border: 1px solid #293439; border-radius: 5px; padding: 5px 10px; min-width: 150px; }
     QComboBox#audio-effects-peq-type QAbstractItemView { color: #e4edf1; background: #11171b; border: 1px solid #28566a; selection-background-color: #123540; }
-    QPushButton#audio-effects-peq-preset { color: #dceff5; background: #10191d; border: 1px solid #293439; border-radius: 7px; padding: 8px 14px; font-weight: 700; }
-    QPushButton#audio-effects-peq-preset:hover { background: #10303a; }
-    QPushButton#audio-effects-peq-preset:checked { background: #12586b; border-color: #27d2ff; color: #ffffff; }
+    QPushButton#audio-effects-peq-preset, QPushButton#audio-effects-spatialaudio-mode { color: #dceff5; background: #10191d; border: 1px solid #293439; border-radius: 7px; padding: 8px 14px; font-weight: 700; }
+    QPushButton#audio-effects-peq-preset:hover, QPushButton#audio-effects-spatialaudio-mode:hover { background: #10303a; }
+    QPushButton#audio-effects-peq-preset:checked, QPushButton#audio-effects-spatialaudio-mode:checked { background: #12586b; border-color: #27d2ff; color: #ffffff; }
     QDial#audio-effects-preamp { background: #101619; border: 5px solid #253238; border-radius: 64px; }
     QLabel#audio-effects-preamp-value { color: #f4f8fb; font-size: 17px; font-weight: 700; }
     QFrame#audio-effects-eq-analyser { background: #030506; border: 1px solid #1d2529; border-radius: 7px; min-height: 94px; }
@@ -544,11 +770,18 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
             for (int row = 0; row < navigation_->count() && row < static_cast<int>(kModules.size()); ++row)
               navigation_->item(row)->setToolTip(displayName(kModules[row].name));
             updateFromController();
+            refreshMicrophonePanel();
           });
 }
 
 void AudioEffectsPage::scheduleControllerSync() {
   if (!controllerSyncTimer_.isActive()) controllerSyncTimer_.start();
+}
+
+int AudioEffectsPage::moduleRow(const char *id) const {
+  for (int row = 0; row < static_cast<int>(kModules.size()); ++row)
+    if (qstrcmp(kModules[row].id, id) == 0) return row;
+  return -1;
 }
 
 QString AudioEffectsPage::currentSubpanelId() const {
@@ -569,6 +802,7 @@ void AudioEffectsPage::showEvent(QShowEvent *event) {
   updateCompressorMeterPolling();
   updateLimiterMeterPolling();
   updateAutoGainStatusPolling();
+  updateMicrophonePolling();
 }
 
 void AudioEffectsPage::hideEvent(QHideEvent *event) {
@@ -578,6 +812,7 @@ void AudioEffectsPage::hideEvent(QHideEvent *event) {
   compressorMeterTimer_.stop();
   limiterMeterTimer_.stop();
   autoGainStatusTimer_.stop();
+  updateMicrophonePolling();
   invalidatePlatformMeter();
   if (platformMeterSource_) {
     displayReductionMeter(false, 0.0, false);
@@ -632,7 +867,7 @@ void AudioEffectsPage::requestReductionMeter(bool limiter) {
 }
 
 void AudioEffectsPage::updateLimiterMeterPolling() {
-  const bool shouldPoll = isVisible() && navigation_ && navigation_->currentRow() == 4
+  const bool shouldPoll = isVisible() && navigation_ && currentSubpanelId() == QLatin1String("limiter")
       && controller_ && controller_->enabled() && controller_->limiterEnabled();
   if (shouldPoll) {
     if (!limiterMeterTimer_.isActive()) limiterMeterTimer_.start();
@@ -645,7 +880,7 @@ void AudioEffectsPage::updateLimiterMeterPolling() {
 }
 
 void AudioEffectsPage::updateCompressorMeterPolling() {
-  const bool shouldPoll = isVisible() && navigation_ && navigation_->currentRow() == 3
+  const bool shouldPoll = isVisible() && navigation_ && currentSubpanelId() == QLatin1String("compressor")
       && controller_ && controller_->enabled() && controller_->compressorEnabled();
   if (shouldPoll) {
     if (!compressorMeterTimer_.isActive()) compressorMeterTimer_.start();
@@ -658,7 +893,7 @@ void AudioEffectsPage::updateCompressorMeterPolling() {
 }
 
 void AudioEffectsPage::updateAutoGainStatusPolling() {
-  const bool shouldPoll = isVisible() && navigation_ && navigation_->currentRow() == 6
+  const bool shouldPoll = isVisible() && navigation_ && currentSubpanelId() == QLatin1String("autogain")
       && controller_ && controller_->enabled() && controller_->autoGainEnabled();
   if (shouldPoll) {
     if (!autoGainStatusTimer_.isActive()) {
@@ -899,7 +1134,7 @@ void AudioEffectsPage::createOutputPage() {
   gainLayout->setContentsMargins(20, 18, 20, 18);
   auto *gainTitle = label(I18n::text(QStringLiteral("audio.master_gain")), gainCard, QStringLiteral("audio-effects-card-title"));
   gainTitle->setAlignment(Qt::AlignCenter);
-  preampDial_ = new QDial(gainCard);
+  preampDial_ = new PreampDial(gainCard);
   preampDial_->setObjectName(QStringLiteral("audio-effects-preamp"));
   preampDial_->setRange(-240, 240);
   preampDial_->setSingleStep(1);
@@ -1912,6 +2147,14 @@ void AudioEffectsPage::createCrossfeedPage() {
     crossfeedValues_[index] = value;
   }
   controlsLayout->addLayout(knobRow);
+  // Spatial audio replaces crossfeed while it is on; the setting is kept.
+  crossfeedSpatialNote_ = label(I18n::text(QStringLiteral("audio.crossfeed_spatial_note")), controls,
+                                QStringLiteral("audio-effects-crossfeed-label"));
+  crossfeedSpatialNote_->setObjectName(QStringLiteral("audio-effects-crossfeed-spatial-note"));
+  crossfeedSpatialNote_->setWordWrap(true);
+  crossfeedSpatialNote_->setStyleSheet(QStringLiteral("color: #ffcf6e; font-size: 12px;"));
+  crossfeedSpatialNote_->setVisible(controller_ && controller_->spatialAudioEnabled());
+  controlsLayout->addWidget(crossfeedSpatialNote_);
 
   auto *reset = new QPushButton(I18n::text(QStringLiteral("common.reset")), controls);
   reset->setObjectName(QStringLiteral("audio-effects-reset"));
@@ -1936,6 +2179,154 @@ void AudioEffectsPage::createCrossfeedPage() {
   });
   connect(reset, &QPushButton::clicked, this, [this] {
     if (controller_) controller_->resetCrossfeed();
+  });
+}
+
+void AudioEffectsPage::createSpatialAudioPage() {
+  auto *scroll = new QScrollArea(pages_);
+  scroll->setObjectName(QStringLiteral("audio-effects-content-scroll"));
+  scroll->setWidgetResizable(true);
+  auto *content = new QWidget(scroll);
+  content->setObjectName(QStringLiteral("audio-effects-spatialaudio-content"));
+  content->setMinimumWidth(660);
+  auto *layout = new QVBoxLayout(content);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
+
+  auto *header = new QFrame(content);
+  header->setObjectName(QStringLiteral("audio-effects-spatialaudio-header"));
+  auto *headerLayout = new QHBoxLayout(header);
+  headerLayout->setContentsMargins(20, 15, 20, 15);
+  headerLayout->setSpacing(10);
+  auto *icon = new QFrame(header);
+  icon->setObjectName(QStringLiteral("audio-effects-spatialaudio-icon"));
+  icon->setFixedSize(54, 54);
+  auto *iconLayout = new QVBoxLayout(icon);
+  iconLayout->setContentsMargins(0, 0, 0, 0);
+  auto *glyph = label({}, icon, QStringLiteral("audio-effects-spatialaudio-icon-glyph"));
+  glyph->setPixmap(moduleIcon("spatialaudio").pixmap(30, 30));
+  glyph->setAlignment(Qt::AlignCenter);
+  iconLayout->addWidget(glyph);
+  auto *heading = new QVBoxLayout;
+  heading->setSpacing(4);
+  heading->addWidget(label(I18n::text(QStringLiteral("audio.module_spatial_audio")), header,
+                           QStringLiteral("audio-effects-spatialaudio-title")));
+  heading->addWidget(label(I18n::text(QStringLiteral("audio.spatial_audio_desc")), header,
+                           QStringLiteral("audio-effects-spatialaudio-subtitle")));
+  auto *toggle = new GlowToggleSwitch(I18n::text(QStringLiteral("common.enable")), header);
+  toggle->setObjectName(QStringLiteral("audio-effects-spatialaudio-toggle"));
+  toggle->setAccessibleName(I18n::text(QStringLiteral("audio.spatial_audio_enable")));
+  moduleToggles_.insert(QStringLiteral("spatialaudio"), toggle);
+  headerLayout->addWidget(icon);
+  headerLayout->addLayout(heading, 1);
+  headerLayout->addWidget(toggle, 0, Qt::AlignTop | Qt::AlignRight);
+  layout->addWidget(header);
+
+  auto *controls = new QWidget(content);
+  controls->setObjectName(QStringLiteral("audio-effects-spatialaudio-controls"));
+  auto *controlsLayout = new QVBoxLayout(controls);
+  controlsLayout->setContentsMargins(20, 28, 20, 24);
+  controlsLayout->setSpacing(18);
+
+  // Mode: headphones (a speaker pair in front), wide speakers, or 8D.
+  auto *modeRow = new QHBoxLayout;
+  modeRow->setSpacing(8);
+  const struct { const char *id; const char *key; } modes[] = {
+      {"headphone", "audio.spatial_audio_mode_headphone"},
+      {"speakers", "audio.spatial_audio_mode_speakers"},
+      {"rotate", "audio.spatial_audio_mode_rotate"},
+  };
+  for (int index = 0; index < 3; ++index) {
+    auto *button = new QPushButton(I18n::text(QString::fromLatin1(modes[index].key)), controls);
+    button->setObjectName(QStringLiteral("audio-effects-spatialaudio-mode"));
+    button->setProperty("spatialMode", QString::fromLatin1(modes[index].id));
+    button->setCheckable(true);
+    modeRow->addWidget(button);
+    spatialModeButtons_[index] = button;
+    connect(button, &QPushButton::clicked, this, [this, id = QString::fromLatin1(modes[index].id)] {
+      if (!controller_) return;
+      controller_->setSpatialAudioMode(id);
+      scheduleControllerSync();  // a click on the active mode must stay checked
+    });
+  }
+  modeRow->addStretch();
+  controlsLayout->addLayout(modeRow);
+
+  // One dial page per mode. Speed is in hundredths of a hertz.
+  struct DialSpec { const char *param; const char *caption; int minimum; int maximum; int step; };
+  const DialSpec headphoneDials[] = {{"angle", "audio.param_spatial_angle", 20, 60, 1},
+                                     {"headphoneRoom", "audio.param_spatial_room", 0, 100, 5},
+                                     {"mix", "audio.param_spatial_mix", 0, 100, 5}};
+  const DialSpec speakerDials[] = {{"width", "audio.param_spatial_width", 0, 100, 5},
+                                   {"mix", "audio.param_spatial_mix", 0, 100, 5}};
+  const DialSpec rotateDials[] = {{"speed", "audio.param_spatial_speed", 2, 50, 1},
+                                  {"rotateRoom", "audio.param_spatial_room", 0, 100, 5},
+                                  {"mix", "audio.param_spatial_mix", 0, 100, 5}};
+  const struct { const DialSpec *dials; int count; } modeDials[] = {
+      {headphoneDials, 3}, {speakerDials, 2}, {rotateDials, 3}};
+  spatialModePages_ = new QStackedWidget(controls);
+  int dialIndex = 0;
+  for (const auto &mode : modeDials) {
+    auto *modePage = new QWidget(spatialModePages_);
+    modePage->setObjectName(QStringLiteral("audio-effects-spatialaudio-mode-page"));
+    auto *knobRow = new QHBoxLayout(modePage);
+    knobRow->setContentsMargins(40, 0, 40, 0);
+    knobRow->setSpacing(40);
+    for (int index = 0; index < mode.count; ++index) {
+      const DialSpec &spec = mode.dials[index];
+      const QString caption = I18n::text(QString::fromLatin1(spec.caption));
+      auto *column = new QVBoxLayout;
+      column->setSpacing(6);
+      auto *dial = new EffectDial(EffectDial::Style::Reverb, modePage);
+      dial->setObjectName(QStringLiteral("audio-effects-spatialaudio-dial"));
+      dial->setProperty("spatialParam", QString::fromLatin1(spec.param));
+      dial->setRange(spec.minimum, spec.maximum);
+      dial->setSingleStep(spec.step);
+      dial->setPageStep(spec.step * 2);
+      dial->setFixedSize(124, 124);
+      dial->setAccessibleName(caption);
+      dial->refreshColor();
+      auto *value = label({}, modePage, QStringLiteral("audio-effects-spatialaudio-value"));
+      value->setAlignment(Qt::AlignCenter);
+      auto *title = label(caption, modePage, QStringLiteral("audio-effects-spatialaudio-label"));
+      title->setAlignment(Qt::AlignCenter);
+      column->addWidget(dial, 0, Qt::AlignHCenter);
+      column->addWidget(value);
+      column->addWidget(title);
+      knobRow->addLayout(column, 1);
+      spatialDials_[dialIndex++] = {dial, value, QString::fromLatin1(spec.param)};
+      connect(dial, &QDial::valueChanged, this, [this, param = QString::fromLatin1(spec.param)](int position) {
+        if (!controller_) return;
+        if (param == QLatin1String("angle")) controller_->setSpatialAudioAngleDeg(position);
+        else if (param == QLatin1String("headphoneRoom")) controller_->setSpatialAudioHeadphoneRoomPercent(position);
+        else if (param == QLatin1String("rotateRoom")) controller_->setSpatialAudioRotateRoomPercent(position);
+        else if (param == QLatin1String("mix")) controller_->setSpatialAudioMixPercent(position);
+        else if (param == QLatin1String("width")) controller_->setSpatialAudioWidthPercent(position);
+        else if (param == QLatin1String("speed")) controller_->setSpatialAudioRotationHz(position / 100.0);
+      });
+    }
+    spatialModePages_->addWidget(modePage);
+  }
+  controlsLayout->addWidget(spatialModePages_);
+
+  auto *hint = label(I18n::text(QStringLiteral("audio.spatial_audio_hint")), controls,
+                     QStringLiteral("audio-effects-spatialaudio-label"));
+  hint->setWordWrap(true);
+  controlsLayout->addWidget(hint);
+  auto *reset = new QPushButton(I18n::text(QStringLiteral("common.reset")), controls);
+  reset->setObjectName(QStringLiteral("audio-effects-reset"));
+  reset->setAccessibleName(I18n::text(QStringLiteral("audio.spatial_audio_reset")));
+  controlsLayout->addWidget(reset, 0, Qt::AlignLeft);
+  controlsLayout->addStretch();
+  layout->addWidget(controls, 1);
+  scroll->setWidget(content);
+  pages_->addWidget(scroll);
+
+  connect(toggle, &QCheckBox::toggled, this, [this](bool checked) {
+    if (controller_) controller_->setSpatialAudioEnabled(checked);
+  });
+  connect(reset, &QPushButton::clicked, this, [this] {
+    if (controller_) controller_->resetSpatialAudio();
   });
 }
 
@@ -2348,6 +2739,253 @@ void AudioEffectsPage::createDialoguePage() {
   });
 }
 
+// Meeting microphone A2: noise suppression for what sites hear from the
+// microphone. Off by default; independent of the output effects switch.
+// A segmented peak meter, -60..0 dBFS. The shown level is also the dynamic
+// property "levelDb" (tests read it).
+class MicrophoneLevelBar final : public QWidget {
+ public:
+  explicit MicrophoneLevelBar(QWidget *parent) : QWidget(parent) {
+    setMinimumSize(220, 16);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setProperty("levelDb", levelDb_);
+  }
+  void setLevel(float db) {
+    if (db == levelDb_) return;
+    levelDb_ = db;
+    setProperty("levelDb", db);
+    update();
+  }
+
+ protected:
+  void paintEvent(QPaintEvent *) override {
+    constexpr int kSegments = 30;
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const qreal gap = 3.0;
+    const qreal width = (this->width() - gap * (kSegments - 1)) / kSegments;
+    const int lit = qRound((levelDb_ - dalinira::audio::meter::kFloorDb) / -dalinira::audio::meter::kFloorDb * kSegments);
+    for (int i = 0; i < kSegments; ++i) {
+      QColor color = i >= kSegments - 2 ? QColor(0xff, 0x6b, 0x6b) : i >= kSegments - 6 ? QColor(0xf5, 0xc4, 0x50)
+                                                                                      : QColor(0x64, 0xdc, 0xff);
+      if (i >= lit) color.setAlpha(45);
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(color);
+      painter.drawRoundedRect(QRectF(i * (width + gap), 0, width, height()), 2, 2);
+    }
+  }
+
+ private:
+  float levelDb_ = dalinira::audio::meter::kFloorDb;
+};
+
+void AudioEffectsPage::createMicrophonePage() {
+  auto *scroll = new QScrollArea(pages_);
+  scroll->setObjectName(QStringLiteral("audio-effects-content-scroll"));
+  scroll->setWidgetResizable(true);
+  auto *content = new QWidget(scroll);
+  content->setObjectName(QStringLiteral("audio-effects-microphone-content"));
+  content->setMinimumWidth(660);
+  auto *layout = new QVBoxLayout(content);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
+
+  auto *header = new QFrame(content);
+  header->setObjectName(QStringLiteral("audio-effects-microphone-header"));
+  auto *headerLayout = new QHBoxLayout(header);
+  headerLayout->setContentsMargins(20, 15, 20, 15);
+  headerLayout->setSpacing(10);
+  auto *icon = new QFrame(header);
+  icon->setObjectName(QStringLiteral("audio-effects-microphone-icon"));
+  icon->setFixedSize(54, 54);
+  auto *iconLayout = new QVBoxLayout(icon);
+  iconLayout->setContentsMargins(0, 0, 0, 0);
+  auto *glyph = label({}, icon, QStringLiteral("audio-effects-microphone-icon-glyph"));
+  glyph->setPixmap(moduleIcon("microphone").pixmap(30, 30));
+  glyph->setAlignment(Qt::AlignCenter);
+  iconLayout->addWidget(glyph);
+  auto *heading = new QVBoxLayout;
+  heading->setSpacing(4);
+  heading->addWidget(label(I18n::text(QStringLiteral("audio.microphone_noise_title")), header,
+                           QStringLiteral("audio-effects-microphone-title")));
+  auto *subtitle = label(I18n::text(QStringLiteral("audio.microphone_noise_help")), header,
+                         QStringLiteral("audio-effects-microphone-subtitle"));
+  subtitle->setWordWrap(true);
+  heading->addWidget(subtitle);
+  auto *toggle = new GlowToggleSwitch(I18n::text(QStringLiteral("common.enable")), header);
+  toggle->setObjectName(QStringLiteral("audio-effects-microphone-noise-switch"));
+  toggle->setAccessibleName(I18n::text(QStringLiteral("audio.microphone_noise_enable")));
+  headerLayout->addWidget(icon);
+  headerLayout->addLayout(heading, 1);
+  headerLayout->addWidget(toggle, 0, Qt::AlignTop | Qt::AlignRight);
+  layout->addWidget(header);
+  auto *controls = new QWidget(content);
+  controls->setObjectName(QStringLiteral("audio-effects-microphone-controls"));
+  auto *controlsLayout = new QVBoxLayout(controls);
+  controlsLayout->setContentsMargins(20, 18, 20, 18);
+  controlsLayout->setSpacing(12);
+
+  // Device line, two meters, hint and "Dene"
+  // (docs/plans/2026-12-14-microphone-meter-design.md).
+  auto *card = new QFrame(controls);
+  card->setObjectName(QStringLiteral("audio-effects-microphone-meter-card"));
+  auto *cardLayout = new QGridLayout(card);
+  cardLayout->setContentsMargins(18, 16, 18, 16);
+  cardLayout->setHorizontalSpacing(14);
+  cardLayout->setVerticalSpacing(12);
+  microphoneDevice_ = label({}, card, QStringLiteral("audio-effects-microphone-device"));
+  microphoneDevice_->setTextFormat(Qt::PlainText);
+  cardLayout->addWidget(microphoneDevice_, 0, 0, 1, 4);
+  const auto addMeterRow = [&](int row, const char *key, const QString &name, MicrophoneLevelBar *&bar,
+                               QLabel *&value) {
+    cardLayout->addWidget(label(I18n::text(QString::fromLatin1(key)), card,
+                                QStringLiteral("audio-effects-microphone-meter-label")), row, 0);
+    bar = new MicrophoneLevelBar(card);
+    bar->setObjectName(name);
+    cardLayout->addWidget(bar, row, 1);
+    value = label({}, card, QStringLiteral("audio-effects-microphone-meter-value"));
+    value->setMinimumWidth(64);
+    cardLayout->addWidget(value, row, 2);
+  };
+  addMeterRow(1, "audio.microphone_input", QStringLiteral("audio-effects-microphone-input-meter"),
+              microphoneInputMeter_, microphoneInputValue_);
+  addMeterRow(2, "audio.microphone_output", QStringLiteral("audio-effects-microphone-output-meter"),
+              microphoneOutputMeter_, microphoneOutputValue_);
+  microphoneReduction_ = label({}, card, QStringLiteral("audio-effects-microphone-reduction"));
+  microphoneReduction_->setMinimumWidth(72);
+  // Hiding it must not shift the meters or the Dene button.
+  QSizePolicy reductionPolicy = microphoneReduction_->sizePolicy();
+  reductionPolicy.setRetainSizeWhenHidden(true);
+  microphoneReduction_->setSizePolicy(reductionPolicy);
+  cardLayout->addWidget(microphoneReduction_, 2, 3);
+  cardLayout->setColumnStretch(1, 1);
+  microphoneHint_ = label(I18n::text(QStringLiteral("audio.microphone_hint")), card,
+                          QStringLiteral("audio-effects-microphone-hint"));
+  microphoneHint_->setWordWrap(true);
+  cardLayout->addWidget(microphoneHint_, 3, 0, 1, 3);
+  microphoneTry_ = new QPushButton(card);
+  microphoneTry_->setObjectName(QStringLiteral("audio-effects-microphone-try"));
+  microphoneTry_->setCheckable(true);
+  microphoneTry_->setCursor(Qt::PointingHandCursor);
+  microphoneTry_->setToolTip(I18n::text(QStringLiteral("audio.microphone_try_help")));
+  cardLayout->addWidget(microphoneTry_, 3, 3, Qt::AlignRight);
+  controlsLayout->addWidget(card);
+  controlsLayout->addStretch(1);
+  layout->addWidget(controls, 1);
+  scroll->setWidget(content);
+  pages_->addWidget(scroll);
+
+  microphonePollTimer_.setInterval(50);
+  connect(&microphonePollTimer_, &QTimer::timeout, this, &AudioEffectsPage::pollMicrophoneLevels);
+
+  auto *microphone = controller_ ? controller_->microphoneEffects() : nullptr;
+  toggle->setChecked(microphone && microphone->noiseSuppression());
+  toggle->setEnabled(microphone != nullptr);
+  microphoneTry_->setEnabled(microphone && microphone->bridge());
+  pollMicrophoneLevels();
+  refreshMicrophonePanel();
+  if (!microphone) return;
+  connect(microphoneTry_, &QPushButton::clicked, microphone, [microphone] { microphone->startTrial(); });
+  connect(microphone, &dalinira::audio::MicrophoneEffectsController::trialChanged, this, [this] {
+    pollMicrophoneLevels();
+  });
+  if (auto *bridge = microphone->bridge())
+    connect(bridge, &dalinira::audio::PipeWireMicrophoneBridge::defaultMicrophoneChanged, this,
+            &AudioEffectsPage::refreshMicrophonePanel);
+  connect(toggle, &QCheckBox::toggled, microphone, &dalinira::audio::MicrophoneEffectsController::setNoiseSuppression);
+  connect(microphone, &dalinira::audio::MicrophoneEffectsController::noiseSuppressionChanged, toggle,
+          [toggle](bool enabled) {
+            const QSignalBlocker blocker(toggle);
+            toggle->setChecked(enabled);
+          });
+}
+
+void AudioEffectsPage::refreshMicrophonePanel() {
+  if (!microphoneDevice_) return;
+  auto *microphone = controller_ ? controller_->microphoneEffects() : nullptr;
+  auto *bridge = microphone ? microphone->bridge() : nullptr;
+  const auto device = bridge ? bridge->defaultMicrophone() : dalinira::audio::PipeWireMicrophoneBridge::MicrophoneDevice{};
+  using Kind = dalinira::audio::meter::MicrophoneKind;
+  if (!device.known) {
+    microphoneDevice_->setText(I18n::text(QStringLiteral("audio.microphone_unknown")));
+  } else if (!device.present) {
+    microphoneDevice_->setText(I18n::text(QStringLiteral("audio.microphone_none")));
+  } else {
+    const char *typeKey = device.kind == Kind::Usb         ? "audio.microphone_type_usb"
+                          : device.kind == Kind::Bluetooth ? "audio.microphone_type_bluetooth"
+                          : device.kind == Kind::Internal  ? "audio.microphone_type_internal"
+                                                           : "audio.microphone_type_other";
+    microphoneDevice_->setText(I18n::text(QStringLiteral("audio.microphone_device"))
+                                   .arg(device.description, I18n::text(QString::fromLatin1(typeKey))));
+  }
+  if (microphoneHint_) microphoneHint_->setText(I18n::text(QStringLiteral("audio.microphone_hint")));
+  if (microphoneTry_) {
+    const bool trial = microphone && microphone->trialActive();
+    const QSignalBlocker blocker(microphoneTry_);
+    microphoneTry_->setChecked(trial);
+    const int seconds = trial ? (microphone->trialRemainingMs() + 999) / 1000 : 0;
+    microphoneTry_->setText(trial ? I18n::text(QStringLiteral("audio.microphone_try_count")).arg(seconds)
+                                  : I18n::text(QStringLiteral("audio.microphone_try")));
+  }
+}
+
+void AudioEffectsPage::pollMicrophoneLevels() {
+  if (!microphoneInputMeter_) return;
+  auto *microphone = controller_ ? controller_->microphoneEffects() : nullptr;
+  auto *bridge = microphone ? microphone->bridge() : nullptr;
+  const auto levels = bridge ? bridge->levels() : dalinira::audio::PipeWireMicrophoneBridge::Levels{};
+  const float elapsedMs = microphonePollClock_.isValid() ? static_cast<float>(microphonePollClock_.restart()) : 50.0f;
+  if (!microphonePollClock_.isValid()) microphonePollClock_.start();
+  namespace meter = dalinira::audio::meter;
+  microphoneInputShownDb_ = levels.live ? meter::decay(microphoneInputShownDb_, levels.inputDb, elapsedMs)
+                                        : meter::kFloorDb;
+  microphoneOutputShownDb_ = levels.live ? meter::decay(microphoneOutputShownDb_, levels.outputDb, elapsedMs)
+                                         : meter::kFloorDb;
+  microphoneInputMeter_->setLevel(microphoneInputShownDb_);
+  microphoneOutputMeter_->setLevel(microphoneOutputShownDb_);
+  const auto dbText = [](float db, bool live) {
+    if (!live || db <= meter::kFloorDb) return QStringLiteral("—");
+    const int rounded = qRound(db);
+    return (rounded < 0 ? QStringLiteral("−%1 dB").arg(-rounded) : QStringLiteral("%1 dB").arg(rounded));
+  };
+  microphoneInputValue_->setText(dbText(microphoneInputShownDb_, levels.live));
+  microphoneOutputValue_->setText(dbText(microphoneOutputShownDb_, levels.live));
+  // The suppression's effect, while there is something to suppress.
+  // Held for a second after the last loud tick, so it does not blink as the
+  // level crosses the threshold.
+  constexpr int kReductionHoldTicks = 20;
+  const int reduction = std::max(0, qRound(microphoneInputShownDb_ - microphoneOutputShownDb_));
+  const bool loud = levels.live && microphone && microphone->noiseSuppression() && levels.inputDb > -50.0f
+      && reduction > 0;
+  if (loud) {
+    microphoneReductionHold_ = kReductionHoldTicks;
+    microphoneReduction_->setText(QStringLiteral("(−%1 dB)").arg(reduction));
+  } else if (microphoneReductionHold_ > 0 && levels.live) {
+    --microphoneReductionHold_;
+  } else {
+    microphoneReductionHold_ = 0;
+  }
+  microphoneReduction_->setVisible(microphoneReductionHold_ > 0);
+  microphoneHint_->setVisible(!levels.live);
+  refreshMicrophonePanel();
+}
+
+void AudioEffectsPage::updateMicrophonePolling() {
+  auto *microphone = controller_ ? controller_->microphoneEffects() : nullptr;
+  const bool onPage = isVisible() && navigation_ && currentSubpanelId() == QLatin1String("microphone");
+  if (onPage && microphone) {
+    if (!microphonePollTimer_.isActive()) {
+      microphonePollClock_.invalidate();
+      microphonePollTimer_.start();
+    }
+    return;
+  }
+  microphonePollTimer_.stop();
+  // A trial only makes sense while its meters are in view.
+  if (microphone && microphone->trialActive()) microphone->stopTrial();
+  pollMicrophoneLevels();
+}
+
 QList<QWidget *> AudioEffectsPage::addSiteRow(int row, const QString &id, const QString &name, bool removable) {
   const struct { const char *id; const char *key; } profiles[] = {
       {"general", "audio.site_profile_general"}, {"music", "audio.site_profile_music"},
@@ -2559,7 +3197,7 @@ void AudioEffectsPage::updateFromController() {
   const QSignalBlocker toggleBlock(globalToggle_);
   const QSignalBlocker dialBlock(preampDial_);
   globalToggle_->setChecked(controller_->enabled());
-  globalToggle_->setText(controller_->enabled()
+  globalStateLabel_->setText(controller_->enabled()
       ? I18n::text(QStringLiteral("audio.effects_on"))
       : I18n::text(QStringLiteral("audio.effects_off")));
   for (auto toggle = moduleToggles_.cbegin(); toggle != moduleToggles_.cend(); ++toggle) {
@@ -2753,6 +3391,38 @@ void AudioEffectsPage::updateFromController() {
     crossfeedDials_[index]->setValue(crossfeedState[index].position);
     if (auto *effectDial = dynamic_cast<EffectDial *>(crossfeedDials_[index])) effectDial->refreshColor();
     crossfeedValues_[index]->setText(crossfeedState[index].text);
+  }
+  if (crossfeedSpatialNote_) crossfeedSpatialNote_->setVisible(controller_->spatialAudioEnabled());
+  const QString spatialMode = controller_->spatialAudioMode();
+  for (int index = 0; index < 3; ++index) {
+    QPushButton *button = spatialModeButtons_[index];
+    if (!button) continue;
+    const QSignalBlocker block(button);
+    const bool active = button->property("spatialMode").toString() == spatialMode;
+    button->setChecked(active);
+    if (active && spatialModePages_) spatialModePages_->setCurrentIndex(index);
+  }
+  for (const SpatialDial &spatial : spatialDials_) {
+    if (!spatial.dial || !spatial.value) continue;
+    double setting = 0.0;
+    QString text;
+    if (spatial.param == QLatin1String("angle")) {
+      setting = controller_->spatialAudioAngleDeg();
+      text = QStringLiteral("%1°").arg(setting, 0, 'f', 0);
+    } else if (spatial.param == QLatin1String("speed")) {
+      setting = controller_->spatialAudioRotationHz() * 100.0;
+      text = QStringLiteral("%1 Hz").arg(controller_->spatialAudioRotationHz(), 0, 'f', 2);
+    } else {
+      setting = spatial.param == QLatin1String("headphoneRoom") ? controller_->spatialAudioHeadphoneRoomPercent()
+              : spatial.param == QLatin1String("rotateRoom")    ? controller_->spatialAudioRotateRoomPercent()
+              : spatial.param == QLatin1String("width")         ? controller_->spatialAudioWidthPercent()
+                                                                 : controller_->spatialAudioMixPercent();
+      text = QStringLiteral("%1%").arg(setting, 0, 'f', 0);
+    }
+    const QSignalBlocker block(spatial.dial);
+    spatial.dial->setValue(qRound(setting));
+    if (auto *effectDial = dynamic_cast<EffectDial *>(spatial.dial)) effectDial->refreshColor();
+    spatial.value->setText(text);
   }
   const struct { int position; QString text; } levellingState[] = {
       {qRound(controller_->levellingTargetDb()),

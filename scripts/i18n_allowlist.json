@@ -68,5 +68,10 @@
     "file": "browser/native/tor/tor_session_manager.cpp",
     "pattern": "^unprivileged user/net/mount namespace isolation unavailable \\(probe exit %1\\)$",
     "reason": "Technical Linux namespace isolation diagnostic message containing the token 'net'; matched by fail-closed tests."
+  },
+  {
+    "file": "browser/native/audio/pipewire_microphone_bridge.h",
+    "pattern": "^DaliNira Mikrofon$",
+    "reason": "Fixed PipeWire node description of the private virtual microphone; the Gecko host matches the device by this exact name (DNG_MICROPHONE_NAME), so it must never be translated."
   }
 ]

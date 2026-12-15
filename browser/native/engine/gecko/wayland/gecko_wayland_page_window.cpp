@@ -2,6 +2,8 @@
 
 #include <QBackingStore>
 #include <QDebug>
+#include <QElapsedTimer>
+#include <QScreen>
 #include <QLoggingCategory>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -29,6 +31,7 @@
 #include <wayland-server-core.h>
 #include <wayland-server-protocol.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 
@@ -95,6 +98,46 @@ quint64 keyId(const QKeyEvent *event) {
                                  : quint64(uint(event->key()));
 }
 
+QString percentiles(QList<qint64> v) {
+  if (v.isEmpty()) return QStringLiteral("-");
+  std::sort(v.begin(), v.end());
+  const auto at = [&v](double q) { return double(v.at(qMin(v.size() - 1, int(q * v.size())))) / 1000.0; };
+  return QStringLiteral("p50 %1 p95 %2 max %3").arg(at(0.5), 0, 'f', 1).arg(at(0.95), 0, 'f', 1).arg(at(1.0), 0, 'f', 1);
+}
+
+} // namespace
+
+// Frame pacing over one-second windows, in microseconds. Gecko's refresh
+// driver (and so its scroll animation) runs from this compositor's frame
+// callbacks: irregular callbacks show up here as a wide callback interval.
+struct GeckoWaylandPageWindow::FrameTiming {
+  QElapsedTimer clock;
+  qint64 windowStart = 0, lastCommit = -1, lastCallback = -1, renderStart = 0, lastRequest = -1;
+  int commits = 0, renders = 0, composed = 0, deferred = 0;
+  // A missed vsync: geckoLate = the first commit came more than 1.25 frame
+  // periods after the frame callback; oursLate = a commit waited more than
+  // 1.25 periods for its present (request -> UpdateRequest is Qt's share).
+  int geckoLate = 0, oursLate = 0;
+  QList<qint64> callbackGaps, commitToPresent, renderCost, requestToUpdate;
+  // GPU content (the page's pixels): commit -> on screen, the time between
+  // two new frames on screen, and committed frames never shown.
+  QList<qint64> contentLatency, contentGaps;
+  qint64 shownSubmit = -1, lastShown = -1, shownKey = 0;
+  int dropped = 0;
+  // Where a GPU frame spends its time: waiting for the client's rendering
+  // (acquire), for our copy on the GPU, and on this thread (copy issue CPU
+  // time, gap between polls).
+  QList<qint64> acquireWait, copyWait, copyCpu, pollGaps;
+  qint64 lastPoll = -1;
+  int superseded = 0, refused = 0, seenSuperseded = 0, seenIssued = 0;
+  QTimer report;
+};
+
+namespace {
+qint64 framePeriodUs(const QWindow *window) {
+  const qreal hz = window && window->screen() ? window->screen()->refreshRate() : 60.0;
+  return qint64(1e6 / (hz > 1 ? hz : 60.0));
+}
 } // namespace
 
 GeckoWaylandPageWindow::GeckoWaylandPageWindow(
@@ -114,6 +157,65 @@ GeckoWaylandPageWindow::GeckoWaylandPageWindow(
   glWhy_ = QStringLiteral("built without DALINIRA_NATIVE_WAYLAND_GPU");
 #endif
   setSurfaceType(glMode_ ? QSurface::OpenGLSurface : QSurface::RasterSurface);
+  {
+    const QByteArray immediate = qgetenv("DALINIRA_WAYLAND_IMMEDIATE_PRESENT");
+    immediatePresent_ = immediate == "1" || (glMode_ && immediate != "0");
+    if (glMode_ && immediatePresent_) {
+      // No blocking swap: Qt would wait for the outer frame callback inside
+      // swapBuffers (stalling the GUI thread); pacing comes from UpdateRequest.
+      QSurfaceFormat format = requestedFormat();
+      format.setSwapInterval(0);
+      setFormat(format);
+    }
+  }
+  if (qEnvironmentVariableIntValue("DALINIRA_WAYLAND_FRAME_TIMING") == 1) {
+    frameTiming_ = std::make_unique<FrameTiming>();
+    frameTiming_->clock.start();
+    frameTiming_->report.setInterval(1000);
+    connect(&frameTiming_->report, &QTimer::timeout, this, [this] {
+      FrameTiming &t = *frameTiming_;
+      if (t.commits || t.renders)
+        qInfo().noquote() << QStringLiteral(
+                                 "gecko-wayland timing: window %1 gl %2 | commits %3 renders %4 (composed %5, deferred %6)"
+                                 " | callback gap ms %7 | commit->present ms %8 | render ms %9"
+                                 " | period ms %10 late gecko %11 ours %12 | request->update ms %13"
+                                 " | content latency ms %14 | content gap ms %15 dropped %16"
+                                 " | acquire ms %17 | gpu copy ms %18 | copy cpu ms %19 | poll gap ms %20"
+                                 " | superseded %21 refused %22")
+                                 .arg(binding_.windowId)
+                                 .arg(glMode_ ? 1 : 0)
+                                 .arg(t.commits)
+                                 .arg(t.renders)
+                                 .arg(t.composed)
+                                 .arg(t.deferred)
+                                 .arg(percentiles(t.callbackGaps), percentiles(t.commitToPresent),
+                                      percentiles(t.renderCost))
+                                 .arg(framePeriodUs(this) / 1000.0, 0, 'f', 1)
+                                 .arg(t.geckoLate)
+                                 .arg(t.oursLate)
+                                 .arg(percentiles(t.requestToUpdate))
+                                 .arg(percentiles(t.contentLatency), percentiles(t.contentGaps))
+                                 .arg(t.dropped)
+                                 .arg(percentiles(t.acquireWait), percentiles(t.copyWait),
+                                      percentiles(t.copyCpu), percentiles(t.pollGaps))
+                                 .arg(t.superseded)
+                                 .arg(t.refused);
+      t.acquireWait.clear();
+      t.copyWait.clear();
+      t.copyCpu.clear();
+      t.pollGaps.clear();
+      t.superseded = t.refused = 0;
+      t.contentLatency.clear();
+      t.contentGaps.clear();
+      t.dropped = 0;
+      t.commits = t.renders = t.composed = t.deferred = t.geckoLate = t.oursLate = 0;
+      t.callbackGaps.clear();
+      t.commitToPresent.clear();
+      t.renderCost.clear();
+      t.requestToUpdate.clear();
+    });
+    frameTiming_->report.start();
+  }
   setFlag(Qt::FramelessWindowHint);
   if (!glMode_) backingStore_ = new QBackingStore(this);
   output_ = new PageOutput(compositor, this, binding.hostPid);
@@ -205,7 +307,10 @@ GeckoWaylandPageWindow::GeckoWaylandPageWindow(
     emit repaintRequested(fenceDocumentId_);
     scheduleRepaintNudge();
   });
-  dmabufPollTimer_.setInterval(4);
+  // Polled only while a copy runs. Finely: at 120 Hz a 4 ms tick is half a
+  // frame, which showed as uneven scrolling.
+  dmabufPollTimer_.setTimerType(Qt::PreciseTimer);
+  dmabufPollTimer_.setInterval(1);
   connect(&dmabufPollTimer_, &QTimer::timeout, this, &GeckoWaylandPageWindow::pollDmabufImport);
   applyScale();
 }
@@ -285,12 +390,22 @@ GeckoWaylandPageWindow::addNode(QWaylandSurface *surface, Node *parent) {
   // redraw: emitted for every commit of this surface (the new state applied).
   connect(surface, &QWaylandSurface::redraw, this, [this, surface] {
     ++commits_;
+    if (frameTiming_) {
+      ++frameTiming_->commits;
+      FrameTiming &t = *frameTiming_;
+      if (t.lastCommit < 0) {
+        t.lastCommit = t.clock.nsecsElapsed() / 1000;
+        if (t.lastCallback >= 0 && t.lastCommit - t.lastCallback > framePeriodUs(this) * 5 / 4 &&
+            t.lastCommit - t.lastCallback < framePeriodUs(this) * 4)
+          ++t.geckoLate;  // within a running animation (longer gaps: idle)
+      }
+    }
     captureCommit(nodeFor(surface));
     captureAppliedFromCache();
     if (!gateOpen_ && toplevel_ && surface == rootSurface())
       noteCommitWhileClosed();
     checkGate();
-    scheduleRender();
+    scheduleCommitPresent();
   });
   connect(surface, &QWaylandSurface::surfaceDestroyed, this, [this, surface] {
     Node *n = nodeFor(surface);
@@ -1088,8 +1203,10 @@ void GeckoWaylandPageWindow::captureDmabufCommit(Node *n, const QWaylandBufferRe
   const quint64 serial = ++dmabufSerial_;
   QString why;
   const int noFenceBefore = dmabufImporter_->counters().refusedNoFence;
+  const qint64 issueStart = frameTiming_ ? frameTiming_->clock.nsecsElapsed() / 1000 : -1;
   if (!dmabufImporter_->submit(serial, layout, std::move(lease), &why)) {
     ++dmabufRefused_;
+    if (frameTiming_) ++frameTiming_->refused;
     // Not a dma-buf (no implicit-sync fence): never read unsynchronized,
     // and the buffer lied about its kind: disconnect.
     if (dmabufImporter_->counters().refusedNoFence > noFenceBefore)
@@ -1111,10 +1228,33 @@ void GeckoWaylandPageWindow::captureDmabufCommit(Node *n, const QWaylandBufferRe
                                                                &sealDocument, &sealFrame))
     frame.sealFrame = sealFrame;
   frame.commit = commits_;
+  if (frameTiming_) {
+    FrameTiming &t = *frameTiming_;
+    const qint64 now = t.clock.nsecsElapsed() / 1000;
+    frame.submittedUs = issueStart;
+    if (!dmabufPollTimer_.isActive()) t.lastPoll = -1;
+  }
   dmabufFrames_.insert(serial, frame);
+  noteDmabufIssued(issueStart);
   n->applied.reset();
   n->capturedAtCommit = commits_;
   if (!dmabufPollTimer_.isActive()) dmabufPollTimer_.start();
+}
+
+// Frame timing: the copies issued since the last call, and what they cost.
+void GeckoWaylandPageWindow::noteDmabufIssued(qint64 startUs) {
+  if (!frameTiming_ || !dmabufImporter_) return;
+  FrameTiming &t = *frameTiming_;
+  const auto &counters = dmabufImporter_->counters();
+  t.superseded += qMax(0, counters.superseded - t.seenSuperseded);
+  t.seenSuperseded = counters.superseded;
+  if (counters.issued == t.seenIssued) return;
+  t.seenIssued = counters.issued;
+  const qint64 now = t.clock.nsecsElapsed() / 1000;
+  t.copyCpu.append(now - startUs);
+  const auto waiting = dmabufImporter_->oldestWaiting();
+  for (auto it = dmabufFrames_.begin(); it != dmabufFrames_.end(); ++it)
+    if (it->copiedUs < 0 && (!waiting || it.key() < *waiting)) it->copiedUs = now;
 }
 
 void GeckoWaylandPageWindow::pollDmabufImport() {
@@ -1122,8 +1262,18 @@ void GeckoWaylandPageWindow::pollDmabufImport() {
     dmabufPollTimer_.stop();
     return;
   }
+  const qint64 pollStart = frameTiming_ ? frameTiming_->clock.nsecsElapsed() / 1000 : -1;
   const bool changed = dmabufImporter_->poll();
+  if (frameTiming_) {
+    FrameTiming &t = *frameTiming_;
+    if (t.lastPoll >= 0) t.pollGaps.append(pollStart - t.lastPoll);
+    t.lastPoll = pollStart;
+    noteDmabufIssued(pollStart);
+  }
   if (!dmabufImporter_->busy()) dmabufPollTimer_.stop();
+  // Whatever happened, a commit waiting for this copy is presented (and its
+  // frame callbacks released) once nothing is in flight.
+  if (renderWanted_ && !dmabufImporter_->importing()) scheduleCommitPresent();
   if (dmabufImporter_->isLost()) {
     if (Node *r = gpuNode_) setContent(r, QImage());
     scheduleRender();
@@ -1135,9 +1285,10 @@ void GeckoWaylandPageWindow::pollDmabufImport() {
   if (!current || !r) return;
   const DmabufFrame frame = dmabufFrames_.value(current->serial);
   for (auto it = dmabufFrames_.begin(); it != dmabufFrames_.end();) {
-    if (it.key() <= current->serial)
+    if (it.key() <= current->serial) {
+      if (frameTiming_ && it.key() < current->serial) ++frameTiming_->dropped;
       it = dmabufFrames_.erase(it);
-    else
+    } else
       ++it;
   }
   auto descriptors = dmabufImporter_->exportCurrent();
@@ -1187,7 +1338,18 @@ void GeckoWaylandPageWindow::pollDmabufImport() {
   // already applied (its own seal or none) keeps it armed until that one is
   // presented.
   if (awaitingContentReady_ && certifyFenceFrom(r)) liftFence();
-  scheduleRender();
+  freshContent_ = true;
+  if (frameTiming_) {
+    FrameTiming &t = *frameTiming_;
+    t.shownSubmit = frame.submittedUs;
+    if (frame.copiedUs >= 0 && frame.submittedUs >= 0) {
+      t.acquireWait.append(frame.copiedUs - frame.submittedUs);
+      t.copyWait.append(t.clock.nsecsElapsed() / 1000 - frame.copiedUs);
+    }
+  }
+  // At once, not at the next UpdateRequest: that is one refresh later for a
+  // copy finished in time and two for one finished just after it.
+  scheduleCommitPresent();
 }
 
 bool GeckoWaylandPageWindow::ensureGlPresenter() {
@@ -1725,16 +1887,107 @@ void GeckoWaylandPageWindow::sendConfigure(bool force) {
 
 void GeckoWaylandPageWindow::scheduleRender() {
   if (outerDisplayLost_) return;
-  if (isExposed())
+  renderWanted_ = true;
+  callbackOnlyRequest_ = false;
+  if (isExposed()) {
+    if (frameTiming_ && frameTiming_->lastRequest < 0) frameTiming_->lastRequest = frameTiming_->clock.nsecsElapsed() / 1000;
     requestUpdate();
+  }
+}
+
+// A client commit: presented in the same event-loop pass (commits of one
+// client frame coalesce) instead of one outer frame later at UpdateRequest.
+// The client's frame callbacks still wait for the UpdateRequest, so it is
+// paced by the outer display and never runs ahead of it.
+void GeckoWaylandPageWindow::scheduleCommitPresent() {
+  if (!immediatePresent_) {
+    scheduleRender();
+    return;
+  }
+  renderWanted_ = true;
+  if (commitPresentQueued_) return;
+  commitPresentQueued_ = true;
+  QTimer::singleShot(0, this, [this] {
+    commitPresentQueued_ = false;
+    presentCommitted();
+  });
+}
+
+void GeckoWaylandPageWindow::presentCommitted() {
+  if (!renderWanted_ || outerDisplayLost_) return;
+  if (!immediatePresent_) {
+    scheduleRender();
+    return;
+  }
+  // The commit's pixels are still being copied and nothing newer is ready:
+  // presenting would show the old frame again. pollDmabufImport() presents
+  // them when they are. The client's frame callbacks do not wait for that
+  // (it would render only every other refresh): the UpdateRequest of the
+  // present that is outstanding releases them. With none outstanding the
+  // old frame is presented, because only a present gets a refresh: an
+  // UpdateRequest without one comes after Qt's 5 ms idle timer, and the
+  // client's animation then ran on uneven frame times.
+  if (onlyStaleContent() && refreshPending_) {
+    if (isExposed()) {
+      for (const auto &n : nodes_)
+        if (n->surface) n->surface->frameStarted();
+      callbacksOwed_ = true;
+    }
+    return;
+  }
+  const int before = framesPresented_;
+  deferCallbacks_ = true;
+  render();
+  deferCallbacks_ = false;
+  if (framesPresented_ != before) ++commitPresents_;
+  // The UpdateRequest that releases the frame callbacks (and renders what
+  // render() could not present now).
+  if ((callbacksOwed_ || renderWanted_) && isExposed()) {
+    callbackOnlyRequest_ = !renderWanted_;
+    requestUpdate();
+  }
+}
+
+bool GeckoWaylandPageWindow::onlyStaleContent() const {
+  return !freshContent_ && dmabufImporter_ && dmabufImporter_->importing();
+}
+
+void GeckoWaylandPageWindow::sendFrameCallbacksNow() {
+  callbacksOwed_ = false;
+  bool sent = false;
+  for (const auto &n : nodes_) {
+    if (n->surface) {
+      n->surface->sendFrameCallbacks();
+      sent = true;
+    }
+  }
+  if (!sent) return;
+  ++frameCallbacksSent_;
+  flush();
+  if (frameTiming_) {
+    FrameTiming &t = *frameTiming_;
+    const qint64 now = t.clock.nsecsElapsed() / 1000;
+    if (t.lastCallback >= 0) t.callbackGaps.append(now - t.lastCallback);
+    t.lastCallback = now;
+  }
 }
 
 void GeckoWaylandPageWindow::render() {
   if (outerDisplayLost_ || !isExposed() || size().isEmpty() || stale_)
     return;
   if (frameSignalPending_) {
+    if (frameTiming_) ++frameTiming_->deferred;
     scheduleRender();
     return; // deliver the prior frame's audit notification before another flush
+  }
+  renderWanted_ = false;
+  freshContent_ = false;
+  if (frameTiming_) {
+    FrameTiming &t = *frameTiming_;
+    ++t.renders;
+    t.renderStart = t.clock.nsecsElapsed() / 1000;
+    if (t.lastRequest >= 0) t.requestToUpdate.append(t.renderStart - t.lastRequest);
+    t.lastRequest = -1;
   }
   const qreal dpr = devicePixelRatio();
   const QSize device = (QSizeF(size()) * dpr).toSize();
@@ -1885,6 +2138,7 @@ void GeckoWaylandPageWindow::render() {
     // paint) show the theme's window colour, not a black flash.
     const QColor placeholder = qGuiApp ? qGuiApp->palette().color(QPalette::Window) : QColor(Qt::black);
     frame = composeFrame(device, dpr, layers, placeholder);
+    if (frameTiming_) ++frameTiming_->composed;
     rendering_ = false;
     if (frame.isNull()) {
       invalidateContent(QStringLiteral("presentation frame invalid or allocation failed"));
@@ -1981,6 +2235,14 @@ void GeckoWaylandPageWindow::render() {
     backingStore_->flush(rect);
   }
   ++framesPresented_;
+  if (frameTiming_ && rootGpuKey_ && gpuLayers == 1 && rootGpuKey_ != frameTiming_->shownKey) {
+    FrameTiming &t = *frameTiming_;
+    const qint64 now = t.clock.nsecsElapsed() / 1000;
+    t.shownKey = rootGpuKey_;
+    if (t.shownSubmit >= 0) t.contentLatency.append(now - t.shownSubmit);
+    if (t.lastShown >= 0) t.contentGaps.append(now - t.lastShown);
+    t.lastShown = now;
+  }
   // Coalesce notifications; queued deliveries must not retain unbounded
   // historical QImages outside the per-client budget.
   if (!frameSignalPending_) {
@@ -1991,16 +2253,25 @@ void GeckoWaylandPageWindow::render() {
     });
   }
 
-  bool sent = false;
-  for (const auto &n : nodes_) {
-    if (n->surface) {
-      n->surface->sendFrameCallbacks();
-      sent = true;
-    }
+  if (deferCallbacks_)
+    callbacksOwed_ = true;  // at the next UpdateRequest: the outer display's pace
+  else
+    sendFrameCallbacksNow();
+  if (immediatePresent_) {
+    // The UpdateRequest of this present: the outer display's refresh.
+    refreshPending_ = true;
+    if (!renderWanted_) callbackOnlyRequest_ = true;
+    requestUpdate();
   }
-  if (sent) {
-    ++frameCallbacksSent_;
-    flush();
+  if (frameTiming_) {
+    FrameTiming &t = *frameTiming_;
+    const qint64 now = t.clock.nsecsElapsed() / 1000;
+    t.renderCost.append(now - t.renderStart);
+    if (t.lastCommit >= 0) {
+      t.commitToPresent.append(now - t.lastCommit);
+      if (now - t.lastCommit > framePeriodUs(this) * 5 / 4) ++t.oursLate;
+    }
+    t.lastCommit = -1;
   }
   if (content && !contentSeen_) {
     contentSeen_ = true;
@@ -2038,7 +2309,18 @@ bool GeckoWaylandPageWindow::event(QEvent *event) {
     desktopDragEvent(event);
     return true;
   case QEvent::UpdateRequest:
-    render();
+    ++updateRequests_;
+    refreshPending_ = false;
+    // Only an update requested to release callbacks after an immediate
+    // present skips rendering (the frame is on screen already); any other
+    // update request (scheduleRender, Qt, tests) renders as before.
+    if (immediatePresent_ && callbackOnlyRequest_ && (!renderWanted_ || onlyStaleContent())) {
+      callbackOnlyRequest_ = false;
+      if (callbacksOwed_) sendFrameCallbacksNow();
+    } else {
+      callbackOnlyRequest_ = false;
+      render();
+    }
     return true;
   case QEvent::DevicePixelRatioChange:
   case QEvent::ScreenChangeInternal:
@@ -2527,6 +2809,7 @@ void GeckoWaylandPageWindow::wheelEvent(QWheelEvent *event) {
     // = 120 = axis 10 = GDK 1.0), exact value.
     QWaylandSurface *focus = s->mouseFocus() ? s->mouseFocus()->surface() : nullptr;
     wl_client *client = focus && focus->client() ? focus->client()->client() : nullptr;
+    // CLOCK_MONOTONIC ms (GeckoWaylandCompositor aligns Qt's clock to it).
     const quint32 time = s->compositor() ? s->compositor()->currentTimeMsecs() : 0;
     const QPoint angle = event->angleDelta();
     if (client) {
@@ -2844,6 +3127,9 @@ QJsonObject GeckoWaylandPageWindow::inspect() const {
   o.insert(QStringLiteral("framesPresented"), framesPresented_);
   o.insert(QStringLiteral("resizeScaledFrames"), resizeScaledFrames_);
   o.insert(QStringLiteral("frameCallbackRounds"), frameCallbacksSent_);
+  o.insert(QStringLiteral("commitPresents"), commitPresents_);
+  o.insert(QStringLiteral("updateRequests"), updateRequests_);
+  o.insert(QStringLiteral("immediatePresent"), immediatePresent_);
   o.insert(QStringLiteral("commits"), commits_);
   o.insert(QStringLiteral("shmCopies"), shmCopies_);
   o.insert(QStringLiteral("bufferAccessesDuringRender"),
@@ -2880,7 +3166,7 @@ QJsonObject GeckoWaylandPageWindow::inspect() const {
   if (dmabufImporter_) {
     const auto &c = dmabufImporter_->counters();
     o.insert(QStringLiteral("dmabufImporter"),
-             QJsonObject{{"refusedNoFence", c.refusedNoFence}, {"refusedBusy", c.refusedBusy},
+             QJsonObject{{"refusedNoFence", c.refusedNoFence}, {"issued", c.issued},
                          {"refusedLost", c.refusedLost}, {"superseded", c.superseded},
                          {"copyRejected", c.copyRejected}, {"copyFailed", c.copyFailed},
                          {"firstCopyRejection", c.firstCopyRejection},

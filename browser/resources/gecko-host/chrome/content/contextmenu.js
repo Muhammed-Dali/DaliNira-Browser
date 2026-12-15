@@ -71,6 +71,26 @@ const DngContextMenu = (() => {
   }
 
   function receive(actor, message) {
+    if (message.name === "Link:OpenNewTab") {
+      if (!DngIpc.connected || DngIpc.protocol < 2) return;
+      const wg = actor.manager;
+      const bc = wg?.browsingContext;
+      const top = bc?.top;
+      const t = top ? DngTabs.tabForBrowser(top.embedderElement) : null;
+      if (!t || t.crashed || !DngTabs.isActive(t) || top !== t.browser.browsingContext ||
+          bc.currentWindowGlobal !== wg || !webPrincipal(wg.documentPrincipal) ||
+          !webPrincipal(top.currentWindowGlobal?.documentPrincipal)) return;
+      const data = message.data || {};
+      const linkUrl = webUrl(data.url);
+      if (!linkUrl || !allowed(t, "linkOpenTimes")) return;
+      DngTabs.openLinkInTab(t, linkUrl, {
+        triggeringPrincipal: wg.documentPrincipal,
+        documentURI: wg.documentURI,
+        activate: data.activate === true,
+        noReferrer: data.noReferrer === true,
+      });
+      return;
+    }
     if (!enabled || !DngIpc.connected || DngIpc.protocol !== 3 || message.name !== "ContextMenu:Show") return;
     const wg = actor.manager;
     const bc = wg?.browsingContext;
@@ -210,7 +230,12 @@ const DngContextMenu = (() => {
       parent: { esModuleURI: "chrome://dng/content/DaliNiraContextMenuParent.sys.mjs" },
       // The system group runs after every page listener: defaultPrevented is final.
       child: { esModuleURI: "chrome://dng/content/DaliNiraContextMenuChild.sys.mjs",
-        events: { contextmenu: { mozSystemGroup: true }, mouseup: { mozSystemGroup: true } } },
+        events: {
+          contextmenu: { mozSystemGroup: true },
+          mouseup: { mozSystemGroup: true },
+          click: { mozSystemGroup: true },
+          auxclick: { mozSystemGroup: true },
+        } },
     });
   }
   return { feature, editFeature, install, receive, test, request, edit, extensionClick, get enabled() { return enabled; },

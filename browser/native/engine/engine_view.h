@@ -174,6 +174,9 @@ class EngineView : public QWidget {
   // (core/resources/reader_article.js) as a map, or an invalid value.
   // Script engines run it in the page; fixed-actor engines override this.
   virtual void configureAudioBootstrap(const QJsonObject &config, const QUrl &localPlayer) { Q_UNUSED(config); Q_UNUSED(localPlayer); }
+  // DaliNira's PipeWire sink was rebuilt: a playing page reopens its audio
+  // output, which an engine that lost the stream does not do by itself.
+  virtual void reopenAudioOutput() {}
   virtual void requestReaderArticle(std::function<void(const QVariant &)> callback);
   static QString readerArticleScript();
 

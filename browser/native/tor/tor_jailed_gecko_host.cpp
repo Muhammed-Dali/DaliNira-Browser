@@ -76,6 +76,11 @@ bool TorJailedGeckoHost::startSession(TorGeckoController &controller,
   QPointer<TorJailedGeckoHost> liveHost;
   dalinira::engine::GeckoSession::Config cfg = baseConfig;
   cfg.loginCapture = false;
+  cfg.drm = false;
+  cfg.audioSinkName.clear();
+  cfg.microphoneName.clear();
+  cfg.cursorTheme.clear();
+  cfg.cursorSize = 0;
   cfg.hostFactory = [settings, &liveHost](QObject *parent) -> GeckoHostProcess * {
     auto *host = new TorJailedGeckoHost(settings, parent);
     liveHost = host;

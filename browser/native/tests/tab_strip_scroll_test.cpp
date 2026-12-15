@@ -153,6 +153,23 @@ int main(int argc, char **argv) {
     CHECK(model.computeRevealOffset(500, {}, 0, 0) == 0);
   }
 
+  // Recording mark (docs/plans/2026-12-14-microphone-indicator-design.md):
+  // one media slot left of the close button; the microphone wins over audio.
+  {
+    auto items = makeItems(1, 4);
+    items[1].isRecording = true;                          // recording only
+    items[2].isAudible = true;                            // audible only
+    items[3].isAudible = items[3].isRecording = true;     // both
+    items[0].isRecording = true;                          // pinned
+    const auto g = model.computeLayout(1200, items, 4, -1, -1, std::nullopt, QFont(), 0);
+    CHECK(g[1].isRecording && !g[1].audioIconRect.isEmpty());
+    CHECK(g[1].textRect.width() < g[4].textRect.width());
+    CHECK(g[3].audioIconRect.size() == g[2].audioIconRect.size());
+    CHECK(g[3].textRect.width() == g[2].textRect.width());
+    CHECK(g[0].isRecording && !g[0].audioIconRect.isEmpty());
+    CHECK(g[4].audioIconRect.isEmpty() && !g[4].isRecording);
+  }
+
   std::cout << (g_failures ? "FAILED" : "PASS") << " tab strip scroll model failures=" << g_failures << '\n';
   return g_failures ? 1 : 0;
 }

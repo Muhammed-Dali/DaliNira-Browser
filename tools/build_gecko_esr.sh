@@ -65,7 +65,17 @@ if [[ "$release" == true ]]; then
 fi
 
 [[ "$label" =~ ^[a-z0-9]+$ ]] || { echo "invalid label" >&2; exit 2; }
-archive="$work/upstream/firefox-153.7.0esr.source.tar.xz"
+# The pinned ESR release (packaging/gecko-esr/version.env), read, not sourced.
+version_value() {
+  local value
+  value="$(sed -n "s/^$1=//p" "$recipe/version.env")"
+  [[ "$value" =~ $2 ]] || { echo "invalid $1 in packaging/gecko-esr/version.env" >&2; exit 2; }
+  printf '%s' "$value"
+}
+esr_version="$(version_value GECKO_ESR_VERSION '^[0-9]+\.[0-9]+\.[0-9]+$')"
+build_date="$(version_value GECKO_ESR_BUILD_DATE '^[0-9]{14}$')"
+source_date_epoch="$(version_value GECKO_ESR_SOURCE_DATE_EPOCH '^[0-9]{10}$')"
+archive="$work/upstream/firefox-${esr_version}esr.source.tar.xz"
 expected="$(tr -d ' \n' < "$recipe/source.sha256")"
 actual="$(sha256sum "$archive" | cut -d' ' -f1)"
 [ "$actual" = "$expected" ] || { echo "source archive hash differs from the pin" >&2; exit 3; }
@@ -73,7 +83,7 @@ actual="$(sha256sum "$archive" | cut -d' ' -f1)"
 mkdir -- "$root" || { echo "$root must be a new build directory" >&2; exit 4; }
 mkdir -p "$root/home" "$root/state"
 tar -C "$root" -xf "$archive"
-src="$root/firefox-153.7.0"
+src="$root/firefox-${esr_version}"
 
 # DaliNira's own patches, in packaging/gecko-esr/patches/series order. Each
 # line is "SHA256  FILE"; a patch whose hash differs from its line is refused,
@@ -112,7 +122,7 @@ watchdog() {
 env_cmd=(env -i
   PATH=/usr/bin:/bin HOME="$root/home" LANG=C LC_ALL=C TZ=UTC
   MOZBUILD_STATE_PATH="$root/state" MOZCONFIG="$root/mozconfig" DALINIRA_WASI_ROOT="$wasi_root"
-  MOZ_BUILD_DATE=20261103000000 SOURCE_DATE_EPOCH=1793731867
+  MOZ_BUILD_DATE="$build_date" SOURCE_DATE_EPOCH="$source_date_epoch"
   MACH_NO_TELEMETRY=1 PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1
   CARGO_HOME="$root/cargo" RUSTUP_HOME="$rustup_root" RUSTUP_TOOLCHAIN="$rust_toolchain"
   CARGO_NET_OFFLINE=true)

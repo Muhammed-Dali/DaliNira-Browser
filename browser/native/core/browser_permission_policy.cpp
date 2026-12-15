@@ -16,6 +16,7 @@ QString featureName(SitePermission::PermissionType type) {
     case Type::Notifications: return I18n::text(QStringLiteral("permission.name_notifications"));
     case Type::ClipboardReadWrite: return I18n::text(QStringLiteral("permission.name_clipboard"));
     case Type::LocalFontsAccess: return I18n::text(QStringLiteral("permission.name_local_fonts"));
+    case Type::ProtectedContent: return I18n::text(QStringLiteral("permission.name_protected_content"));
     case Type::Unsupported: break;
   }
   return I18n::text(QStringLiteral("permission.name_site_feature"));

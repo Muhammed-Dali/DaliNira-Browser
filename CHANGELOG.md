@@ -2,6 +2,36 @@
 
 All notable release-facing changes to DaliNira Browser are documented here.
 
+## [9.1.3] - 2026-12-16
+
+### Security
+
+- Gecko engine updated from Firefox ESR 153.7.0 to 153.9.0. This brings the security fixes of MFSA 2026-133 (ESR 153.8) and MFSA 2026-138 (ESR 153.9, high). The runtime is built with the same pinned Debian 12 builder and DaliNira patch as before.
+
+### Added
+
+- Camera for sites (video calls, live streams). A new camera and microphone prompt can show a preview of your camera and a microphone level bar. In it you choose the device and how long to remember your decision: until the site is closed, 24 hours, 1 week or always.
+- Address bar permission chip: it asks "Use microphone?" or "Use camera?", then shows "Using microphone" or "Using camera" while a site uses them, on every desktop. A red mark on the tab shows a site using the microphone.
+- The site controls bubble has Microphone and Camera rows: switch, status (Always allowed, This time only, Blocked), Reset permission, and a page with a level bar and device choice. Turning the switch off stops the capture at once.
+- Microphone noise suppression (RNNoise) for meetings, with input and output meters and a 10-second Try button (Sound effects > Microphone; off by default).
+- Spatial Audio sound effect: Headphones (speakers in front), Wide speakers and 8D / Rotating sound (off by default).
+- Opt-in DRM playback with Google Widevine (Settings > Privacy & Security > DRM & Protected Content). Off by default. Widevine is downloaded from Google only when you turn it on. Each site must be allowed. Never in Tor tabs.
+
+### Changed
+
+- Pages open faster: Service Worker navigation preload is no longer cancelled (YouTube video start about 1.6 s instead of about 3 s), and a spare content process is kept ready for new sites.
+- The pointer over pages keeps your desktop's cursor theme and size and follows changes made while DaliNira is open.
+- Smoother scrolling on native Wayland: page frames are shown as soon as the engine draws them.
+- The Reverb effect is a real room reverb instead of a single echo.
+- In Settings, sites are added to permission and cookie exception lists in place, with an address field, instead of a dialog.
+
+### Fixed
+
+- Native sound effects: sound came back about half a second after PipeWire restarted, instead of staying silent until a reload.
+- Native sound effects: Quiet Listening follows the page volume. A volume saved by another app is no longer applied to DaliNira's effect stream at startup.
+- On first start, a restored YouTube tab could show ads until it was reloaded.
+- Arch packages depend on libpipewire.
+
 ## [9.1.2] - 2026-12-10
 
 ### Changed

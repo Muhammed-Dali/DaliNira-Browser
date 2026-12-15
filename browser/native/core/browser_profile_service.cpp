@@ -151,6 +151,7 @@ BrowserProfileService::BrowserProfileService(const QString &dataDirectory, const
       dataDirectory_ + QStringLiteral("/general-downloads.json"), nullptr, this);
   connect(generalDownloadManager_, &GeneralDownloadManager::jobsChanged,
           this, &BrowserProfileService::downloadsChanged);
+  purgeExpiredSitePermissions();  // Camera C2: timed rules that ended while closed
 }
 
 BrowserProfileService::~BrowserProfileService() {
@@ -228,7 +229,7 @@ void BrowserProfileService::handleDownloadContext(const dalinira::engine::Engine
     request.connectionCount = 4;
     request.allowParallel = true;
     request.overwriteExisting = true;
-    request.userAgent = !context.userAgent.isEmpty() ? context.userAgent : QByteArray("DaliNira/9.1.2 (Gecko)");
+    request.userAgent = !context.userAgent.isEmpty() ? context.userAgent : QByteArray("DaliNira/9.1.3 (Gecko)");
     request.referrer = context.referrer;
     request.cookies = context.cookies;
     request.isPrivate = context.isPrivate;
@@ -267,6 +268,7 @@ QString BrowserProfileService::permissionKeyFromType(SitePermission::PermissionT
     case SitePermission::PermissionType::MouseLock: return QStringLiteral("mouseLock");
     case SitePermission::PermissionType::DesktopVideoCapture:
     case SitePermission::PermissionType::DesktopAudioVideoCapture: return QStringLiteral("screenShare");
+    case SitePermission::PermissionType::ProtectedContent: return QStringLiteral("protectedContent");
     default: return {};
   }
 }
@@ -281,6 +283,7 @@ SitePermission::PermissionType BrowserProfileService::permissionTypeFromKey(cons
   if (key == QStringLiteral("localFonts")) return SitePermission::PermissionType::LocalFontsAccess;
   if (key == QStringLiteral("mouseLock")) return SitePermission::PermissionType::MouseLock;
   if (key == QStringLiteral("screenShare")) return SitePermission::PermissionType::DesktopVideoCapture;
+  if (key == QStringLiteral("protectedContent")) return SitePermission::PermissionType::ProtectedContent;
   return SitePermission::PermissionType::Unsupported;
 }
 
@@ -338,8 +341,15 @@ BrowserProfileService::OriginPolicyResult BrowserProfileService::evaluatePermiss
     const QString aClean = a.trimmed().toLower();
     if (aClean == canon || aClean == host || aClean == originStr.toLower() ||
         (aClean.startsWith(QStringLiteral("[*.]")) && host.endsWith(aClean.mid(4)))) {
+      if (type == SitePermission::PermissionType::ProtectedContent && !isProtectedContentEnabled()) {
+        return OriginPolicyResult::Prompt;
+      }
       return OriginPolicyResult::Allow;
     }
+  }
+
+  if (type == SitePermission::PermissionType::ProtectedContent) {
+    return OriginPolicyResult::Prompt;
   }
 
   const QString policy = permissionDefaultPolicy(permKey);
@@ -404,14 +414,94 @@ QStringList BrowserProfileService::allowedOrigins(const QString &permissionKey) 
     hosts.sort();
     return hosts;
   }
-  return preferences_.value(QStringLiteral("customPermissions/") + permissionKey + QStringLiteral("/allowed")).toStringList();
+  QStringList origins =
+      preferences_.value(QStringLiteral("customPermissions/") + permissionKey + QStringLiteral("/allowed")).toStringList();
+  origins.removeIf([&](const QString &o) { return isSitePermissionDue(permissionKey, o); });
+  return origins;
 }
 
 QStringList BrowserProfileService::deniedOrigins(const QString &permissionKey) const {
-  return preferences_.value(QStringLiteral("customPermissions/") + permissionKey + QStringLiteral("/denied")).toStringList();
+  QStringList origins =
+      preferences_.value(QStringLiteral("customPermissions/") + permissionKey + QStringLiteral("/denied")).toStringList();
+  origins.removeIf([&](const QString &o) { return isSitePermissionDue(permissionKey, o); });
+  return origins;
 }
 
-bool BrowserProfileService::addSitePermissionRule(const QString &permissionKey, const QString &origin, bool allow) {
+// ---- Camera C2: timed rules -------------------------------------------------
+// customPermissions/<key>/expires: origin -> UTC epoch seconds. Kept in the
+// customPermissions group so it follows the same engine scope as the lists.
+
+qint64 BrowserProfileService::nowSecs() const {
+  return clock_ ? clock_() : QDateTime::currentSecsSinceEpoch();
+}
+
+QVariantMap BrowserProfileService::sitePermissionExpiries(const QString &permissionKey) const {
+  return preferences_.value(QStringLiteral("customPermissions/") + permissionKey + QStringLiteral("/expires")).toMap();
+}
+
+bool BrowserProfileService::isSitePermissionDue(const QString &permissionKey, const QString &origin) const {
+  const qint64 expiry = sitePermissionExpiries(permissionKey).value(origin.trimmed()).toLongLong();
+  return expiry > 0 && expiry <= nowSecs();
+}
+
+void BrowserProfileService::setSitePermissionExpiry(const QString &permissionKey, const QString &origin,
+                                                    qint64 expiresAtSecs) {
+  QVariantMap expiries = sitePermissionExpiries(permissionKey);
+  if (expiresAtSecs > 0) expiries.insert(origin, expiresAtSecs);
+  else expiries.remove(origin);
+  const QString key = QStringLiteral("customPermissions/") + permissionKey + QStringLiteral("/expires");
+  if (expiries.isEmpty()) preferences_.remove(key);
+  else preferences_.setValue(key, expiries);
+}
+
+qint64 BrowserProfileService::sitePermissionExpiry(const QString &permissionKey, const QString &origin) const {
+  QString clean = origin.trimmed();
+  const QUrl url(clean.contains(QLatin1String("://")) ? clean : QStringLiteral("https://") + clean);
+  if (url.isValid() && isPermissibleWebOrigin(url)) clean = canonicalOrigin(url);
+  if (!allowedOrigins(permissionKey).contains(clean) && !deniedOrigins(permissionKey).contains(clean)) return 0;
+  return sitePermissionExpiries(permissionKey).value(clean).toLongLong();
+}
+
+void BrowserProfileService::purgeExpiredSitePermissions() {
+  preferences_.beginGroup(QStringLiteral("customPermissions"));
+  const QStringList keys = preferences_.childGroups();
+  preferences_.endGroup();
+  bool changed = false;
+  for (const QString &key : keys) {
+    const QVariantMap expiries = sitePermissionExpiries(key);
+    for (auto it = expiries.cbegin(); it != expiries.cend(); ++it) {
+      if (!isSitePermissionDue(key, it.key())) continue;
+      for (const char *list : {"/allowed", "/denied"}) {
+        const QString path = QStringLiteral("customPermissions/") + key + QLatin1String(list);
+        QStringList origins = preferences_.value(path).toStringList();
+        if (origins.removeAll(it.key()) > 0) preferences_.setValue(path, origins);
+      }
+      setSitePermissionExpiry(key, it.key(), 0);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  preferences_.sync();
+  emit permissionsPolicyChanged();
+}
+
+QString BrowserProfileService::lastMediaDevice(const QString &kind) const {
+  if (kind == QLatin1String("camera")) return preferences_.value(QStringLiteral("media/lastCamera")).toString();
+  if (kind == QLatin1String("microphone")) return preferences_.value(QStringLiteral("media/lastMicrophone")).toString();
+  return {};
+}
+
+void BrowserProfileService::setLastMediaDevice(const QString &kind, const QString &name) {
+  QString key;
+  if (kind == QLatin1String("camera")) key = QStringLiteral("media/lastCamera");
+  else if (kind == QLatin1String("microphone")) key = QStringLiteral("media/lastMicrophone");
+  if (key.isEmpty() || name.isEmpty() || name.size() > 256) return;
+  preferences_.setValue(key, name);
+  preferences_.sync();
+}
+
+bool BrowserProfileService::addSitePermissionRule(const QString &permissionKey, const QString &origin, bool allow,
+                                                  qint64 expiresAtSecs) {
   if (isSiteCookieKey(permissionKey) && siteProtection_) {
     const QString host = siteCookieHost(origin);
     if (host.isEmpty() || !allow) return false;
@@ -444,6 +534,7 @@ bool BrowserProfileService::addSitePermissionRule(const QString &permissionKey, 
   }
   preferences_.setValue(QStringLiteral("customPermissions/") + permissionKey + QStringLiteral("/allowed"), allowed);
   preferences_.setValue(QStringLiteral("customPermissions/") + permissionKey + QStringLiteral("/denied"), denied);
+  setSitePermissionExpiry(permissionKey, clean, qMax<qint64>(0, expiresAtSecs));
   preferences_.sync();
 
 
@@ -471,6 +562,7 @@ bool BrowserProfileService::removeSitePermissionRule(const QString &permissionKe
   if (removedCount == 0) return false;
   preferences_.setValue(QStringLiteral("customPermissions/") + permissionKey + QStringLiteral("/allowed"), allowed);
   preferences_.setValue(QStringLiteral("customPermissions/") + permissionKey + QStringLiteral("/denied"), denied);
+  setSitePermissionExpiry(permissionKey, clean, 0);
   preferences_.sync();
 
 
@@ -659,11 +751,12 @@ void BrowserProfileService::setOpenPdfInBrowser(bool enabled) {
 }
 
 bool BrowserProfileService::isProtectedContentEnabled() const {
-  return preferences_.value(QStringLiteral("content/protectedContentEnabled"), true).toBool();
+  return preferences_.value(dalinira::privacy::protectedContentEnabledKey(),
+                            dalinira::privacy::kDefaultProtectedContentEnabled).toBool();
 }
 
 void BrowserProfileService::setProtectedContentEnabled(bool enabled) {
-  preferences_.setValue(QStringLiteral("content/protectedContentEnabled"), enabled);
+  preferences_.setValue(dalinira::privacy::protectedContentEnabledKey(), enabled);
   preferences_.sync();
   emit contentSettingsChanged();
 }
@@ -1011,7 +1104,8 @@ QList<SitePermission> BrowserProfileService::sitePermissions() const {
     QStringLiteral("clipboard"),
     QStringLiteral("localFonts"),
     QStringLiteral("mouseLock"),
-    QStringLiteral("screenShare")
+    QStringLiteral("screenShare"),
+    QStringLiteral("protectedContent")
   };
 
   for (const QString &key : kAllPermissionKeys) {
@@ -1048,6 +1142,7 @@ bool BrowserProfileService::resetSitePermission(const QUrl &origin, SitePermissi
       if (!item.isEmpty()) {
         if (allowed.removeAll(item) > 0) changed = true;
         if (denied.removeAll(item) > 0) changed = true;
+        setSitePermissionExpiry(permKey, item, 0);
       }
     }
     if (changed) {
@@ -1074,6 +1169,7 @@ void BrowserProfileService::resetAllSitePermissions() {
   for (const QString &key : kAllPermissionKeys) {
     preferences_.remove(QStringLiteral("customPermissions/") + key + QStringLiteral("/allowed"));
     preferences_.remove(QStringLiteral("customPermissions/") + key + QStringLiteral("/denied"));
+    preferences_.remove(QStringLiteral("customPermissions/") + key + QStringLiteral("/expires"));
   }
   preferences_.sync();
   emit permissionsPolicyChanged();

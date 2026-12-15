@@ -31,6 +31,9 @@
 
 #include "core/gio_proxy_resolver.h"
 #include "browser_window.h"
+#include "audio/pipewire_audio_bridge.h"
+#include "audio/pipewire_microphone_bridge.h"
+#include "audio/microphone_effects_controller.h"
 #include "core/application_identity.h"
 #include "core/browser_icons.h"
 #include "core/default_browser_integration.h"
@@ -68,6 +71,7 @@
 #include "onboarding/onboarding_window.h"
 #include "onboarding/onboarding_adapters.h"
 #include "tor/tor_binary_locator.h"
+#include "core/desktop_cursor_theme.h"
 
 namespace {
 
@@ -479,6 +483,14 @@ int main(int argc, char *argv[]) {
   app.setApplicationVersion(QStringLiteral(DALINIRA_BROWSER_VERSION));
 
   dalinira::engine::GeckoBackend::Config geckoConfig;
+  // The desktop's pointer theme for the page (the host's GTK cannot see it),
+  // followed live while DaliNira runs (connected to the backend below).
+  auto *desktopCursor = new dalinira::core::DesktopCursorTheme(&app);
+  if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+    desktopCursor->watch();
+    geckoConfig.cursorTheme = desktopCursor->current().theme;
+    geckoConfig.cursorSize = desktopCursor->current().size;
+  }
 #ifdef DALINIRA_NATIVE_WAYLAND_PREVIEW
   // Kept for the transport check's frame counters (DNG-WAYLAND-FRAMES).
   std::shared_ptr<dalinira::engine::wayland::GeckoWaylandHostConnection> waylandConnection;
@@ -612,6 +624,40 @@ int main(int argc, char *argv[]) {
   // of following it. It needs none of them; it is registered, connected to
   // the profile and given its cookie policy below, before the event loop can
   // deliver its readiness.
+  // Start DaliNira's private PipeWire DSP bridge before Gecko spawns so normal
+  // Gecko audio (including DRM/Widevine sites like Spotify and Netflix) routes
+  // cleanly through DaliNira's Audio Effects without affecting other OS apps.
+  dalinira::audio::PipeWireAudioBridge *pipeWireAudio = nullptr;
+  if (!forceStandaloneOnboarding &&
+      QGuiApplication::platformName() != QLatin1String("offscreen") &&
+      !qEnvironmentVariableIsSet("DALINIRA_DISABLE_PIPEWIRE_AUDIO")) {
+    auto *bridge = new dalinira::audio::PipeWireAudioBridge(&app);
+    if (bridge->start()) {
+      pipeWireAudio = bridge;
+      geckoConfig.audioSinkName = bridge->sinkName();
+      // shutdown(), not stop(): a reconnect pending after a PipeWire
+      // restart must not start again during teardown.
+      QObject::connect(&app, &QCoreApplication::aboutToQuit, bridge,
+                       &dalinira::audio::PipeWireAudioBridge::shutdown);
+    } else {
+      qInfo().noquote() << "[DaliNira PipeWire] Native DSP unavailable; using Web Audio fallback:"
+                        << bridge->lastError();
+      bridge->deleteLater();
+    }
+  }
+  // Meeting microphone A2: DaliNira's noise-suppressed virtual microphone.
+  // The setting (off by default) decides whether it exists; the host learns
+  // its name now and prefers it whenever it is present.
+  dalinira::audio::PipeWireMicrophoneBridge *microphoneBridge = nullptr;
+  if (pipeWireAudio) {
+    microphoneBridge = new dalinira::audio::PipeWireMicrophoneBridge(&app);
+    geckoConfig.microphoneName = dalinira::audio::PipeWireMicrophoneBridge::sourceDescription();
+    // Shut down only after the Gecko host has exited (end of main), never on
+    // aboutToQuit: a page still recording holds the source with DONT_MOVE,
+    // and removing it under a live host raced the host's own shutdown.
+  }
+  auto *microphoneEffects = new dalinira::audio::MicrophoneEffectsController(microphoneBridge, &app);
+
   dalinira::engine::EngineStorageManager engineStorage(dataDir);
   qCInfo(startupMarks) << "DNG-T host-spawn-begin" << QDateTime::currentMSecsSinceEpoch();
   auto geckoBackend = std::make_unique<dalinira::engine::GeckoBackend>(std::move(geckoConfig), &app);
@@ -664,6 +710,8 @@ int main(int argc, char *argv[]) {
     auto *geckoPtr = geckoBackend.get();
     dalinira::engine::EngineBackend::registerBackend(dalinira::engine::EngineType::Gecko, std::move(geckoBackend));
     geckoPtr->bindTrackerStats(profileService.trackerStats());
+    QObject::connect(desktopCursor, &dalinira::core::DesktopCursorTheme::changed, geckoPtr,
+                     &dalinira::engine::GeckoBackend::setCursorTheme);
     profileService.applyEngineCookiePolicy();  // the profile's cookie setting, enforced by Gecko
 
     // Live-applicable Gecko preferences (DoH, JS, images, popups, autoplay, EME,
@@ -706,6 +754,12 @@ int main(int argc, char *argv[]) {
     qInfo().noquote() << "Gecko workspace seeded from the" << lastEngine << "workspace";
   SessionStore sessionStore(dataDir, initialEngineScope);
   auto *audioEffects = new WebAudioEffectsController(&app);
+  if (pipeWireAudio && pipeWireAudio->isActive()) {
+    audioEffects->attachNativePipeWireBridge(pipeWireAudio);
+  }
+  {
+    audioEffects->setMicrophoneEffects(microphoneEffects);
+  }
   auto *eqPresetRepo = new EqPresetRepository;
   auto *songFinderSettings = new SongFinderSettings(&app);
   auto *songRecognition = new SongRecognitionService(songFinderSettings, &app);
@@ -1384,6 +1438,9 @@ int main(int argc, char *argv[]) {
       exitCode = app.exec();
     }
   }
+  // The Gecko host is gone: no page can still be recording from DaliNira's
+  // virtual microphone, so it can be removed now.
+  if (microphoneBridge) microphoneBridge->shutdown();
 
   // A Gecko page is a foreign native child window. Tear down every browser
   // window first, then the selected backend, before QApplication dismantles

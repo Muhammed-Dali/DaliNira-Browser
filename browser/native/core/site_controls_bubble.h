@@ -55,6 +55,46 @@ class SiteControlsBubble : public QFrame {
   void setPermissionChoice(const QString &key, int choice);
   void triggerResetAllPermissions();
 
+  // Main page Mikrofon row (Chrome style): switch + "Her zaman / Yalnız bu
+  // sefer / Engellendi" + "İzni sıfırla".
+  bool isMicrophoneRowVisible() const;
+  bool microphoneSwitchChecked() const;
+  bool microphoneSwitchEnabled() const;
+  // The profile's microphone rules apply to this page (Gecko honours them
+  // even though it reports no Permissions capability).
+  void setMicrophoneRulesSupported(bool supported);
+
+  // Chrome-style Mikrofon page (the row's ›): switch, "Her ziyarette izin
+  // ver", the level the site hears, the device and "Yönet".
+  void openMicrophonePage();
+  bool isMicrophonePageShown() const;
+  bool microphoneAlwaysChecked() const;
+  void setMicrophoneAlways(bool always);
+  // dB of what the site hears, or NaN when nothing is captured.
+  void setMicrophoneLevelProvider(std::function<float()> provider);
+  void pollMicrophoneLevelForTest() { pollMicrophoneLevel(); }
+  int microphoneLevelPercent() const;
+  QString microphoneDeviceText() const;
+  void triggerMicrophoneManage();
+  QString microphoneRowSubtitle() const;
+  void setMicrophoneSwitch(bool on);
+  void triggerMicrophoneReset();
+
+  // Camera C1: the main page's Kamera row and the Chrome-style Kamera page,
+  // the same choices as the microphone's (no level meter, no device line).
+  bool isCameraRowVisible() const;
+  bool cameraSwitchChecked() const;
+  bool cameraSwitchEnabled() const;
+  void setCameraRulesSupported(bool supported);
+  void openCameraPage();
+  bool isCameraPageShown() const;
+  bool cameraAlwaysChecked() const;
+  void setCameraAlways(bool always);
+  void triggerCameraManage();
+  QString cameraRowSubtitle() const;
+  void setCameraSwitch(bool on);
+  void triggerCameraReset();
+
   QString securityTitle() const;
   QString securityDescription() const;
   QString cookiesCountText() const;
@@ -69,6 +109,14 @@ class SiteControlsBubble : public QFrame {
   void cookiesClearedRequested(const QString &host);
   // ClearOnly: the window deletes the site's data in the page's engine.
   void siteDataClearRequested(const QString &host);
+  // The tab's visit grant for this permission must go (switch off, reset).
+  void permissionGrantRevoked(const QString &key, const QString &canonicalOrigin);
+  // "Her ziyarette izin ver" unticked: this visit keeps the permission.
+  void permissionVisitGrantRequested(const QString &key, const QString &canonicalOrigin);
+  // "Yönet": Settings at the microphone's site list.
+  void manageMicrophoneRequested();
+  // "Yönet" on the Kamera page: Settings at the camera's site list.
+  void manageCameraRequested();
 
  protected:
   void keyPressEvent(QKeyEvent *event) override;
@@ -87,6 +135,46 @@ class SiteControlsBubble : public QFrame {
   void updateCookiesPageContent();
   void updatePermissionsPageContent();
   void updateAboutPageContent();
+  QWidget *createMicrophoneRow();
+  void updateMicrophoneRow();
+  void setMicrophoneRule(int choice);  // 0 reset, 1 allow, 2 block, 3 allow this visit only
+  QWidget *createMicrophonePage();
+  void pollMicrophoneLevel();
+  QWidget *createCameraRow();
+  void updateCameraRow();
+  void setCameraRule(int choice);  // 0 reset, 1 allow, 2 block, 3 allow this visit only
+  QWidget *createCameraPage();
+
+  QWidget *camRow_ = nullptr;
+  bool cameraRulesSupported_ = false;
+  bool camRowPinned_ = false;
+  QLabel *camSubtitleLabel_ = nullptr;
+  class GlowToggleSwitch *camSwitch_ = nullptr;
+  QPushButton *camResetBtn_ = nullptr;
+  QLabel *camPageHostLabel_ = nullptr;
+  QLabel *camPageSubtitleLabel_ = nullptr;
+  class GlowToggleSwitch *camPageSwitch_ = nullptr;
+  class QCheckBox *camAlwaysBox_ = nullptr;
+  QPushButton *camManageBtn_ = nullptr;
+  int camPageIndex_ = -1;
+
+  QLabel *micPageHostLabel_ = nullptr;
+  QLabel *micPageSubtitleLabel_ = nullptr;
+  class GlowToggleSwitch *micPageSwitch_ = nullptr;
+  class QCheckBox *micAlwaysBox_ = nullptr;
+  class QProgressBar *micLevelBar_ = nullptr;
+  QLabel *micDeviceLabel_ = nullptr;
+  QPushButton *micManageBtn_ = nullptr;
+  class QTimer *micLevelTimer_ = nullptr;
+  std::function<float()> micLevelProvider_;
+  int micPageIndex_ = -1;
+
+  QWidget *micRow_ = nullptr;
+  bool microphoneRulesSupported_ = false;
+  bool micRowPinned_ = false;
+  QLabel *micSubtitleLabel_ = nullptr;
+  class GlowToggleSwitch *micSwitch_ = nullptr;
+  QPushButton *micResetBtn_ = nullptr;
 
   QPointer<BrowserProfileService> profileService_;
 

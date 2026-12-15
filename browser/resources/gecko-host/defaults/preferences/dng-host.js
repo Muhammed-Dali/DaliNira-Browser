@@ -73,6 +73,15 @@ pref("privacy.trackingprotection.fingerprinting.enabled", true);
 pref("privacy.trackingprotection.harmfuladdon.enabled", true);
 pref("privacy.globalprivacycontrol.pbmode.enabled", true);
 
+// --- Performance: one preallocated content process (firefox.js keeps 3) -----
+// With site isolation a new site's document moves to a new content process
+// when its response arrives. Without a spare process Gecko starts one then:
+// ~320 ms before the page's first subresource request (amazon.com,
+// 2026-12-12, vs ~80 ms in Firefox). One spare keeps that speed for the
+// common case at the memory of one idle content process.
+pref("dom.ipc.processPrelaunch.enabled", true);
+pref("dom.ipc.processPrelaunch.fission.number", 1);
+
 // --- Network: a configured proxy is never bypassed --------------------------
 // Gecko lets its own services go DIRECT when a proxy fails: Remote Settings
 // retries a failed proxied request with bypassProxy (services/settings/
@@ -126,6 +135,37 @@ pref("geo.prompt.testing.allow", false);
 // API key DaliNira does not ship (and would receive Wi-Fi scans). A granted
 // geolocation request uses the system's location service, if any.
 pref("geo.provider.network.url", "");
+
+// --- DRM / EME & GMP Widevine CDM (opt-in, user-controlled) -----------------
+// DRM is OFF by default and requires explicit user opt-in plus per-site
+// approval via MediaKeySystemAccessPermissionRequest (media-key-system-access).
+// Firefox's browser/defaults/preferences/firefox.js is not loaded for this app,
+// so the GMP provider and Widevine metadata preferences are declared explicitly
+// here. Background auto-update stays off so DaliNira never phones out for CDMs
+// until the user explicitly requests installation or an update check.
+pref("media.eme.enabled", false);
+pref("media.eme.require-app-approval", true);
+pref("media.gmp-provider.enabled", true);
+pref("media.gmp-widevinecdm.visible", true);
+pref("media.gmp-widevinecdm.enabled", false);
+// Gecko's GMPWrapper reads autoupdate only when it has a *user* value
+// (prefHasUserValue); otherwise it follows the extensions auto-update default,
+// so AddonManager's background update could still fetch the CDM. Sticky keeps
+// the user value that drm.js writes at startup even though it equals the default.
+sticky_pref("media.gmp-widevinecdm.autoupdate", false);
+pref("media.gmp-widevinecdm.chromium-guid", "oimompecagnajdejgnnjijobebaeigek");
+pref("media.gmp-widevinecdm.allow-chromium-update", true);
+pref("media.gmp-widevinecdm.force-chromium-update", false);
+pref("media.gmp-widevinecdm.force-chromium-beta", false);
+pref("media.gmp-manager.chromium-update-url", "https://update.googleapis.com/service/update2/crx?response=redirect&x=id%3D%GUID%%26uc&acceptformat=crx3&updaterversion=999");
+pref("media.gmp-manager.updateEnabled", false);
+pref("media.gmp-manager.allowLocalSources", true);
+pref("media.gmp.insecure.allow", false);
+// Keep OpenH264 hidden/non-autoupdating so enabling GMPProvider does not trigger
+// unsolicited third-party plugin downloads at startup.
+pref("media.gmp-gmpopenh264.visible", false);
+pref("media.gmp-gmpopenh264.enabled", false);
+sticky_pref("media.gmp-gmpopenh264.autoupdate", false);
 
 // Element fullscreen (fullscreen-v1, fullscreen.js): the display window is a
 // native child of DaliNira's window, so Gecko never resizes its widget

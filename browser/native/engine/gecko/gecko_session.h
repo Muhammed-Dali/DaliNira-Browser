@@ -137,7 +137,11 @@ class GeckoSessionView : public QObject {
   // DaliNira's decision on a permissionRequested(); the host grants it only
   // if the requesting document is still the tab's current one. `remember`:
   // the decision is one DaliNira keeps (a profile rule, "always", "block").
-  GeckoRequest *answerPermission(const QString &permissionId, bool grant, bool remember = false);
+  // Camera C2: `camera` / `microphone` name the devices the user picked;
+  // sent only when not empty.
+  GeckoRequest *answerPermission(const QString &permissionId, bool grant, bool remember = false,
+                                 const QString &camera = {}, const QString &microphone = {});
+  GeckoRequest *stopCapture();
   // User-approved login form autofill (login-fill-v1) for `documentId` at
   // canonical HTTPS `origin`. Credentials are never retained in pending state.
   GeckoRequest *fillLogin(const QString &documentId, const QString &origin,
@@ -187,12 +191,20 @@ class GeckoSessionView : public QObject {
                       const QString &username, const QString &password);
   void loginFieldFocusChanged(const QString &documentId, const QString &origin,
                               bool focused, const QPoint &anchorPos, int fieldHeight);
+  // drm-v1: EME / protected-content status event from this tab's document.
+  void drmEventReported(const QString &documentId, const QUrl &origin,
+                        const QString &keySystem, const QString &status);
   // fullscreen-v1: the page entered (true) or left (false) element fullscreen.
   void fullScreenChanged(bool on);
   void networkRequested(const QJsonObject &request);
+  // Camera C2: `cameras` / `microphones`: the device names a media request
+  // offers (empty for other kinds).
   void permissionRequested(const QString &permissionId, const QString &kind, const QUrl &origin,
-                           const QString &documentId);
+                           const QString &documentId, const QStringList &cameras, const QStringList &microphones);
   void permissionCancelled(const QString &permissionId);
+  // Meeting microphone (A1) and camera (C1): whether a document of the tab
+  // captures the camera / the microphone.
+  void mediaCaptureChanged(bool camera, bool microphone);
   void stateLost(const QString &reason);
   void windowCloseRequested();
   // tab-move-v1: the tab is in another display window now.
@@ -269,9 +281,15 @@ class GeckoSession : public QObject {
     bool tabMove = false;
     // Disabled in Tor sessions so Lang Password never touches Tor tabs.
     bool loginCapture = true;
+    // Disabled in Tor sessions so DRM/Widevine never activates in Tor mode.
+    bool drm = true;
     bool testInput = false;  // GeckoHostProcess::Config::testInput (tests only)
     QString testExtensionXpi;  // GeckoHostProcess::Config::testExtensionXpi (tests only)
     QString standardFontsRoot;  // GeckoHostProcess::Config::standardFontsRoot
+    QString audioSinkName;      // GeckoHostProcess::Config::audioSinkName (empty in Tor/headless)
+    QString microphoneName;     // GeckoHostProcess::Config::microphoneName (empty in Tor/headless)
+    QString cursorTheme;        // GeckoHostProcess::Config::cursorTheme (empty in Tor/headless)
+    int cursorSize = 0;         // GeckoHostProcess::Config::cursorSize
     // Who launches the host: empty → a direct GeckoHostProcess. The Tor
     // session passes a TorJailedGeckoHost (the host runs inside TorNetworkJail
     // and only its pinned GRE descendant may connect to the IPC server).
@@ -287,6 +305,10 @@ class GeckoSession : public QObject {
   State state() const { return state_; }
   quint64 generation() const { return generation_; }
   QString runDirectory() const { return runDir_; }
+  // GeckoHostProcess::updateCursorTheme on the running host (false without one).
+  bool updateCursorTheme(const QString &theme, int size) {
+    return host_ && host_->updateCursorTheme(theme, size);
+  }
   qint64 hostPid() const;
   bool hostIsRunning() const;
   // What the running host was started with for the bundled standard fonts.
@@ -304,6 +326,7 @@ class GeckoSession : public QObject {
   bool supportsAudioEffects() const;
   bool supportsPageTools() const;
   bool supportsLoginFill() const;
+  bool supportsDrm() const;
   bool supportsPrivateWindows() const;
   bool supportsLifecycleFreeze() const;
   bool supportsLifecycleDiscard() const;
@@ -396,7 +419,19 @@ class GeckoSession : public QObject {
                   {{QStringLiteral("tabId"), tabId}, {QStringLiteral("extensionId"), extensionId},
                    {QStringLiteral("open"), open}});
   }
-  QString publishNewTab(const QByteArray &markup, QString *error);
+  // Opt-in DRM / Widevine CDM management (drm-v1; never available in Tor mode).
+  GeckoRequest *queryDrmStatus() {
+    return submit(QStringLiteral("drm_status"), {}, 10000);
+  }
+  GeckoRequest *installWidevine() {
+    return submit(QStringLiteral("drm_install_widevine"), {}, 180000);
+  }
+  GeckoRequest *checkWidevineUpdates(bool install = false) {
+    return submit(QStringLiteral("drm_check_updates"), {{QStringLiteral("install"), install}}, 180000);
+  }
+  GeckoRequest *removeWidevine() {
+    return submit(QStringLiteral("drm_remove_widevine"), {}, 30000);
+  }  QString publishNewTab(const QByteArray &markup, QString *error);
 
   // multi-window-v1: the host's display windows, by the ids DaliNira issued
   // (GeckoIpcServer). The first window exists from the start; createWindow()
@@ -491,6 +526,8 @@ class GeckoSession : public QObject {
   void hostExited(int exitCode, QProcess::ExitStatus status);
   // Genuine Gecko ETP content-blocking event reported by the host (normal windows only).
   void trackerBlocked(const QString &tabId, const QString &site, const QString &category, int count);
+  // Widevine / DRM host status update (drm-v1, normal sessions only).
+  void drmStatusChanged(const QJsonObject &status);
 
  private:
   std::shared_ptr<GeckoNativeDisplayTransport> nativeDisplay_;

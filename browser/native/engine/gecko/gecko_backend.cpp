@@ -74,6 +74,10 @@ GeckoBackend::GeckoBackend(Config config, QObject *parent)
   connect(session_, &GeckoSession::ready, this, &GeckoBackend::applyCookiePolicy);
   connect(session_, &GeckoSession::ready, this, &GeckoBackend::applyLivePreferences);
   connect(session_, &GeckoSession::ready, this, &GeckoBackend::applyExtensionPolicy);
+  connect(session_, &GeckoSession::drmStatusChanged, this, [this](const QJsonObject &status) {
+    lastDrmStatus_ = status;
+    emit drmStatusChanged(status);
+  });
   connect(session_, &GeckoSession::workerNetworkRequested, this, [this](const QJsonObject &request) {
     const auto decision = siteProtection_ ? siteProtection_->decideRequest(
         QUrl(request.value(QStringLiteral("url")).toString()),
@@ -147,6 +151,14 @@ void GeckoBackend::bindPrivacyControls(SiteProtectionService *protection) {
   connect(protection, &SiteProtectionService::privacyPolicyChanged, this, &GeckoBackend::applyPrivacyControls);
   connect(session_, &GeckoSession::ready, this, &GeckoBackend::applyPrivacyControls);
   applyPrivacyControls();
+}
+
+void GeckoBackend::setCursorTheme(const QString &theme, int size) {
+  if (config_.isolated) return;
+  config_.cursorTheme = theme;
+  config_.cursorSize = size;
+  if (session_ && !session_->updateCursorTheme(theme, size))
+    qCInfo(lcGeckoBackend) << "the pointer theme applies from the next Gecko start";
 }
 
 void GeckoBackend::setFingerprintingProfile(const QString &profile) {
@@ -337,6 +349,93 @@ void GeckoBackend::clearSiteDataScoped(const QString &host, bool cookies, bool s
           });
 }
 
+bool GeckoBackend::supportsDrm() const {
+  return !config_.isolated && session_ && session_->state() == GeckoSession::State::Ready && session_->supportsDrm();
+}
+
+void GeckoBackend::queryDrmStatus(std::function<void(bool ok, const QJsonObject &status, const QString &error)> done) {
+  if (!supportsDrm()) {
+    if (done) done(false, {}, QStringLiteral("drm-unavailable"));
+    return;
+  }
+  GeckoRequest *request = session_->queryDrmStatus();
+  connect(request, &GeckoRequest::finished, this,
+          [this, done = std::move(done)](const QString &status, const QJsonObject &result) {
+            if (status == QLatin1String("completed")) {
+              const QJsonObject data = result.value(QStringLiteral("data")).toObject();
+              lastDrmStatus_ = data;
+              emit drmStatusChanged(data);
+              if (done) done(true, data, {});
+            } else {
+              if (done) done(false, {}, result.value(QStringLiteral("code")).toString(status));
+            }
+          });
+}
+
+void GeckoBackend::installWidevine(std::function<void(bool ok, const QJsonObject &status, const QString &error)> done) {
+  if (!supportsDrm()) {
+    if (done) done(false, {}, QStringLiteral("drm-unavailable"));
+    return;
+  }
+  GeckoRequest *request = session_->installWidevine();
+  connect(request, &GeckoRequest::finished, this,
+          [this, done = std::move(done)](const QString &status, const QJsonObject &result) {
+            if (status == QLatin1String("completed")) {
+              const QJsonObject data = result.value(QStringLiteral("data")).toObject();
+              lastDrmStatus_ = data;
+              emit drmStatusChanged(data);
+              const QString err = data.value(QStringLiteral("lastError")).toString();
+              const bool ok = data.value(QStringLiteral("installed")).toBool() &&
+                              data.value(QStringLiteral("valid")).toBool() && err.isEmpty();
+              if (done) done(ok, data, err);
+            } else {
+              if (done) done(false, {}, result.value(QStringLiteral("code")).toString(status));
+            }
+          });
+}
+
+void GeckoBackend::checkWidevineUpdates(
+    bool installIfAvailable,
+    std::function<void(bool ok, const QJsonObject &status, const QString &error)> done) {
+  if (!supportsDrm()) {
+    if (done) done(false, {}, QStringLiteral("drm-unavailable"));
+    return;
+  }
+  GeckoRequest *request = session_->checkWidevineUpdates(installIfAvailable);
+  connect(request, &GeckoRequest::finished, this,
+          [this, done = std::move(done)](const QString &status, const QJsonObject &result) {
+            if (status == QLatin1String("completed")) {
+              const QJsonObject data = result.value(QStringLiteral("data")).toObject();
+              lastDrmStatus_ = data;
+              emit drmStatusChanged(data);
+              const QString err = data.value(QStringLiteral("lastError")).toString();
+              if (done) done(err.isEmpty(), data, err);
+            } else {
+              if (done) done(false, {}, result.value(QStringLiteral("code")).toString(status));
+            }
+          });
+}
+
+void GeckoBackend::removeWidevine(std::function<void(bool ok, const QJsonObject &status, const QString &error)> done) {
+  if (!supportsDrm()) {
+    if (done) done(false, {}, QStringLiteral("drm-unavailable"));
+    return;
+  }
+  GeckoRequest *request = session_->removeWidevine();
+  connect(request, &GeckoRequest::finished, this,
+          [this, done = std::move(done)](const QString &status, const QJsonObject &result) {
+            if (status == QLatin1String("completed")) {
+              const QJsonObject data = result.value(QStringLiteral("data")).toObject();
+              lastDrmStatus_ = data;
+              emit drmStatusChanged(data);
+              const QString err = data.value(QStringLiteral("lastError")).toString();
+              if (done) done(err.isEmpty(), data, err);
+            } else {
+              if (done) done(false, {}, result.value(QStringLiteral("code")).toString(status));
+            }
+          });
+}
+
 GeckoHostProcess::StandardFontsResult GeckoBackend::standardFonts() const {
   return session_ ? session_->standardFonts() : GeckoHostProcess::StandardFontsResult{};
 }
@@ -425,6 +524,11 @@ bool GeckoBackend::initialize(const EngineStorageManager &storage) {
   session.testInput = config_.testInput;
   session.testExtensionXpi = config_.testExtensionXpi;
   session.standardFontsRoot = config_.standardFontsRoot;
+  session.audioSinkName = config_.isolated ? QString() : config_.audioSinkName;
+  session.microphoneName = config_.isolated ? QString() : config_.microphoneName;
+  session.cursorTheme = config_.isolated ? QString() : config_.cursorTheme;
+  session.cursorSize = config_.isolated ? 0 : config_.cursorSize;
+  session.drm = !config_.isolated;
   if (!session_->start(session, &error)) {
     lastError_ = error;
     qCWarning(lcGeckoBackend) << "the Gecko host did not start:" << error;
@@ -756,7 +860,9 @@ void GeckoBackend::onViewCreated(GeckoSessionView *view, const QString &source) 
       }
     }
     if (opener) {
-      const bool select = pagePopup || created.value(QStringLiteral("select")).toBool();
+      const bool select = created.contains(QStringLiteral("select"))
+                              ? created.value(QStringLiteral("select")).toBool()
+                              : pagePopup;
       emit opener->contentTabOpened(view->tabId(), select, pagePopup);
     }
     return;

@@ -162,6 +162,15 @@ bool GeckoPresentationSurface::present(GeckoEngineView *view) {
   if (current_ && current_ != view && embedder_ && isPresenting(current_) && !displayShowFailed_)
     current_->rememberPresentedFrame(embedder_->lastPresentedFrame());
   current_ = view;
+  // The page surface shows the host's active tab. A view whose tab is not
+  // that tab yet (an internal page such as Ses Efektleri just closed) would
+  // otherwise reveal the previously presented tab's last frame until its own
+  // activate_tab is sent: hold that frame back before showing the surface.
+  const QString hostActiveTab = !session_->supportsMultiWindow()
+      ? session_->activeTabId()
+      : session_->activeTabId(bound_ ? windowId_ : session_->primaryWindowId());
+  if (embedder_ && !view->sessionTabId().isEmpty() && view->sessionTabId() != hostActiveTab)
+    embedder_->holdForTabSwitch();
   view->update();  // its own (or the New Tab) picture under the moving surface
   if (displayShowFailed_) {
     // A new presentation attempt (the tab shown or activated again) retries

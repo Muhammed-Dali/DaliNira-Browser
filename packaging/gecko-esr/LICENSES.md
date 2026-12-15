@@ -1,8 +1,8 @@
 # Licenses and Legal Attributions — DaliNira Dedicated Gecko ESR Runtime
 
-Runtime Version: Firefox ESR 153.7.0esr
+Runtime Version: Firefox ESR 153.9.0esr
 Distribution ID: `org.dalinira`
-Mercurial SourceStamp: `a9effd9e521653405f0ffd311e8edf90bde92237`
+Mercurial SourceStamp: `f358a201fbf6d2eac0fbb60c7b3cc5a44a864fc2`
 
 ## 1. Primary License: Mozilla Public License Version 2.0 (MPL-2.0)
 
@@ -10,8 +10,8 @@ The majority of the Gecko engine source code, the Mozilla toolkit, and associate
 
 Under Section 3 of MPL-2.0:
 - Any Modifications to MPL-covered files made by DaliNira Browser must be made available under the terms of MPL-2.0.
-- For this dedicated Gecko runtime build, **no patches or modifications were applied** to upstream Mozilla Firefox ESR 153.7.0esr source code (`mozconfig` enables official compile-time options only).
-- The unmodified source code is archived and identifiable by SHA-256 `7f8715ee7de2cf36a156216a9b1c7f26d1653010e65793bb2fce66e12edb6ea0`.
+- This dedicated Gecko runtime build applies one DaliNira modification to the upstream Mozilla Firefox ESR 153.9.0esr source code. It is `packaging/gecko-esr/patches/0001-dalinira-wayland-frame-seal-v2.patch`, the Wayland frame seal protocol, published under MPL-2.0 in this repository and pinned by `packaging/gecko-esr/patches/series`. Apart from that patch, `mozconfig` enables official compile-time options only.
+- The unmodified upstream source archive has SHA-256 `ddfc6ee6a3c1ee1af70630a09e1273325dfaec3de3ee42dd56e0c5397b04fd56`.
 
 ## 2. DaliNira Browser License
 

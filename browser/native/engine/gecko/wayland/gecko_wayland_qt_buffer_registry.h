@@ -34,6 +34,11 @@ class QtBufferRegistry {
   static bool registerDmabuf(QWaylandCompositor *compositor, wl_resource *wlBuffer, QSize pixels);
   // ClientBuffers created by registerDmabuf() and not yet deleted by Qt.
   static int liveBuffers();
+  // Makes currentTimeMsecs() (frame callback, pointer and keyboard times)
+  // CLOCK_MONOTONIC milliseconds, as clients assume; Qt counts from
+  // compositor creation. Gecko drops callback times off that clock and
+  // paces its animations on wake-up times instead.
+  static bool useMonotonicClock(QWaylandCompositor *compositor);
   // (No lookup helper on purpose: BufferManager::getBuffer() on a buffer
   // that is not registered runs Qt's integrations, the crash path. Identify
   // dmabuf buffers with LinuxDmabufServer::buffer().)

@@ -53,6 +53,7 @@ const config={enabled:true,forceRefresh:true,outputPreampDb:-24,bands:Array(32).
   loudness:{enabled:false,strengthPercent:50},
   parametric:{enabled:false,bands:[60,150,400,1500,5000,12000].map((freqHz,i)=>({type:i===0?1:i===5?2:0,freqHz,gainDb:0,q:1}))},
   dialogue:{enabled:false,strengthPercent:50},
+  spatialAudio:{enabled:false,mode:'headphone',angleDeg:30,headphoneRoomPercent:35,rotateRoomPercent:45,mixPercent:100,widthPercent:50,rotationHz:0.08},
   policyMode:'balanced',panelVisible:false,activeSubpanel:'',allowedHost:''};
 assert.equal(context.api.newTabAudioBootstrap,null);
 browser.browsingContext.id=123;
@@ -95,7 +96,7 @@ const EQ32_STAGES=[20,25,31,40,50,63,80,100,125,160,200,250,315,400,500,630,800,
   4000,5000,6300,8000,10000,12500,16000,20000,22000].map((frequency,i)=>({type:'peaking',frequency,
   q:[6,4.5636,4.2035,4.2071,4.3846,4.2373,4.3361,4.4721,4.2204,4.2708,4.4721,4.3846,4.2373,4.3361,4.3846,4.2373,
   4.3361,4.0692,4.304,4.6158,4.4721,4.2204,4.2708,4.4721,4.3846,4.2373,4.3361,4.4721,4.2204,4.2708,6,6][i]}));
-async function runtimeWith(crossfeedConfig,exciterConfig={enabled:false},levellingConfig={enabled:false},autoGainConfig={enabled:false},nightConfig={enabled:false},dialogueConfig={enabled:false},loudnessConfig={enabled:false},parametricConfig={enabled:false}){
+async function runtimeWith(crossfeedConfig,exciterConfig={enabled:false},levellingConfig={enabled:false},autoGainConfig={enabled:false},nightConfig={enabled:false},dialogueConfig={enabled:false},loudnessConfig={enabled:false},parametricConfig={enabled:false},spatialAudioConfig={enabled:false}){
   const edges=[],created=[];
   class Param{constructor(v=0){this.value=v;}cancelScheduledValues(){}setValueAtTime(v){this.value=v;}
     setTargetAtTime(v){this.value=v;}linearRampToValueAtTime(v){this.value=v;}}
@@ -110,19 +111,21 @@ async function runtimeWith(crossfeedConfig,exciterConfig={enabled:false},levelli
   class FakeAnalyser extends FakeNode{constructor(ctx,options={}){super('analyser',options);this.fftSize=options.fftSize;this.amplitude=0;}
     getFloatTimeDomainData(out){for(let i=0;i<out.length;++i)out[i]=i%2?this.amplitude:-this.amplitude;}}
   class FakeContext{constructor(){this.state='running';this.currentTime=0;this.sampleRate=48000;this.destination=new FakeNode('destination');}
-    createMediaElementSource(){return new FakeNode('source');}addEventListener(){}resume(){}suspend(){}}
+    createMediaElementSource(){return new FakeNode('source');}addEventListener(){}resume(){}suspend(){}
+    createBuffer(channels,length,sampleRate){const data=Array.from({length:channels},()=>new Float32Array(length));
+      return {numberOfChannels:channels,length,sampleRate,getChannelData:c=>data[c]};}}
   const root={buildOutputGraph:(ctx,source,input)=>{source.connect(input);return {disconnect(){}};},
     eqTemplate:{preampGain:1,bands:EQ32_STAGES,limiter:{}},userLimiterTemplate:{threshold:-1,ratio:20,knee:0},
     autoGainTemplate:{fftSize:2048,detectorSmoothing:0.22,controlIntervalMs:60}};
   const slot={1:'',2:'',3:true,4:0,5:Array(32).fill(0),6:false,7:0,8:0,9:0,10:false,11:100,12:'',13:0,14:false,15:'',
     16:{enabled:false},17:'',18:{enabled:false},19:'',20:{enabled:true,ceilingDb:-1},21:{enabled:false},22:autoGainConfig,
-    23:'balanced',24:false,25:'',27:['youtube.com'],28:null,29:crossfeedConfig,30:exciterConfig,31:levellingConfig,32:nightConfig,33:dialogueConfig,34:loudnessConfig,35:parametricConfig};
+    23:'balanced',24:false,25:'',27:['youtube.com'],28:null,29:crossfeedConfig,30:exciterConfig,31:levellingConfig,32:nightConfig,33:dialogueConfig,34:loudnessConfig,35:parametricConfig,36:spatialAudioConfig};
   const sandbox=vm.createContext({window:{__DALINIRA_WEB_DALI_OUTPUT__:root,AudioContext:FakeContext},slot,URL,console,WeakMap,Set,
     location:{protocol:'https:',hostname:'www.youtube.com',href:'https://www.youtube.com/',origin:'https://www.youtube.com'},
     document:{documentElement:{contains:()=>true},querySelectorAll:()=>[element],addEventListener(){}},
     Node:{ELEMENT_NODE:1},MutationObserver:class{observe(){}},queueMicrotask,setTimeout:()=>0,clearTimeout(){},
     setInterval:()=>1,clearInterval(){},AnalyserNode:FakeAnalyser,GainNode:nodeClass('gain'),BiquadFilterNode:nodeClass('biquad'),
-    DynamicsCompressorNode:nodeClass('compressor'),DelayNode:nodeClass('delay'),
+    DynamicsCompressorNode:nodeClass('compressor'),DelayNode:nodeClass('delay'),ConvolverNode:nodeClass('convolver'),
     ChannelSplitterNode:nodeClass('splitter'),ChannelMergerNode:nodeClass('merger'),WaveShaperNode:nodeClass('shaper')});
   const result=await vm.runInContext(body,sandbox);
   assert.equal(result.error,'');assert.equal(result.mediaCount,1);
@@ -165,6 +168,50 @@ async function runtimeWith(crossfeedConfig,exciterConfig={enabled:false},levelli
   close(graph.crossfeedDelays[0].delayTime.value,0.001);assert.equal(graph.crossfeedLowpasses[1].frequency.value,900);
 }
 console.log('PASS: crossfeed circuit, channel handling, levels, placement and live update (fake Web Audio)');
+
+// Spatial audio (Uzamsal Ses): bounded closed schema, then the page circuit.
+const spatialAudio={enabled:true,mode:'headphone',angleDeg:30,headphoneRoomPercent:35,rotateRoomPercent:45,mixPercent:100,widthPercent:50,rotationHz:0.08};
+const withSpatialAudio=value=>({...config,spatialAudio:value});
+assert.equal(validator(withSpatialAudio(spatialAudio),true),true);
+for(const mode of ['speakers','rotate'])assert.equal(validator(withSpatialAudio({...spatialAudio,mode}),true),true);
+for(const bad of [{...spatialAudio,mode:'sideways'},{...spatialAudio,angleDeg:19},{...spatialAudio,angleDeg:61},
+  {...spatialAudio,rotationHz:0.6},{...spatialAudio,rotationHz:0.01},{...spatialAudio,mixPercent:101},
+  {...spatialAudio,widthPercent:-1},{...spatialAudio,headphoneRoomPercent:NaN},{...spatialAudio,enabled:1},
+  {...spatialAudio,source:'x'},{enabled:true},undefined])
+  assert.equal(validator(withSpatialAudio(bad),true),false,JSON.stringify(bad));
+console.log('PASS: spatial audio schema is bounded and closed');
+{
+  const crossfeedOn={enabled:true,levelPercent:30,delayMs:0.3,cutoffHz:700};
+  const off=await runtimeWith(crossfeedOn);
+  assert.equal(off.root.needsGraphRebuild(off.graph,{...off.root.currentConfig,spatialAudio}),true);
+  const {root,created,graph}=await runtimeWith(crossfeedOn,undefined,undefined,undefined,undefined,undefined,undefined,undefined,spatialAudio);
+  // Spatial audio replaces crossfeed: no crossfeed circuit while it is on.
+  assert.equal(graph.crossfeedDry,null);
+  assert.ok(graph.spatialAudioEnabled);
+  assert.ok(created.filter(node=>node.kind==='delay').length>=6,'one delay per virtual source and ear');
+  assert.equal(root.needsGraphRebuild(graph,root.currentConfig),false);
+  assert.equal(root.needsGraphRebuild(graph,{...root.currentConfig,spatialAudio:{...spatialAudio,mode:'speakers'}}),true);
+  assert.equal(root.needsGraphRebuild(graph,{...root.currentConfig,spatialAudio:{...spatialAudio,enabled:false}}),true);
+  // A live change updates the running nodes without a rebuild.
+  root.applyEqParams(graph,{...root.currentConfig,spatialAudio:{...spatialAudio,mixPercent:40}});
+  assert.ok(Math.abs(graph.spatialAudioWet.gain.value-0.4)<1e-9,String(graph.spatialAudioWet.gain.value));
+  assert.ok(Math.abs(graph.spatialAudioDry.gain.value-0.6)<1e-9,String(graph.spatialAudioDry.gain.value));
+  for(const mode of ['speakers','rotate']){
+    const other=await runtimeWith(crossfeedOn,undefined,undefined,undefined,undefined,undefined,undefined,undefined,{...spatialAudio,mode});
+    assert.ok(other.graph.spatialAudioEnabled,mode);
+    assert.equal(other.graph.crossfeedDry,null,mode);
+    if(mode==='rotate'){
+      // A quarter turn puts the centre source on the right: the left ear lags.
+      other.graph.spatialAudioPhase=Math.PI/2-2*Math.PI*0.08*0.1;
+      other.root.runSpatialAudioRotation(other.graph);
+      const [left,right]=other.graph.spatialAudioPaths;
+      assert.ok(left.delay.delayTime.value>0.0004&&left.delay.delayTime.value<0.0007,String(left.delay.delayTime.value));
+      assert.equal(right.delay.delayTime.value,0);
+      assert.ok(left.shelf.gain.value<-3&&right.shelf.gain.value>0,left.shelf.gain.value+' '+right.shelf.gain.value);
+    }
+  }
+}
+console.log('PASS: spatial audio circuit replaces crossfeed, rebuilds on mode/switch and updates live (fake Web Audio)');
 
 // Exciter: bounded schema, then the parallel high-frequency path.
 const exciter={enabled:true,amountPercent:40,frequencyHz:3000,mixPercent:30};
@@ -397,7 +444,7 @@ for(const bad of ['localhost','127.0.0.1','a..example','Dizi.example','dizi.exam
   const host=vm.createContext({AUDIO_DOMAINS:['youtube.com'],createAudioModules:()=>({}),renderAudioGraph:()=>{},
     createAudioRuntime:(scope,args,modules,domains)=>{runtimes.push(domains);return {ok:true};}});
   vm.runInContext(audioSource.replace(/^import .*$/gm,'').replace(/^export /gm,'')+'\nglobalThis.api=audioOperation;',host);
-  const names=['GainNode','BiquadFilterNode','DynamicsCompressorNode','WaveShaperNode','DelayNode',
+  const names=['GainNode','BiquadFilterNode','DynamicsCompressorNode','WaveShaperNode','DelayNode','ConvolverNode',
     'ChannelSplitterNode','ChannelMergerNode','AnalyserNode','MutationObserver'];
   const page=hostname=>{const win={document:{},location:{protocol:'https:',hostname,href:'https://'+hostname+'/'}};
     for(const name of names)win[name]=class{};
@@ -526,3 +573,50 @@ console.log('PASS: parametric EQ schema is bounded and closed');
   assert.equal(root.needsGraphRebuild(graph,{...root.currentConfig,parametric:{...peq,enabled:false}}),true);
 }
 console.log('PASS: parametric EQ types, Q units, placement and live update (fake Web Audio)');
+
+// After the native PipeWire bridge is rebuilt, Gecko keeps playing a video
+// whose audio output failed without sound; a pause/resume does not reopen it,
+// a seek does (live tests 2026-12-13). The host asks every frame of a playing
+// tab to seek its playing media to where it is. Only in a host that plays into
+// DaliNira's sink (PULSE_SINK), only for a playing tab, never a closing one.
+{
+  const calls=[];
+  const mc={isPlaying:true};
+  const frames=[
+    {currentWindowGlobal:{innerWindowId:11,getActor:name=>({sendQuery:async(message,data)=>{
+      calls.push([name,message,data.documentId]);return {seeked:1};}})}},
+    {currentWindowGlobal:{innerWindowId:12,getActor:name=>({sendQuery:async(message,data)=>{
+      calls.push([name,message,data.documentId]);throw new Error('frame gone');}})}},
+    {currentWindowGlobal:null}];
+  const reopenTab={browser:{browsingContext:{mediaController:mc,getAllBrowsingContextsInSubtree:()=>frames}}};
+  let sink='dalinira-audio-effects-1';
+  const ctx=vm.createContext({DngKeys:{testInput:false},DngPageTools:{enabled:false},DngTabs:{},
+    Services:{env:{get:name=>name==='PULSE_SINK'?sink:''}}});
+  vm.runInContext(source+'\nglobalThis.api=DngPageOperations;',ctx);
+  await assert.rejects(ctx.api.reopenAudioOutput(reopenTab),/invalid-argument/);  // audio not negotiated
+  ctx.api.negotiate(['page-operations-v1','audio-effects-v1']);
+  assert.deepEqual({...await ctx.api.reopenAudioOutput(reopenTab)},{reopened:true});
+  assert.deepEqual(calls.map(call=>[...call]),[['DaliNiraPage','Page:AudioReopen','11'],['DaliNiraPage','Page:AudioReopen','12']]);
+  calls.length=0;mc.isPlaying=false;
+  assert.deepEqual({...await ctx.api.reopenAudioOutput(reopenTab)},{reopened:false});
+  mc.isPlaying=true;sink='';
+  assert.deepEqual({...await ctx.api.reopenAudioOutput(reopenTab)},{reopened:false});
+  sink='dalinira-audio-effects-1';reopenTab.closing=true;
+  assert.deepEqual({...await ctx.api.reopenAudioOutput(reopenTab)},{reopened:false});
+  assert.deepEqual(calls,[]);
+}
+console.log('PASS: reopen audio output asks every frame of a playing tab of a DaliNira-sink host');
+
+// The page side: only media that is playing is seeked, to where it is.
+{
+  const reseek=vm.runInNewContext(audioSource.slice(audioSource.indexOf('export function reseekPlayingMedia'))
+    .replace('export function','function')+'\nreseekPlayingMedia;');
+  const media=(paused,ended,readyState,time)=>({paused,ended,readyState,seeks:0,time,
+    get currentTime(){return this.time;},set currentTime(value){++this.seeks;this.time=value;}});
+  const list=[media(false,false,4,12.5),media(true,false,4,3),media(false,true,4,9),media(false,false,0,0)];
+  const doc={querySelectorAll:selector=>{assert.equal(selector,'audio, video');return list;}};
+  assert.equal(reseek(doc),1);
+  assert.deepEqual(list.map(item=>item.seeks),[1,0,0,0]);
+  assert.equal(list[0].currentTime,12.5);
+}
+console.log('PASS: only playing media is seeked, to its current position');

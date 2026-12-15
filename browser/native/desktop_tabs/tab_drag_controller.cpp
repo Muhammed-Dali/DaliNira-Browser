@@ -228,6 +228,7 @@ void TabDragController::handleMousePress(
   item.icon = strip->tabIcon(tabIndex);
   item.isPinned = strip->isTabPinned(tabIndex);
   item.isAudible = strip->isTabAudible(tabIndex);
+  item.isRecording = strip->isTabRecording(tabIndex);
   item.isLoading = strip->isTabLoading(tabIndex);
 
   const bool isLastTab = (strip->count() == 1);

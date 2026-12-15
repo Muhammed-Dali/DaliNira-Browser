@@ -1,6 +1,7 @@
 #include "gecko_wayland_qt_buffer_registry.h"
 
 #include <QAtomicInt>
+#include <QElapsedTimer>
 #include <QLibraryInfo>
 #include <QVersionNumber>
 #include <QWaylandCompositor>
@@ -8,9 +9,18 @@
 #include <QtWaylandCompositor/private/qwlbuffermanager_p.h>
 #include <QtWaylandCompositor/private/qwlclientbuffer_p.h>
 
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+
 namespace dalinira::engine::wayland {
 namespace {
 QAtomicInt g_live;
+
+// QWaylandCompositorPrivate::timer is protected.
+struct TimerAccess : QWaylandCompositorPrivate {
+  static QElapsedTimer QWaylandCompositorPrivate::*member() { return &TimerAccess::timer; }
+};
 
 class DmabufClientBuffer final : public QtWayland::ClientBuffer {
  public:
@@ -47,5 +57,23 @@ bool QtBufferRegistry::registerDmabuf(QWaylandCompositor *compositor, wl_resourc
 }
 
 int QtBufferRegistry::liveBuffers() { return g_live.loadRelaxed(); }
+
+bool QtBufferRegistry::useMonotonicClock(QWaylandCompositor *compositor) {
+  if (!compositor || !privateAbiMatches()) return false;
+  QElapsedTimer &timer = QWaylandCompositorPrivate::get(compositor)->*TimerAccess::member();
+  // QElapsedTimer has no setter: a start point of all zeros is the
+  // monotonic clock's epoch in both of its Linux layouts. Checked below
+  // against clock_gettime and undone if the layout differs.
+  static_assert(sizeof(QElapsedTimer) == 2 * sizeof(qint64));
+  QElapsedTimer saved = timer;
+  const qint64 zero[2] = {0, 0};
+  std::memcpy(static_cast<void *>(&timer), zero, sizeof zero);
+  timespec now{};
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  const qint64 mono = qint64(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
+  if (timer.isValid() && std::abs(timer.elapsed() - mono) < 50) return true;
+  timer = saved;
+  return false;
+}
 
 }  // namespace dalinira::engine::wayland

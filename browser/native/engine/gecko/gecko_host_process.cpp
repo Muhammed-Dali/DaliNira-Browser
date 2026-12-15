@@ -275,6 +275,45 @@ bool GeckoHostProcess::gpuSelectionAllowed(const QString &name, const QString &v
   return false;
 }
 
+QByteArray GeckoHostProcess::cursorSettingsKeyfile(const QString &theme, int size) {
+  static const QRegularExpression pattern(QStringLiteral("\\A[A-Za-z0-9 ._+-]{1,128}\\z"));
+  if (!pattern.match(theme).hasMatch() || theme.startsWith(QLatin1Char('.'))) return {};
+  // The name holds no quote or backslash, so it is a valid GVariant string.
+  QByteArray out = "[org/gnome/desktop/interface]\ncursor-theme='" + theme.toLatin1() + "'\n";
+  if (size >= 1 && size <= 256) out += "cursor-size=" + QByteArray::number(size) + '\n';
+  return out;
+}
+
+namespace {
+
+// GTK's pointer-theme search path for a host whose HOME is private: the
+// session's own XCURSOR_PATH, then the user's and the system's icon
+// directories (where GTK would look with the user's HOME). Absolute entries
+// only, each once.
+QString cursorSearchPath(const QProcessEnvironment &system) {
+  QStringList entries;
+  const auto add = [&entries](const QString &path) {
+    if (path.startsWith(QLatin1Char('/')) && !entries.contains(path)) entries.append(path);
+  };
+  for (const QString &path : system.value(QStringLiteral("XCURSOR_PATH")).split(QLatin1Char(':'), Qt::SkipEmptyParts))
+    add(path);
+  const QString home = system.value(QStringLiteral("HOME"));
+  const QString dataHome = system.value(QStringLiteral("XDG_DATA_HOME"));
+  if (dataHome.startsWith(QLatin1Char('/')))
+    add(dataHome + QStringLiteral("/icons"));
+  else if (home.startsWith(QLatin1Char('/')))
+    add(home + QStringLiteral("/.local/share/icons"));
+  if (home.startsWith(QLatin1Char('/'))) add(home + QStringLiteral("/.icons"));
+  QString dataDirs = system.value(QStringLiteral("XDG_DATA_DIRS"));
+  if (dataDirs.isEmpty()) dataDirs = QStringLiteral("/usr/local/share:/usr/share");
+  for (const QString &dir : dataDirs.split(QLatin1Char(':'), Qt::SkipEmptyParts))
+    if (dir.startsWith(QLatin1Char('/'))) add(dir + QStringLiteral("/icons"));
+  add(QStringLiteral("/usr/share/pixmaps"));
+  return entries.join(QLatin1Char(':'));
+}
+
+}  // namespace
+
 QProcessEnvironment GeckoHostProcess::environmentFor(const QProcessEnvironment &system, const Config &config,
                                                      const QString &homeDirectory, QString *error) {
   QProcessEnvironment env;
@@ -298,6 +337,13 @@ QProcessEnvironment GeckoHostProcess::environmentFor(const QProcessEnvironment &
   env.insert(QStringLiteral("XDG_DATA_HOME"), homeDirectory + QStringLiteral("/.local/share"));
   env.insert(QStringLiteral("XDG_STATE_HOME"), homeDirectory + QStringLiteral("/.local/state"));
   env.insert(QStringLiteral("TMPDIR"), QFileInfo(homeDirectory).path() + QStringLiteral("/tmp"));
+  // The desktop's pointer theme from the private home's keyfile (start()
+  // writes it): the user's own GSettings are out of the host's reach.
+  // XCURSOR_PATH: the user's own themes stay findable without the user's HOME.
+  if (!cursorSettingsKeyfile(config.cursorTheme, config.cursorSize).isEmpty()) {
+    env.insert(QStringLiteral("GSETTINGS_BACKEND"), QStringLiteral("keyfile"));
+    env.insert(QStringLiteral("XCURSOR_PATH"), cursorSearchPath(system));
+  }
   env.insert(QStringLiteral("MOZ_CRASHREPORTER_DISABLE"), QStringLiteral("1"));
   // Native pending-update processing (the policy disables the update service).
   env.insert(QStringLiteral("MOZ_DISABLE_UPDATE_PROCESSING"), QStringLiteral("1"));
@@ -309,6 +355,20 @@ QProcessEnvironment GeckoHostProcess::environmentFor(const QProcessEnvironment &
   env.insert(QStringLiteral("PULSE_PROP"), pulseProps);
   env.insert(QStringLiteral("PULSE_PROP_OVERRIDE"), pulseProps);
   env.insert(QStringLiteral("PIPEWIRE_PROPS"), dalinira::application_identity::pipeWirePropertiesValue());
+  if (!config.audioSinkName.isEmpty() && config.display != Display::Headless) {
+    static const QRegularExpression sinkPattern(QStringLiteral("^[A-Za-z0-9._-]{1,128}$"));
+    if (sinkPattern.match(config.audioSinkName).hasMatch()) {
+      env.insert(QStringLiteral("PULSE_SINK"), config.audioSinkName);
+      env.insert(QStringLiteral("PIPEWIRE_NODE"), config.audioSinkName);
+    }
+  }
+  // Meeting microphone A2: the host prefers DaliNira's virtual microphone by
+  // this name while it exists. Plain text only; core.js checks it again.
+  if (!config.microphoneName.isEmpty() && config.display != Display::Headless) {
+    static const QRegularExpression micPattern(QStringLiteral("^[A-Za-z0-9 ._-]{1,64}$"));
+    if (micPattern.match(config.microphoneName).hasMatch())
+      env.insert(QStringLiteral("DNG_MICROPHONE_NAME"), config.microphoneName);
+  }
   env.insert(QStringLiteral("DNG_START_URL"), QStringLiteral("about:blank"));
   env.insert(QStringLiteral("DNG_NEW_TAB_ROOT"), config.runDirectory + QStringLiteral("/newtab"));
   // Page exports (PDF, screenshot) the host writes for DaliNira to move.
@@ -316,6 +376,27 @@ QProcessEnvironment GeckoHostProcess::environmentFor(const QProcessEnvironment &
   env.insert(QStringLiteral("DNG_IPC_SOCKET"), config.socketPath);
   env.insert(QStringLiteral("DNG_IPC_TOKEN_FILE"), config.tokenFile);
   if (config.testInput) env.insert(QStringLiteral("DNG_TEST_INPUT"), QStringLiteral("1"));
+  // Opt-in resource timing diagnostics (network.js: request ordinals, stages,
+  // timings; never URLs or hosts), switched on only by DaliNira's own
+  // variable, for a performance measurement the user starts.
+  if (system.value(QStringLiteral("DALINIRA_GECKO_RESOURCE_DIAGNOSTICS")) == QLatin1String("1")) {
+    env.insert(QStringLiteral("DNG_RESOURCE_DIAGNOSTICS"), QStringLiteral("1"));
+    // With it, on request, Gecko's own profiler from startup: the capture is
+    // written at shutdown into the persistent Gecko profile (never elsewhere),
+    // for the user to open in the Firefox Profiler.
+    if (system.value(QStringLiteral("DALINIRA_GECKO_PROFILE")) == QLatin1String("1") &&
+        !config.profileDirectory.isEmpty()) {
+      env.insert(QStringLiteral("MOZ_PROFILER_STARTUP"), QStringLiteral("1"));
+      env.insert(QStringLiteral("MOZ_PROFILER_SHUTDOWN"),
+                 config.profileDirectory + QStringLiteral("/dng-gecko-profile.json"));
+      env.insert(QStringLiteral("MOZ_PROFILER_STARTUP_FEATURES"),
+                 QStringLiteral("js,stackwalk,cpu,processcpu,markersallthreads"));
+      env.insert(QStringLiteral("MOZ_PROFILER_STARTUP_FILTERS"),
+                 QStringLiteral("GeckoMain,Compositor,Renderer,RenderBackend,DOM Worker,StyleThread"));
+      // As Firefox: 128M entries (1 GiB); 16M held only ~36 s of a busy page.
+      env.insert(QStringLiteral("MOZ_PROFILER_STARTUP_ENTRIES"), QStringLiteral("134217728"));
+    }
+  }
   if (!config.testExtensionXpi.isEmpty()) {
     const QFileInfo xpi(config.testExtensionXpi);
     if (!config.testInput || QDir::isRelativePath(config.testExtensionXpi) || !xpi.isFile() || xpi.isSymLink() ||
@@ -430,8 +511,11 @@ QJsonObject GeckoHostProcess::livePreferencesFor(const QString &preferencesIniPa
     const int autoplayDefault = autoplay == QLatin1String("allow") ? 0
                               : autoplay == QLatin1String("block_all") ? 5 : 1;
     out.insert(QStringLiteral("media.autoplay.default"), autoplayDefault);
-    out.insert(QStringLiteral("media.eme.enabled"),
-               prefs.value(QStringLiteral("content/protectedContentEnabled"), true).toBool());
+    const bool drmEnabled =
+        prefs.value(dalinira::privacy::protectedContentEnabledKey(),
+                    dalinira::privacy::kDefaultProtectedContentEnabled).toBool();
+    out.insert(QStringLiteral("media.eme.enabled"), drmEnabled);
+    out.insert(QStringLiteral("media.gmp-widevinecdm.enabled"), drmEnabled);
     const QString insecurePolicy =
         prefs.value(dalinira::privacy::insecureContentPolicyKey(), dalinira::privacy::defaultInsecureContentPolicy()).toString().trimmed().toLower();
     out.insert(QStringLiteral("security.mixed_content.block_active_content"), insecurePolicy != QLatin1String("allow"));
@@ -681,6 +765,30 @@ bool writePrivateFile(const QString &path, const QByteArray &data) {
 
 }  // namespace
 
+bool GeckoHostProcess::writeCursorSettings(const QString &homeDirectory, const QString &theme, int size) {
+  const QByteArray content = cursorSettingsKeyfile(theme, size);
+  if (content.isEmpty()) return false;
+  const QString glib = homeDirectory + QStringLiteral("/.config/glib-2.0");
+  const QString settings = glib + QStringLiteral("/settings");
+  for (const QString &dir : {glib, settings}) {
+    if (!makePrivateDirectory(dir) && errno != EEXIST) return false;
+  }
+  const QByteArray keyfile = QFile::encodeName(settings + QStringLiteral("/keyfile"));
+  const QByteArray temporary = QFile::encodeName(settings + QStringLiteral("/.keyfile.new"));
+  ::unlink(temporary.constData());
+  if (!writePrivateFile(QFile::decodeName(temporary), content) ||
+      ::rename(temporary.constData(), keyfile.constData()) != 0) {
+    ::unlink(temporary.constData());
+    return false;
+  }
+  return true;
+}
+
+bool GeckoHostProcess::updateCursorTheme(const QString &theme, int size) {
+  if (cursorHome_.isEmpty() || !isRunning()) return false;
+  return writeCursorSettings(cursorHome_, theme, size);
+}
+
 GeckoHostProcess::StandardFontsResult GeckoHostProcess::prepareStandardFonts(const QString &root,
                                                                            const QString &runDirectory,
                                                                            const dalinira::privacy::StandardFontsInputs &inputs) {
@@ -838,6 +946,15 @@ bool GeckoHostProcess::start(const Config &requested, QString *error) {
       *error = QStringLiteral("cannot create %1").arg(dir);
       return false;
     }
+  }
+  // The desktop's pointer theme (environmentFor selects this keyfile). On
+  // failure GTK keeps its default theme; the host still starts.
+  cursorHome_.clear();
+  if (!cursorSettingsKeyfile(config.cursorTheme, config.cursorSize).isEmpty()) {
+    if (writeCursorSettings(home, config.cursorTheme, config.cursorSize))
+      cursorHome_ = home;
+    else
+      qCWarning(lcGeckoHost) << "could not write the pointer theme for the Gecko host; GTK keeps its default";
   }
   // uBO's filter lists on a new kept profile, decided once (never a policy:
   // uBO would re-apply that at every start and lock the user's choice).

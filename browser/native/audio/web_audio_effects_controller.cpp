@@ -1,4 +1,7 @@
 #include "web_audio_effects_controller.h"
+#include "audio_dsp_engine.h"
+#include "pipewire_audio_bridge.h"
+#include "pipewire_stream_recovery.h"
 #include "core/application_identity.h"
 
 #include "audio_platform_policy.h"
@@ -114,7 +117,23 @@ constexpr auto kLimiterModuleId = "limiter";
 constexpr auto kBassEnhancerModuleId = "bassboost";
 constexpr auto kAutoGainModuleId = "autogain";
 constexpr auto kCrossfeedModuleId = "crossfeed";
+// "spatial" already names the stereo expander/balance state, hence "spatialaudio".
+constexpr auto kSpatialAudioModuleId = "spatialaudio";
+constexpr double kMinSpatialAudioAngleDeg = 20.0;
+constexpr double kMaxSpatialAudioAngleDeg = 60.0;
+constexpr double kMinSpatialAudioRotationHz = 0.02;
+constexpr double kMaxSpatialAudioRotationHz = 0.5;
+constexpr double kSpatialAudioDefaultAngleDeg = 30.0;
+constexpr double kSpatialAudioDefaultHeadphoneRoom = 35.0;
+constexpr double kSpatialAudioDefaultRotateRoom = 45.0;
+constexpr double kSpatialAudioDefaultMix = 100.0;
+constexpr double kSpatialAudioDefaultWidth = 50.0;
+constexpr double kSpatialAudioDefaultRotationHz = 0.08;
 constexpr auto kExciterModuleId = "exciter";
+
+QString spatialAudioModeOrDefault(const QString &mode) {
+  return mode == QLatin1String("speakers") || mode == QLatin1String("rotate") ? mode : QStringLiteral("headphone");
+}
 constexpr auto kLevellingModuleId = "levelling";
 constexpr auto kNightModuleId = "night";
 constexpr auto kDialogueModuleId = "dialogue";
@@ -228,6 +247,7 @@ const QStringList &moduleEnableIds() {
   static const QStringList ids{
       QStringLiteral("reverb"), QStringLiteral("compressor"), QStringLiteral("limiter"),
       QStringLiteral("bassboost"), QStringLiteral("autogain"), QStringLiteral("crossfeed"),
+      QStringLiteral("spatialaudio"),
       QStringLiteral("exciter"), QStringLiteral("levelling"),
       QStringLiteral("night"), QStringLiteral("dialogue"), QStringLiteral("loudness"),
       QStringLiteral("parametric"),
@@ -323,6 +343,8 @@ WebAudioEffectsController::WebAudioEffectsController(QObject *parent, bool persi
   modules_[LimiterModule].relativePath = DALINIRA_WEB_LIMITER_DALI_MODULE_RELATIVE_PATH;
   modules_[BassEnhancerModule].relativePath = DALINIRA_WEB_BASS_ENHANCER_DALI_MODULE_RELATIVE_PATH;
   modules_[AutoGainModule].relativePath = DALINIRA_WEB_AUTO_GAIN_DALI_MODULE_RELATIVE_PATH;
+  nativeReopenTimer_.setSingleShot(true);
+  connect(&nativeReopenTimer_, &QTimer::timeout, this, &WebAudioEffectsController::runNativeOutputReopen);
   persistTimer_.setSingleShot(true);
   persistTimer_.setInterval(180);
   connect(&persistTimer_, &QTimer::timeout, this, &WebAudioEffectsController::persist);
@@ -450,6 +472,26 @@ WebAudioEffectsController::WebAudioEffectsController(QObject *parent, bool persi
   crossfeedCutoffHz_ = finiteClamped(
       settings.value(QStringLiteral("audioEffects/web/crossfeed/cutoffHz"), 700.0).toDouble(),
       kMinCrossfeedCutoffHz, kMaxCrossfeedCutoffHz, 700.0);
+  spatialAudioMode_ = spatialAudioModeOrDefault(
+      settings.value(QStringLiteral("audioEffects/web/spatialAudio/mode"), QStringLiteral("headphone")).toString());
+  spatialAudioAngleDeg_ = finiteClamped(
+      settings.value(QStringLiteral("audioEffects/web/spatialAudio/angleDeg"), kSpatialAudioDefaultAngleDeg).toDouble(),
+      kMinSpatialAudioAngleDeg, kMaxSpatialAudioAngleDeg, kSpatialAudioDefaultAngleDeg);
+  spatialAudioHeadphoneRoomPercent_ = finiteClamped(
+      settings.value(QStringLiteral("audioEffects/web/spatialAudio/headphoneRoomPercent"), kSpatialAudioDefaultHeadphoneRoom).toDouble(),
+      0.0, 100.0, kSpatialAudioDefaultHeadphoneRoom);
+  spatialAudioRotateRoomPercent_ = finiteClamped(
+      settings.value(QStringLiteral("audioEffects/web/spatialAudio/rotateRoomPercent"), kSpatialAudioDefaultRotateRoom).toDouble(),
+      0.0, 100.0, kSpatialAudioDefaultRotateRoom);
+  spatialAudioMixPercent_ = finiteClamped(
+      settings.value(QStringLiteral("audioEffects/web/spatialAudio/mixPercent"), kSpatialAudioDefaultMix).toDouble(),
+      0.0, 100.0, kSpatialAudioDefaultMix);
+  spatialAudioWidthPercent_ = finiteClamped(
+      settings.value(QStringLiteral("audioEffects/web/spatialAudio/widthPercent"), kSpatialAudioDefaultWidth).toDouble(),
+      0.0, 100.0, kSpatialAudioDefaultWidth);
+  spatialAudioRotationHz_ = finiteClamped(
+      settings.value(QStringLiteral("audioEffects/web/spatialAudio/rotationHz"), kSpatialAudioDefaultRotationHz).toDouble(),
+      kMinSpatialAudioRotationHz, kMaxSpatialAudioRotationHz, kSpatialAudioDefaultRotationHz);
   exciterAmountPercent_ = finiteClamped(
       settings.value(QStringLiteral("audioEffects/web/exciter/amountPercent"), 40.0).toDouble(),
       kMinExciterPercent, kMaxExciterPercent, 40.0);
@@ -559,6 +601,10 @@ bool WebAudioEffectsController::autoGainEnabled() const {
   return moduleEnabled(QLatin1String(kAutoGainModuleId));
 }
 
+bool WebAudioEffectsController::spatialAudioEnabled() const {
+  return moduleEnabled(QLatin1String(kSpatialAudioModuleId));
+}
+
 bool WebAudioEffectsController::crossfeedEnabled() const {
   return moduleEnabled(QLatin1String(kCrossfeedModuleId));
 }
@@ -613,9 +659,28 @@ void WebAudioEffectsController::registerPage(const Page &page, const QUrl &initi
     qInfo().noquote() << "[AUDIO] page registered:" << object << "engine-view";
   }
   updateAudioPolicyForPage(page, initialUrl.isEmpty() ? pageUrl(page) : initialUrl);
+  if (page.engine && page.engine->isAudible()) {
+    activeAudiblePage_ = object;
+    activeAudibleUrl_ = initialUrl.isEmpty() ? pageUrl(page) : initialUrl;
+    if (isNativePipeWireActive()) syncNativePipeWireParams();
+  }
   connect(object, &QObject::destroyed, this, [this, object] {
     bootstrapPages_.remove(object);
-    prunePages();
+    const bool wasActiveAudible = (activeAudiblePage_ == object);
+    pages_.erase(std::remove_if(pages_.begin(), pages_.end(), [object](const Page &page) {
+      return page.object.isNull() || page.object == object;
+    }), pages_.end());
+    if (wasActiveAudible) {
+      activeAudiblePage_.clear();
+      activeAudibleUrl_.clear();
+      // Defer sibling inspection until after QObject::destroyed / window
+      // teardown completes so no half-destroyed EngineView is ever dereferenced.
+      QTimer::singleShot(0, this, [this] {
+        prunePages();
+        refreshActiveAudibleUrl();
+        if (isNativePipeWireActive()) syncNativePipeWireParams();
+      });
+    }
   });
   const auto onLoadFinished = [this, object](bool ok) {
     if (!ok || !enabled_) return;
@@ -623,7 +688,14 @@ void WebAudioEffectsController::registerPage(const Page &page, const QUrl &initi
     if (const Page *known = findPage(object)) applyToPage(*known);
   };
   const auto onUrlChanged = [this, object](const QUrl &url) {
-    if (const Page *known = findPage(object)) updateAudioPolicyForPage(*known, url);
+    if (const Page *known = findPage(object)) {
+      updateAudioPolicyForPage(*known, url);
+      if (activeAudiblePage_ == object || (known->engine && known->engine->isAudible())) {
+        activeAudiblePage_ = object;
+        activeAudibleUrl_ = url;
+        if (isNativePipeWireActive()) syncNativePipeWireParams();
+      }
+    }
   };
   // A page that starts producing sound gets its parameters again from the
   // browser: that may start the page's AudioContext, so media that is already
@@ -633,9 +705,16 @@ void WebAudioEffectsController::registerPage(const Page &page, const QUrl &initi
     if (qEnvironmentVariableIsSet("DALINIRA_AUDIO_EFFECTS_TRACE")) {
       qInfo().noquote() << "[DaliNira DSP] page audible:" << audible << object;
     }
-    if (!audible || !enabled_) return;
     const Page *known = findPage(object);
-    if (!known) return;
+    if (audible && known) {
+      activeAudiblePage_ = object;
+      activeAudibleUrl_ = pageUrl(*known);
+      if (isNativePipeWireActive()) syncNativePipeWireParams();
+    } else if (!audible && activeAudiblePage_ == object) {
+      refreshActiveAudibleUrl();
+      if (isNativePipeWireActive()) syncNativePipeWireParams();
+    }
+    if (!audible || !enabled_ || !known) return;
     applyToPage(*known);
     // The first response can precede asynchronous AudioContext startup and
     // attachment. Read back once after startup, without polling or forcing a
@@ -664,9 +743,16 @@ void WebAudioEffectsController::unregisterPage(const QObject *object) {
   if (!object) return;
   disconnect(object, nullptr, this, nullptr);
   bootstrapPages_.remove(object);
+  const bool wasActiveAudible = (activeAudiblePage_ == object);
   pages_.erase(std::remove_if(pages_.begin(), pages_.end(), [object](const Page &page) {
     return page.object.isNull() || page.object == object;
   }), pages_.end());
+  if (wasActiveAudible) {
+    activeAudiblePage_.clear();
+    activeAudibleUrl_.clear();
+    refreshActiveAudibleUrl();
+    if (isNativePipeWireActive()) syncNativePipeWireParams();
+  }
 }
 
 const WebAudioEffectsController::Page *WebAudioEffectsController::findPage(const QObject *object) const {
@@ -1372,6 +1458,76 @@ void WebAudioEffectsController::setCrossfeedCutoffHz(double value) {
   scheduleCrossfeedStateChange();
 }
 
+void WebAudioEffectsController::setSpatialAudioEnabled(bool enabled) {
+  setModuleEnabled(QLatin1String(kSpatialAudioModuleId), enabled);
+}
+
+void WebAudioEffectsController::scheduleSpatialAudioStateChange() {
+  schedulePersist();
+  scheduleApply();
+  emit stateChanged();
+}
+
+void WebAudioEffectsController::setSpatialAudioMode(const QString &mode) {
+  const QString next = spatialAudioModeOrDefault(mode);
+  if (spatialAudioMode_ == next) return;
+  spatialAudioMode_ = next;
+  scheduleSpatialAudioStateChange();
+}
+
+void WebAudioEffectsController::setSpatialAudioAngleDeg(double value) {
+  const double next = finiteClamped(value, kMinSpatialAudioAngleDeg, kMaxSpatialAudioAngleDeg, kSpatialAudioDefaultAngleDeg);
+  if (qFuzzyCompare(spatialAudioAngleDeg_, next)) return;
+  spatialAudioAngleDeg_ = next;
+  scheduleSpatialAudioStateChange();
+}
+
+void WebAudioEffectsController::setSpatialAudioHeadphoneRoomPercent(double value) {
+  const double next = finiteClamped(value, 0.0, 100.0, kSpatialAudioDefaultHeadphoneRoom);
+  if (qFuzzyCompare(spatialAudioHeadphoneRoomPercent_ + 1.0, next + 1.0)) return;
+  spatialAudioHeadphoneRoomPercent_ = next;
+  scheduleSpatialAudioStateChange();
+}
+
+void WebAudioEffectsController::setSpatialAudioRotateRoomPercent(double value) {
+  const double next = finiteClamped(value, 0.0, 100.0, kSpatialAudioDefaultRotateRoom);
+  if (qFuzzyCompare(spatialAudioRotateRoomPercent_ + 1.0, next + 1.0)) return;
+  spatialAudioRotateRoomPercent_ = next;
+  scheduleSpatialAudioStateChange();
+}
+
+void WebAudioEffectsController::setSpatialAudioMixPercent(double value) {
+  const double next = finiteClamped(value, 0.0, 100.0, kSpatialAudioDefaultMix);
+  if (qFuzzyCompare(spatialAudioMixPercent_ + 1.0, next + 1.0)) return;
+  spatialAudioMixPercent_ = next;
+  scheduleSpatialAudioStateChange();
+}
+
+void WebAudioEffectsController::setSpatialAudioWidthPercent(double value) {
+  const double next = finiteClamped(value, 0.0, 100.0, kSpatialAudioDefaultWidth);
+  if (qFuzzyCompare(spatialAudioWidthPercent_ + 1.0, next + 1.0)) return;
+  spatialAudioWidthPercent_ = next;
+  scheduleSpatialAudioStateChange();
+}
+
+void WebAudioEffectsController::setSpatialAudioRotationHz(double value) {
+  const double next = finiteClamped(value, kMinSpatialAudioRotationHz, kMaxSpatialAudioRotationHz, kSpatialAudioDefaultRotationHz);
+  if (qFuzzyCompare(spatialAudioRotationHz_, next)) return;
+  spatialAudioRotationHz_ = next;
+  scheduleSpatialAudioStateChange();
+}
+
+void WebAudioEffectsController::resetSpatialAudio() {
+  // Reset owns the mode and values, not whether spatial audio is switched on.
+  setSpatialAudioMode(QStringLiteral("headphone"));
+  setSpatialAudioAngleDeg(kSpatialAudioDefaultAngleDeg);
+  setSpatialAudioHeadphoneRoomPercent(kSpatialAudioDefaultHeadphoneRoom);
+  setSpatialAudioRotateRoomPercent(kSpatialAudioDefaultRotateRoom);
+  setSpatialAudioMixPercent(kSpatialAudioDefaultMix);
+  setSpatialAudioWidthPercent(kSpatialAudioDefaultWidth);
+  setSpatialAudioRotationHz(kSpatialAudioDefaultRotationHz);
+}
+
 void WebAudioEffectsController::resetCrossfeed() {
   // Reset owns only the crossfeed values, not whether it is switched on.
   setCrossfeedLevelPercent(30.0);
@@ -1649,6 +1805,14 @@ void WebAudioEffectsController::resetExciter() {
 }
 
 void WebAudioEffectsController::applyToAllWebViews() {
+  // Native mode, not "connected": while the bridge is down pages must still
+  // get no Web Audio graph; reconnected() re-sends the parameters.
+  if (isNativePipeWireMode()) {
+    pendingEqualizerBands_.clear();
+    forceFullReapply_ = false;
+    if (isNativePipeWireActive()) syncNativePipeWireParams();
+    return;
+  }
   prunePages();
   for (const Page &page : std::as_const(pages_))
     if (page.engine) page.engine->configureAudioBootstrap(audioConfiguration(true, pageUrl(page)),
@@ -1712,6 +1876,13 @@ void WebAudioEffectsController::persist() {
   settings.setValue(QStringLiteral("audioEffects/web/crossfeed/levelPercent"), crossfeedLevelPercent_);
   settings.setValue(QStringLiteral("audioEffects/web/crossfeed/delayMs"), crossfeedDelayMs_);
   settings.setValue(QStringLiteral("audioEffects/web/crossfeed/cutoffHz"), crossfeedCutoffHz_);
+  settings.setValue(QStringLiteral("audioEffects/web/spatialAudio/mode"), spatialAudioMode_);
+  settings.setValue(QStringLiteral("audioEffects/web/spatialAudio/angleDeg"), spatialAudioAngleDeg_);
+  settings.setValue(QStringLiteral("audioEffects/web/spatialAudio/headphoneRoomPercent"), spatialAudioHeadphoneRoomPercent_);
+  settings.setValue(QStringLiteral("audioEffects/web/spatialAudio/rotateRoomPercent"), spatialAudioRotateRoomPercent_);
+  settings.setValue(QStringLiteral("audioEffects/web/spatialAudio/mixPercent"), spatialAudioMixPercent_);
+  settings.setValue(QStringLiteral("audioEffects/web/spatialAudio/widthPercent"), spatialAudioWidthPercent_);
+  settings.setValue(QStringLiteral("audioEffects/web/spatialAudio/rotationHz"), spatialAudioRotationHz_);
   settings.setValue(QStringLiteral("audioEffects/web/exciter/amountPercent"), exciterAmountPercent_);
   settings.setValue(QStringLiteral("audioEffects/web/exciter/frequencyHz"), exciterFrequencyHz_);
   settings.setValue(QStringLiteral("audioEffects/web/exciter/mixPercent"), exciterMixPercent_);
@@ -1845,6 +2016,16 @@ QJsonObject WebAudioEffectsController::audioConfiguration(bool bootstrap, const 
       {QStringLiteral("delayMs"), crossfeedDelayMs_},
       {QStringLiteral("cutoffHz"), crossfeedCutoffHz_},
   };
+  const QJsonObject spatialAudioConfig{
+      {QStringLiteral("enabled"), spatialAudioEnabled()},
+      {QStringLiteral("mode"), spatialAudioMode_},
+      {QStringLiteral("angleDeg"), spatialAudioAngleDeg_},
+      {QStringLiteral("headphoneRoomPercent"), spatialAudioHeadphoneRoomPercent_},
+      {QStringLiteral("rotateRoomPercent"), spatialAudioRotateRoomPercent_},
+      {QStringLiteral("mixPercent"), spatialAudioMixPercent_},
+      {QStringLiteral("widthPercent"), spatialAudioWidthPercent_},
+      {QStringLiteral("rotationHz"), spatialAudioRotationHz_},
+  };
   const QJsonObject exciterConfig{
       {QStringLiteral("enabled"), exciterEnabled()},
       {QStringLiteral("amountPercent"), exciterAmountPercent_},
@@ -1893,7 +2074,7 @@ QJsonObject WebAudioEffectsController::audioConfiguration(bool bootstrap, const 
     {"bassEnhancer", bassEnhancerConfig}, {"autoGain", autoGainConfig}, {"crossfeed", crossfeedConfig},
     {"exciter", exciterConfig}, {"levelling", levellingConfig},
     {"night", nightConfig}, {"dialogue", dialogueConfig}, {"loudness", loudnessConfig},
-    {"parametric", parametricConfig},
+    {"parametric", parametricConfig}, {"spatialAudio", spatialAudioConfig},
     {"policyMode", policyModeStr}, {"panelVisible", panelVisible_}, {"activeSubpanel", activeSubpanelId_},
     // Only a page of a user-added site is told its own hostname; the host
     // compares it with the document. The list of sites never leaves here.
@@ -1901,6 +2082,12 @@ QJsonObject WebAudioEffectsController::audioConfiguration(bool bootstrap, const 
         ? QString() : dalinira::audio::audioPageHost(pageUrl)}};
   // A site profile decides levelling and dialogue clarity, or switches every
   // effect off there. It never switches the master on or edits a setting.
+  if (isNativePipeWireMode()) {
+    // Native PipeWire DSP processes all normal Gecko audio; keep Web Audio
+    // bypassed in-page to prevent double-EQ.
+    config.insert(QStringLiteral("enabled"), false);
+    return config;
+  }
   const QString profile = siteProfile(siteIdFor(pageUrl));
   if (profile == QLatin1String("off")) {
     config.insert(QStringLiteral("enabled"), false);
@@ -1958,7 +2145,8 @@ QString WebAudioEffectsController::parameterUpdateScript(const QUrl &pageUrl) co
       night: %24,
       dialogue: %25,
       loudness: %26,
-      parametric: %27
+      parametric: %27,
+      spatialAudio: %28
     };
     const root = window.__DALINIRA_WEB_DALI_OUTPUT__;
     if (!root || !root.processMedia) {
@@ -2006,7 +2194,8 @@ QString WebAudioEffectsController::parameterUpdateScript(const QUrl &pageUrl) co
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("night")).toObject()).toJson(QJsonDocument::Compact)))
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("dialogue")).toObject()).toJson(QJsonDocument::Compact)))
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("loudness")).toObject()).toJson(QJsonDocument::Compact)))
-      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("parametric")).toObject()).toJson(QJsonDocument::Compact)));
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("parametric")).toObject()).toJson(QJsonDocument::Compact)))
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("spatialAudio")).toObject()).toJson(QJsonDocument::Compact)));
 }
 
 QString WebAudioEffectsController::equalizerBandUpdateScript(int index) const {
@@ -2117,7 +2306,8 @@ QString WebAudioEffectsController::buildInjectionScript(const QUrl &pageUrl) con
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("night")).toObject()).toJson(QJsonDocument::Compact)))
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("dialogue")).toObject()).toJson(QJsonDocument::Compact)))
       .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("loudness")).toObject()).toJson(QJsonDocument::Compact)))
-      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("parametric")).toObject()).toJson(QJsonDocument::Compact)));
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("parametric")).toObject()).toJson(QJsonDocument::Compact)))
+      .arg(QString::fromUtf8(QJsonDocument(config.value(QStringLiteral("spatialAudio")).toObject()).toJson(QJsonDocument::Compact)));
 }
 
 namespace {
@@ -2149,6 +2339,16 @@ QString reductionMeterScript(bool limiter) {
 void WebAudioEffectsController::requestPlatformReduction(dalinira::engine::EngineView *view, bool limiter,
                                                         std::function<void(double, bool)> done) {
   if (!done) return;
+  if (isNativePipeWireMode()) {
+    const bool moduleOn = limiter ? limiterEnabled() : compressorEnabled();
+    const bool streaming = enabled_ && moduleOn && nativePipeWireBridge_->isStreaming();
+    const double val = streaming
+        ? static_cast<double>(limiter ? nativePipeWireBridge_->limiterReductionDb()
+                                      : nativePipeWireBridge_->compressorReductionDb())
+        : 0.0;
+    done(val, streaming);
+    return;
+  }
   const Page *page = findPage(view);
   if (!enabled_ || !(limiter ? limiterEnabled() : compressorEnabled()) ||
       !page || !pageAlive(*page) || !page->object->property("dalinira-audio-graph-active").toBool()) {
@@ -2166,6 +2366,13 @@ void WebAudioEffectsController::requestPlatformReduction(dalinira::engine::Engin
 }
 
 void WebAudioEffectsController::requestCompressorGainReduction() {
+  if (isNativePipeWireMode()) {
+    if (!panelVisible_ || !compressorEnabled()) return;
+    const bool streaming = nativePipeWireBridge_->isStreaming() && enabled_;
+    emit compressorGainReductionChanged(
+        streaming ? static_cast<double>(nativePipeWireBridge_->compressorReductionDb()) : 0.0, streaming);
+    return;
+  }
   if (compressorMeterRequestPending_ || !panelVisible_ || !compressorEnabled()) return;
   prunePages();
   QVector<Page> liveViews;
@@ -2208,6 +2415,13 @@ void WebAudioEffectsController::requestCompressorGainReduction() {
 }
 
 void WebAudioEffectsController::requestLimiterReduction() {
+  if (isNativePipeWireMode()) {
+    if (!panelVisible_ || !limiterEnabled()) return;
+    const bool streaming = nativePipeWireBridge_->isStreaming() && enabled_;
+    emit limiterReductionChanged(
+        streaming ? static_cast<double>(nativePipeWireBridge_->limiterReductionDb()) : 0.0, streaming);
+    return;
+  }
   if (limiterMeterRequestPending_ || !panelVisible_ || !limiterEnabled()) return;
   prunePages();
   QVector<Page> liveViews;
@@ -2266,6 +2480,7 @@ void WebAudioEffectsController::markGraphState(const QPointer<QObject> &object, 
 }
 
 void WebAudioEffectsController::applyToPage(const Page &page) {
+  if (isNativePipeWireMode()) return;
   if (!pageAlive(page)) return;
   QObject *object = page.object;
   const QUrl url = pageUrl(page);
@@ -2310,6 +2525,7 @@ void WebAudioEffectsController::applyToPage(const Page &page) {
 }
 
 void WebAudioEffectsController::applyEqualizerBandToPage(const Page &page, int index) {
+  if (isNativePipeWireMode()) return;
   if (index < 0 || index >= equalizerBands_.size()) return;
   if (!pageAlive(page) || !isAudioEligibleView(page.object, pageUrl(page))) return;
   if (!page.object->property("dalinira-audio-graph-active").toBool()) return;
@@ -2328,6 +2544,7 @@ void WebAudioEffectsController::updateAudioPolicyForPage(const Page &page, const
 }
 
 void WebAudioEffectsController::bootstrapPage(const Page &page) {
+  if (isNativePipeWireMode()) return;
   if (!pageAlive(page) || bootstrapPages_.contains(page.object)) return;
   if (!isAudioEligibleView(page.object, pageUrl(page))) return;
   if (siteProfile(siteIdFor(pageUrl(page))) == QLatin1String("off")) return;
@@ -2401,6 +2618,232 @@ void WebAudioEffectsController::updateStatusFromResult(const QVariant &result) {
   const bool changed = status_.enabled != next.enabled || status_.engineAvailable != next.engineAvailable
       || status_.attachedMediaCount != next.attachedMediaCount || status_.sampleRates != next.sampleRates
       || status_.detail != next.detail;
+  if (!changed) return;
+  status_ = next;
+  emit statusChanged(status_);
+}
+
+bool WebAudioEffectsController::isNativePipeWireActive() const {
+  return nativePipeWireBridge_ && nativePipeWireBridge_->isActive();
+}
+
+bool WebAudioEffectsController::isNativePipeWireMode() const {
+  return !nativePipeWireBridge_.isNull();
+}
+
+void WebAudioEffectsController::showNativeReconnectingStatus() {
+  nativeReopenTimer_.stop();  // the sink is gone again; reconnected() restarts it
+  Status next;
+  next.engineAvailable = true;
+  next.enabled = enabled_;
+  next.attachedMediaCount = 0;
+  next.detailKey = QStringLiteral("audio.status_native_reconnecting");
+  next.detail = I18n::text(next.detailKey);
+  status_ = next;
+  emit statusChanged(status_);
+}
+
+void WebAudioEffectsController::scheduleNativeOutputReopen() {
+  // Gecko does not reopen an output stream it lost when PipeWire restarted,
+  // and a reopen right after the restart can stay silent. Ask the tabs on a
+  // schedule until audio reaches the sink; the engine acts only on a playing
+  // tab. A new loss stops the schedule (showNativeReconnectingStatus).
+  nativeReopenAttempt_ = 0;
+  nativeReopenTimer_.start(dalinira::audio::pipewire_recovery::reopenOutputDelayMs(0));
+}
+
+void WebAudioEffectsController::runNativeOutputReopen() {
+  if (!isNativePipeWireActive() || !nativePipeWireBridge_) return;
+  static const bool trace = qEnvironmentVariableIsSet("DALINIRA_AUDIO_EFFECTS_TRACE");
+  if (nativePipeWireBridge_->hasLinkedInput()) {
+    if (trace) qInfo().noquote() << "[DaliNira DSP] audio reaches the effects sink again";
+    return;
+  }
+  if (trace) qInfo().noquote() << "[DaliNira DSP] no audio in the effects sink; reopen attempt" << nativeReopenAttempt_ + 1;
+  for (const Page &page : std::as_const(pages_)) {
+    if (page.engine) page.engine->reopenAudioOutput();
+  }
+  const int next = dalinira::audio::pipewire_recovery::reopenOutputDelayMs(++nativeReopenAttempt_);
+  if (next >= 0) nativeReopenTimer_.start(next);
+}
+
+void WebAudioEffectsController::attachNativePipeWireBridge(dalinira::audio::PipeWireAudioBridge *bridge) {
+  if (!bridge || !bridge->isActive()) return;
+  nativePipeWireBridge_ = bridge;
+  connect(this, &WebAudioEffectsController::stateChanged, this,
+          &WebAudioEffectsController::syncNativePipeWireParams, Qt::UniqueConnection);
+  connect(bridge, &dalinira::audio::PipeWireAudioBridge::streamingChanged, this,
+          &WebAudioEffectsController::updateNativePipeWireStatus, Qt::UniqueConnection);
+  // PipeWire restarted: the bridge rebuilds itself; until then say so, and
+  // afterwards the rebuilt DSP gets every parameter again, and the tabs reopen
+  // the audio output they lost.
+  connect(bridge, &dalinira::audio::PipeWireAudioBridge::connectionLost, this,
+          &WebAudioEffectsController::showNativeReconnectingStatus, Qt::UniqueConnection);
+  connect(bridge, &dalinira::audio::PipeWireAudioBridge::reconnected, this,
+          &WebAudioEffectsController::syncNativePipeWireParams, Qt::UniqueConnection);
+  connect(bridge, &dalinira::audio::PipeWireAudioBridge::reconnected, this,
+          &WebAudioEffectsController::scheduleNativeOutputReopen, Qt::UniqueConnection);
+  syncNativePipeWireParams();
+  updateNativePipeWireStatus(bridge->isStreaming(), bridge->sampleRate());
+}
+
+dalinira::audio::AudioDspParams WebAudioEffectsController::buildDspParams() const {
+  dalinira::audio::AudioDspParams p;
+  p.enabled = enabled_;
+  p.preampDb = static_cast<float>(preampDb_);
+  for (std::size_t i = 0; i < dalinira::audio::AudioDspParams::kEqBandCount &&
+                          static_cast<int>(i) < equalizerBands_.size(); ++i) {
+    p.eqBandsDb[i] = static_cast<float>(equalizerBands_[static_cast<int>(i)]);
+  }
+  p.bassDb = static_cast<float>(bassDb_);
+  p.midDb = static_cast<float>(midDb_);
+  p.trebleDb = static_cast<float>(trebleDb_);
+  p.stereoExpanderPercent = static_cast<float>(stereoExpanderPercent_);
+  p.balance = static_cast<float>(balance_);
+
+  p.parametricEnabled = parametricEnabled();
+  for (std::size_t i = 0; i < dalinira::audio::AudioDspParams::kParametricBandCount; ++i) {
+    p.parametricBands[i].type = parametricBands_[i].type;
+    p.parametricBands[i].freqHz = static_cast<float>(parametricBands_[i].freqHz);
+    p.parametricBands[i].gainDb = static_cast<float>(parametricBands_[i].gainDb);
+    p.parametricBands[i].q = static_cast<float>(parametricBands_[i].q);
+  }
+
+  p.bassEnhancerEnabled = bassEnhancerEnabled();
+  p.bassEnhancerFreqHz = static_cast<float>(bassEnhancerFrequencyHz_);
+  p.bassEnhancerGainDb = static_cast<float>(bassEnhancerGainDb_);
+  p.bassEnhancerHarmonicsPercent = static_cast<float>(bassEnhancerHarmonicsPercent_);
+  p.bassEnhancerWidth = static_cast<float>(bassEnhancerWidth_);
+  p.bassEnhancerMixPercent = static_cast<float>(bassEnhancerMixPercent_);
+  p.bassEnhancerDeep = bassEnhancerDeep_;
+
+  p.exciterEnabled = exciterEnabled();
+  p.exciterFreqHz = static_cast<float>(exciterFrequencyHz_);
+  p.exciterAmountPercent = static_cast<float>(exciterAmountPercent_);
+  p.exciterMixPercent = static_cast<float>(exciterMixPercent_);
+
+  p.crossfeedEnabled = crossfeedEnabled();
+  p.crossfeedLevelPercent = static_cast<float>(crossfeedLevelPercent_);
+  p.crossfeedDelayMs = static_cast<float>(crossfeedDelayMs_);
+  p.crossfeedCutoffHz = static_cast<float>(crossfeedCutoffHz_);
+
+  p.spatialAudio.enabled = spatialAudioEnabled();
+  p.spatialAudio.mode = spatialAudioMode_ == QLatin1String("speakers") ? dalinira::audio::SpatialAudioMode::Speakers
+                        : spatialAudioMode_ == QLatin1String("rotate") ? dalinira::audio::SpatialAudioMode::Rotate
+                                                                       : dalinira::audio::SpatialAudioMode::Headphone;
+  p.spatialAudio.angleDeg = static_cast<float>(spatialAudioAngleDeg_);
+  p.spatialAudio.headphoneRoomPercent = static_cast<float>(spatialAudioHeadphoneRoomPercent_);
+  p.spatialAudio.rotateRoomPercent = static_cast<float>(spatialAudioRotateRoomPercent_);
+  p.spatialAudio.mixPercent = static_cast<float>(spatialAudioMixPercent_);
+  p.spatialAudio.widthPercent = static_cast<float>(spatialAudioWidthPercent_);
+  p.spatialAudio.rotationHz = static_cast<float>(spatialAudioRotationHz_);
+
+  p.reverbEnabled = reverbEnabled();
+  p.reverbRoomSizeMs = static_cast<float>(reverbRoomSizeMs_);
+  p.reverbDamping = static_cast<float>(reverbDamping_);
+  p.reverbWetDryDb = static_cast<float>(reverbWetDryDb_);
+  p.reverbHfRatio = static_cast<float>(reverbHfRatio_);
+  p.reverbInputGainDb = static_cast<float>(reverbInputGainDb_);
+
+  p.compressorEnabled = compressorEnabled();
+  p.compressorThresholdDb = static_cast<float>(compressorThresholdDb_);
+  p.compressorRatio = static_cast<float>(compressorRatio_);
+  p.compressorAttackMs = static_cast<float>(compressorAttackMs_);
+  p.compressorReleaseMs = static_cast<float>(compressorReleaseMs_);
+  p.compressorMakeupDb = static_cast<float>(compressorMakeupDb_);
+  p.compressorKneeDb = static_cast<float>(compressorKneeDb_);
+
+  p.autoGainEnabled = autoGainEnabled();
+  p.autoGainTargetDbfs = static_cast<float>(autoGainTargetDbfs_);
+  p.autoGainMaxGainDb = static_cast<float>(autoGainMaxGainDb_);
+  p.autoGainSpeed = (autoGainSpeed_ == QLatin1String("slow")) ? 0
+                  : (autoGainSpeed_ == QLatin1String("fast")) ? 2 : 1;
+
+  p.levellingEnabled = levellingEnabled();
+  p.levellingTargetDb = static_cast<float>(levellingTargetDb_);
+  p.levellingMaxGainDb = static_cast<float>(levellingMaxGainDb_);
+
+  p.nightEnabled = nightEnabled();
+  p.nightStrengthPercent = static_cast<float>(nightStrengthPercent_);
+
+  p.loudnessEnabled = loudnessEnabled();
+  p.loudnessStrengthPercent = static_cast<float>(loudnessStrengthPercent_);
+
+  p.dialogueEnabled = dialogueEnabled();
+  p.dialogueStrengthPercent = static_cast<float>(dialogueStrengthPercent_);
+
+  p.limiterEnabled = limiterEnabled();
+  p.limiterCeilingDb = static_cast<float>(limiterCeilingDb_);
+  p.limiterReleaseMs = static_cast<float>(limiterReleaseMs_);
+  p.limiterLookaheadMs = static_cast<float>(limiterLookaheadMs_);
+  p.limiterGainDb = static_cast<float>(limiterGainDb_);
+
+  // Apply per-site profile for the currently audible tab (matching audioConfiguration()).
+  if (!activeAudibleUrl_.isEmpty()) {
+    const QString profile = siteProfile(siteIdFor(activeAudibleUrl_));
+    if (profile == QLatin1String("off")) {
+      p.enabled = false;
+    } else if (profile != QLatin1String("general")) {
+      p.levellingEnabled = (profile != QLatin1String("film"));
+      p.dialogueEnabled = (profile != QLatin1String("music"));
+    }
+  }
+  return p;
+}
+
+#ifdef DALINIRA_PIPEWIRE_TEST_HOOKS
+dalinira::audio::AudioDspParams WebAudioEffectsController::nativeDspParamsForTest() const {
+  return buildDspParams();
+}
+bool WebAudioEffectsController::nativeReopenPendingForTest() const { return nativeReopenTimer_.isActive(); }
+int WebAudioEffectsController::nativeReopenIntervalForTest() const { return nativeReopenTimer_.interval(); }
+void WebAudioEffectsController::fireNativeReopenForTest() {
+  nativeReopenTimer_.stop();
+  runNativeOutputReopen();
+}
+#endif
+
+void WebAudioEffectsController::refreshActiveAudibleUrl() {
+  // With no audible tab left, no site profile applies: the old site's must
+  // not carry over to the next stream.
+  activeAudiblePage_.clear();
+  activeAudibleUrl_.clear();
+  for (const Page &page : std::as_const(pages_)) {
+    if (page.object && page.engine && page.engine->isAudible()) {
+      activeAudiblePage_ = page.object;
+      activeAudibleUrl_ = pageUrl(page);
+      return;
+    }
+  }
+}
+
+void WebAudioEffectsController::syncNativePipeWireParams() {
+  if (!isNativePipeWireActive()) return;
+  nativePipeWireBridge_->updateParams(buildDspParams());
+  updateNativePipeWireStatus(nativePipeWireBridge_->isStreaming(), nativePipeWireBridge_->sampleRate());
+}
+
+void WebAudioEffectsController::updateNativePipeWireStatus(bool streaming, int sampleRate) {
+  if (!isNativePipeWireActive()) return;
+  Status next;
+  next.engineAvailable = true;
+  next.enabled = enabled_;
+  next.attachedMediaCount = streaming ? 1 : 0;
+  if (sampleRate > 0) next.sampleRates = {sampleRate};
+  if (!enabled_) {
+    next.detail = I18n::text(QStringLiteral("audio.status_bypassed"));
+    next.detailKey = QStringLiteral("audio.status_bypassed");
+  } else if (streaming) {
+    next.detail = I18n::text(QStringLiteral("audio.status_attached")).arg(1);
+    next.detailKey = QStringLiteral("audio.status_attached");
+    next.detailArgs = {QStringLiteral("1")};
+  } else {
+    next.detail = I18n::text(QStringLiteral("audio.status_no_media"));
+    next.detailKey = QStringLiteral("audio.status_no_media");
+  }
+  const bool changed = status_.enabled != next.enabled || status_.engineAvailable != next.engineAvailable
+      || status_.attachedMediaCount != next.attachedMediaCount || status_.sampleRates != next.sampleRates
+      || status_.detail != next.detail || status_.hardFailure != next.hardFailure;
   if (!changed) return;
   status_ = next;
   emit statusChanged(status_);

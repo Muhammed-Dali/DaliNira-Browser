@@ -37,14 +37,14 @@ audio_slots = {1:'modules.outputSource',2:'modules.eqSource',3:'config.enabled',
  12:'modules.compressorSource',13:'config.balance',14:'config.spatialActive',15:'modules.limiterSource',16:'config.reverb',
  17:'modules.bassEnhancerSource',18:'config.compressor',19:'modules.autoGainSource',20:'config.limiter',21:'config.bassEnhancer',
  22:'config.autoGain',23:'config.policyMode',24:'config.panelVisible',25:'config.activeSubpanel',
- 26:'Object.assign(module.exports, modules.output);',27:'policyDomains',28:'authorizedLocalPlayer',29:'config.crossfeed',30:'config.exciter',31:'config.levelling',32:'config.night',33:'config.dialogue',34:'config.loudness',35:'config.parametric'}
+ 26:'Object.assign(module.exports, modules.output);',27:'policyDomains',28:'authorizedLocalPlayer',29:'config.crossfeed',30:'config.exciter',31:'config.levelling',32:'config.night',33:'config.dialogue',34:'config.loudness',35:'config.parametric',36:'config.spatialAudio'}
 if {int(x) for x in re.findall(r'%([1-9][0-9]*)',audio_template)} != set(audio_slots):
  raise ValueError('audio runtime template slots changed')
 audio_template = audio_template.replace("'%23'", '%23').replace("'%25'", '%25')
 audio_body = re.sub(r'%([1-9][0-9]*)',lambda m:audio_slots[int(m[1])],audio_template)
 audio_runtime = 'export const AUDIO_DOMAINS = '+json.dumps(domains)+';\n'
 audio_runtime += 'export function createAudioRuntime(window, config, modules, policyDomains = AUDIO_DOMAINS, authorizedLocalPlayer = null) {\n'
-audio_runtime += 'const {document,location,URL,Node,GainNode,BiquadFilterNode,DynamicsCompressorNode,WaveShaperNode,DelayNode,ChannelSplitterNode,ChannelMergerNode,AnalyserNode,MutationObserver} = window;\n'
+audio_runtime += 'const {document,location,URL,Node,GainNode,BiquadFilterNode,DynamicsCompressorNode,WaveShaperNode,DelayNode,ConvolverNode,ChannelSplitterNode,ChannelMergerNode,AnalyserNode,MutationObserver} = window;\n'
 audio_runtime += 'const setTimeout = window.setTimeout.bind(window), clearTimeout = window.clearTimeout.bind(window);\n'
 audio_runtime += 'const setInterval = window.setInterval.bind(window), clearInterval = window.clearInterval.bind(window);\n'
 # The page's microtask queue, as the page world's own global.

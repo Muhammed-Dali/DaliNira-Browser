@@ -565,6 +565,8 @@ bool GeckoWaylandCompositor::start(const Options &options, QString *why) {
           });
 
   compositor_->create();
+  if (!QtBufferRegistry::useMonotonicClock(compositor_))
+    qWarning("gecko-wayland: event times stay on Qt's compositor clock; page animations may stutter");
   // Tighten socket permissions inside the 0700 private directory so jailed
   // launchers (TorNetworkJail::verifyOwnedPrivateUnixSocket) observe 0600.
   ::chmod(native.constData(), 0600);

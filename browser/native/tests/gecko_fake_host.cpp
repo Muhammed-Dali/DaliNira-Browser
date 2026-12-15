@@ -435,6 +435,8 @@ class FakeHost : public QObject {
       if (message.value("networkId").toString().endsWith(QLatin1Char('f')))
         return error(message, QStringLiteral("stale-document"));
       ack(message, tabId);
+    } else if (type == QLatin1String("stop_capture")) {
+      ack(message, tabId);
     } else if (type == QLatin1String("permission_response")) {
       // Requests come from the test (GeckoSessionTestAccess::receive); every
       // well-formed answer is acknowledged with what it decided.
@@ -442,9 +444,16 @@ class FakeHost : public QObject {
       if (permissionId.size() != 32 || !message.value(QStringLiteral("grant")).isBool() ||
           !message.value(QStringLiteral("remember")).isBool())
         return error(message, QStringLiteral("invalid-argument"));
-      send({{"type", "ack"}, {"command", "permission_response"}, {"requestId", message.value("requestId")},
-            {"tabId", tabId}, {"granted", message.value(QStringLiteral("grant")).toBool()},
-            {"remembered", message.value(QStringLiteral("remember")).toBool()}});
+      // Camera C2: the chosen device names, echoed so tests can read them.
+      QJsonObject ack{{"type", "ack"}, {"command", "permission_response"}, {"requestId", message.value("requestId")},
+                      {"tabId", tabId}, {"granted", message.value(QStringLiteral("grant")).toBool()},
+                      {"remembered", message.value(QStringLiteral("remember")).toBool()}};
+      for (const char *key : {"camera", "microphone"}) {
+        if (!message.contains(QLatin1String(key))) continue;
+        if (!message.value(QLatin1String(key)).isString()) return error(message, QStringLiteral("invalid-argument"));
+        ack.insert(QLatin1String(key), message.value(QLatin1String(key)));
+      }
+      send(ack);
     } else if (type == QLatin1String("test_context_menu") && qEnvironmentVariable("DNG_TEST_INPUT") == QLatin1String("1")) {
       // Tests only: the host's right-click report for this tab, any field
       // replaced or added (another tab, a stale document, a bad payload).

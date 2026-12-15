@@ -46,6 +46,7 @@ class TabStripWidget : public QWidget {
   void setTabIcon(int index, const QIcon &icon);
   void setTabPinned(int index, bool pinned);
   void setTabAudible(int index, bool audible);
+  void setTabRecording(int index, bool recording);
   // A sleeping tab (memory saver) is drawn with a faded favicon, a moon badge
   // and a muted title; activating it wakes the page.
   void setTabSleeping(int index, bool sleeping);
@@ -61,6 +62,7 @@ class TabStripWidget : public QWidget {
   QIcon tabIcon(int index) const;
   bool isTabPinned(int index) const;
   bool isTabAudible(int index) const;
+  bool isTabRecording(int index) const;
   bool isTabLoading(int index) const;
   uint64_t tabId(int index) const;
   QVariant tabData(int index) const;

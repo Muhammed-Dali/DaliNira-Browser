@@ -85,6 +85,12 @@ void SitePermissionPromptBubble::initializeUi() {
   promptTextLabel_->setWordWrap(true);
   mainLayout->addWidget(promptTextLabel_);
 
+  detailLabel_ = new QLabel(this);
+  detailLabel_->setObjectName(QStringLiteral("permission-detail-label"));
+  detailLabel_->setWordWrap(true);
+  detailLabel_->hide();
+  mainLayout->addWidget(detailLabel_);
+
   // Action buttons (Vertical stack)
   auto *buttonsLayout = new QVBoxLayout;
   buttonsLayout->setSpacing(7);
@@ -130,13 +136,26 @@ void SitePermissionPromptBubble::initializeUi() {
 }
 
 void SitePermissionPromptBubble::refreshAppearance() {
-  const bool light = qobject_cast<QGuiApplication *>(QCoreApplication::instance()) &&
-                     QGuiApplication::palette().color(QPalette::Window).lightness() >= 128;
+  const bool light = lightAppearance();
   if (auto *shadow = qobject_cast<QGraphicsDropShadowEffect *>(graphicsEffect())) {
     shadow->setColor(light ? QColor(15, 23, 42, 50) : QColor(0, 0, 0, 190));
   }
+  setStyleSheet(styleSheetFor(light, objectName()));
+}
+
+bool SitePermissionPromptBubble::lightAppearance() {
+  return qobject_cast<QGuiApplication *>(QCoreApplication::instance()) &&
+         QGuiApplication::palette().color(QPalette::Window).lightness() >= 128;
+}
+
+QString SitePermissionPromptBubble::displayHost(const QUrl &origin) { return formatOriginDisplay(origin); }
+
+// The prompt look (Camera C2's media prompt shares it): the frame named
+// `frameObjectName`, its header, text and the allow / block buttons.
+QString SitePermissionPromptBubble::styleSheetFor(bool light, const QString &frameObjectName) {
+  QString sheet;
   if (light) {
-    setStyleSheet(QStringLiteral(
+    sheet = QStringLiteral(
         "QFrame#site-permission-prompt-bubble {"
         "  background-color: #ffffff;"
         "  border: 1px solid #c7d1dc;"
@@ -153,7 +172,16 @@ void SitePermissionPromptBubble::refreshAppearance() {
         "  font-weight: 450;"
         "  color: #465769;"
         "  line-height: 1.4;"
-        "  padding: 4px 0 10px 0;"
+        "  padding: 4px 0 6px 0;"
+        "}"
+        "QLabel#permission-detail-label {"
+        "  font-size: 11px;"
+        "  color: #5b6d80;"
+        "  background-color: #f4f7fa;"
+        "  border: 1px solid #d9e2ec;"
+        "  border-radius: 7px;"
+        "  padding: 8px 10px;"
+        "  margin-bottom: 6px;"
         "}"
         "QToolButton#permission-close-btn {"
         "  background: transparent;"
@@ -217,9 +245,9 @@ void SitePermissionPromptBubble::refreshAppearance() {
         "QPushButton#permission-block-btn:focus {"
         "  border: 2px solid #b42318;"
         "}"
-    ));
+    );
   } else {
-    setStyleSheet(QStringLiteral(
+    sheet = QStringLiteral(
         "QFrame#site-permission-prompt-bubble {"
         "  background-color: #181f28;"
         "  border: 1px solid #2e3b49;"
@@ -236,7 +264,16 @@ void SitePermissionPromptBubble::refreshAppearance() {
         "  font-weight: 450;"
         "  color: #cbd7e4;"
         "  line-height: 1.4;"
-        "  padding: 4px 0 10px 0;"
+        "  padding: 4px 0 6px 0;"
+        "}"
+        "QLabel#permission-detail-label {"
+        "  font-size: 11px;"
+        "  color: #9cb0c6;"
+        "  background-color: #121821;"
+        "  border: 1px solid #293645;"
+        "  border-radius: 7px;"
+        "  padding: 8px 10px;"
+        "  margin-bottom: 6px;"
         "}"
         "QToolButton#permission-close-btn {"
         "  background: transparent;"
@@ -300,11 +337,12 @@ void SitePermissionPromptBubble::refreshAppearance() {
         "QPushButton#permission-block-btn:focus {"
         "  border: 2px solid #c7586e;"
         "}"
-    ));
+    );
   }
+  return sheet.replace(QStringLiteral("QFrame#site-permission-prompt-bubble"), QStringLiteral("QFrame#") + frameObjectName);
 }
 
-void SitePermissionPromptBubble::setupPrompt(const QUrl &origin, SitePermission::PermissionType type) {
+void SitePermissionPromptBubble::setupPrompt(const QUrl &origin, SitePermission::PermissionType type, bool allowPersistent) {
   refreshAppearance();
   origin_ = origin;
   canonicalOrigin_ = canonicalOriginFromUrl(origin);
@@ -315,6 +353,7 @@ void SitePermissionPromptBubble::setupPrompt(const QUrl &origin, SitePermission:
 
   BrowserIcon iconId = BrowserIcon::Privacy;
   QString featureDesc;
+  QString detailDesc;
 
   switch (type) {
     case SitePermission::PermissionType::Geolocation:
@@ -357,6 +396,11 @@ void SitePermissionPromptBubble::setupPrompt(const QUrl &origin, SitePermission:
       iconId = BrowserIcon::Mouse;
       featureDesc = I18n::text(QStringLiteral("permission.mouselock"));
       break;
+    case SitePermission::PermissionType::ProtectedContent:
+      iconId = BrowserIcon::ProtectedContent;
+      featureDesc = I18n::text(QStringLiteral("permission.protected_content"));
+      detailDesc = I18n::text(QStringLiteral("permission.protected_content_detail"));
+      break;
     default:
       iconId = BrowserIcon::Privacy;
       featureDesc = I18n::text(QStringLiteral("permission.generic"));
@@ -365,6 +409,13 @@ void SitePermissionPromptBubble::setupPrompt(const QUrl &origin, SitePermission:
 
   iconLabel_->setPixmap(BrowserIcons::icon(iconId).pixmap(QSize(18, 18)));
   promptTextLabel_->setText(formatPermissionPromptText(displayHost, featureDesc));
+  if (detailLabel_) {
+    detailLabel_->setText(detailDesc);
+    detailLabel_->setVisible(!detailDesc.isEmpty());
+  }
+  if (alwaysAllowBtn_) {
+    alwaysAllowBtn_->setVisible(allowPersistent);
+  }
 
   allowThisVisitBtn_->setFocus();
   adjustSize();
