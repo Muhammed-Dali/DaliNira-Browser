@@ -4897,7 +4897,9 @@ int runWebAppNavigation(BrowserProfileService &profile, GeckoSession *session, c
   CHECK(waitUntil([&] { return browser.tabCount() == 4 &&
       browser.currentTabUrl() == QUrl(QStringLiteral("http://fake.test/popup")); }));
   CHECK(appWindow->tabCount() == 1);
-  CHECK(session->views().size() == browser.tabCount() + appWindow->tabCount());
+  // The session's view list can trail the tab strips by an event-loop turn
+  // (seen once on a Fedora CI runner), so wait for them to agree.
+  CHECK(waitUntil([&] { return session->views().size() == browser.tabCount() + appWindow->tabCount(); }));
 
   browser.saveSessionNow();
   const auto saved = store.load(QStringLiteral("gecko"));

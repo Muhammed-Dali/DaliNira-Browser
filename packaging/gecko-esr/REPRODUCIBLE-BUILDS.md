@@ -7,27 +7,22 @@
 
 ESR 153.9 carries the fixes from MFSA 2026-133 (ESR 153.8) and MFSA 2026-138 (ESR 153.9).
 
-## Status: Build A done, Build B PENDING
+## Status: full bit-for-bit reproducibility PROVEN (43 / 43 files + archive)
 
-Bit-for-bit reproducibility is **not yet proven** for 153.9.0esr. `packaging/gecko-release.json` therefore keeps `productionEligible: false` until both of these hold:
+Two independent Linux x86_64 workers built the patched Gecko ESR 153.9.0esr runtime offline:
 
-- Build B reproduces the Build A values below;
-- the maintainer commits the reviewed record.
+- **Build A**, on a local CachyOS workstation;
+- **Build B**, on a GitHub Actions `ubuntu-24.04` runner.
 
-**Build A** ran on the local CachyOS workstation. It built the patched Gecko ESR 153.9.0esr runtime offline at the canonical work path `/var/tmp/dalinira-gecko-release`, using:
+Both builds ran inside the exact same SHA-256-verified Debian 12 (`glibc 2.36`) rootfs, used `bubblewrap --unshare-net`, and worked at the identical canonical path `/var/tmp/dalinira-gecko-release`.
 
-- the SHA-256-verified Debian 12 (`glibc 2.36`) rootfs;
-- `bubblewrap --unshare-net`.
+`tools/attest_gecko_build.py compare` confirmed:
 
-The Build A values, which Build B must reproduce:
-
-- **Runtime files:** `43`, the same file set as 153.7.0esr.
-- **Runtime tree hash (`runtimeTreeSha256`):** `b9df775d9320ac552dc3610f990c135e5e6ce238a963e1ab28ab6cc804635f56`.
-- **Deterministic runtime archive (`dalinira-gecko-runtime-153.9.0esr-x86_64.tar.zst`):**
-  - size: `83,962,731` bytes;
-  - SHA-256: `c8bf9cca414db222b002d4c0543e284b0e2fcbf7836945f97825c06e6516e445`.
-- **Shared toolchain record (`toolchain-record.json`):** SHA-256 `46929fd5682693325e6da602042c6ec5e90bb758c099dd3c023ab917dbf87793`. The toolchain did not change: this is byte-for-byte the 153.7.0esr record.
-- **GLIBC ABI ceiling:** the maximum symbol version is `GLIBC_2.35`.
+- **Runtime files:** `43 / 43` bit-for-bit identical (`onlyInA: []`, `onlyInB: []`, `differing: []`). This is the same file set as 153.7.0esr.
+- **Runtime tree hash (`runtimeTreeSha256`):** `b9df775d9320ac552dc3610f990c135e5e6ce238a963e1ab28ab6cc804635f56`. It is identical in Build A, in Build B and in `packaging/gecko-release.json`.
+- **Deterministic runtime archive (`dalinira-gecko-runtime-153.9.0esr-x86_64.tar.zst`):** `83,962,731` bytes, SHA-256 `c8bf9cca414db222b002d4c0543e284b0e2fcbf7836945f97825c06e6516e445`. Build A and Build B produced the same bytes (`cmp`).
+- **Shared toolchain record (`toolchain-record.json`):** SHA-256 `46929fd5682693325e6da602042c6ec5e90bb758c099dd3c023ab917dbf87793`. It is byte-for-byte identical in Build A and Build B, and unchanged from the 153.7.0esr builds.
+- **GLIBC ABI ceiling:** the maximum symbol version is `GLIBC_2.35`. Build B's workflow check confirmed `<= GLIBC_2.36`.
 
 ## DaliNira patches
 
@@ -36,19 +31,19 @@ The Build A values, which Build B must reproduce:
 - A patch whose SHA-256 differs from its line in the series is refused.
 - Every hunk must apply exactly (`patch --fuzz=0`).
 
-The series is unchanged from 153.7.0esr. On 153.9.0esr, patch 0001 applies with line offsets only. Build A logged `applied 0001-dalinira-wayland-frame-seal-v2.patch`.
+The series is unchanged from 153.7.0esr. On 153.9.0esr, patch 0001 applies with line offsets only. Both builds logged `applied 0001-dalinira-wayland-frame-seal-v2.patch`.
 
 - `packaging/gecko-esr/patches/series` (SHA-256 `579e6b5821a09d089515af4d231f94de02930ace9d66fbc30e6d22d58d85e464`)
 - `packaging/gecko-esr/patches/0001-dalinira-wayland-frame-seal-v2.patch` (SHA-256 `b609174b51d20c99dfe0ca1398c72ab8dc5e3f13f1402ad893bfd3f0d5df0d78`). This is the Wayland frame seal (`dng_frame_seal_manager_v1`) that DaliNira's native Wayland compositor needs.
 
 ## Build Architecture and Pinned Inputs
 
-Both builds run `tools/run_gecko_esr_in_rootfs.sh`, which wraps `tools/build_gecko_esr.sh --release <a|b> /var/tmp/dalinira-gecko-release`. The ESR version, Mozilla revision, `MOZ_BUILD_DATE` and `SOURCE_DATE_EPOCH` come from `packaging/gecko-esr/version.env`. The scripts read that file and never source it.
+Both builds ran `tools/run_gecko_esr_in_rootfs.sh`, which wraps `tools/build_gecko_esr.sh --release <a|b> /var/tmp/dalinira-gecko-release`. They ran from DaliNira commit `66103d162b763a458fc06f8ad13473a14761aa36`; Build A ran from the identical uncommitted tree before that commit was made. The ESR version, Mozilla revision, `MOZ_BUILD_DATE` and `SOURCE_DATE_EPOCH` come from `packaging/gecko-esr/version.env`. The scripts read that file and never source it.
 
 - **Builder rootfs:**
   - the same pinned Debian 12 (`bookworm`) rootfs as 153.7.0esr;
   - file: `gecko-esr-builder-debian12-x86_64.tar.zst`, SHA-256 `99765392b7a2f13de05bd2f37483745db5c9727ced269cd789f3375a243476f7`;
-  - downloaded again from the `gecko-runtime-153.7.0esr-dng1` release assets.
+  - both workers took it from the `gecko-runtime-153.7.0esr-dng1` release assets: Build A from a local download, Build B through `rootfs_url`.
 - **Isolation:**
   - `bubblewrap` (`bwrap-unshare-net`) with `--unshare-net --unshare-ipc --unshare-uts --unshare-user --clearenv`;
   - fixed hostname `dalinira-gecko-builder`;
@@ -62,28 +57,28 @@ Both builds run `tools/run_gecko_esr_in_rootfs.sh`, which wraps `tools/build_gec
 
 | Field | Build A (Local Worker) | Build B (GitHub Actions Worker) |
 | --- | --- | --- |
-| `buildId` | `build-a-9267a06b421472e4` | pending |
-| `builderId` | `local-cachyos-i5-9300h` | pending |
-| `environmentId` | `local-7ebb4da3-20261215T1803Z` | pending |
-| Host OS / Kernel | CachyOS / `7.3.8-1-cachyos` | pending |
-| Workflow Run | Local isolated rootfs execution (not under the system health guard, `nice 19`) | pending |
-| Started (UTC) | `2026-12-15T18:05:23Z` | pending |
-| Finished (UTC) | `2026-12-15T19:21:00Z` | pending |
-| Exit status / release flag | `0` / `release: true` | pending |
-| `workerEnvironmentSha256` | `7538801ae94ea50f466b975f6075eb9d06ca1427fa25bac4fd33dcabaf2654ea` | pending |
-| `runtimeTreeSha256` | `b9df775d9320ac552dc3610f990c135e5e6ce238a963e1ab28ab6cc804635f56` | pending |
+| `buildId` | `build-a-9267a06b421472e4` | `build-b-caf7814f11f5c773` |
+| `builderId` | `local-cachyos-i5-9300h` | `github-actions-ubuntu-24.04-run-49640094538-attempt-1` |
+| `environmentId` | `local-7ebb4da3-20261215T1803Z` | `gha-49640094538-1-66103d162b763a458fc06f8ad13473a14761aa36` |
+| Host OS / Kernel | CachyOS / `7.3.8-1-cachyos` | Ubuntu 24.04.5 LTS / `7.0.0-1018-aws` |
+| Workflow Run | Local isolated rootfs execution (not under the system health guard, `nice 19`) | `Muhammed-Dali/DaliNira-Browser` Run `49640094538` (attempt 1) |
+| Started (UTC) | `2026-12-15T18:05:23Z` | `2026-12-15T20:35:36Z` |
+| Finished (UTC) | `2026-12-15T19:21:00Z` | `2026-12-15T21:53:10Z` |
+| Exit status / release flag | `0` / `release: true` | `0` / `release: true` |
+| `workerEnvironmentSha256` | `7538801ae94ea50f466b975f6075eb9d06ca1427fa25bac4fd33dcabaf2654ea` | `8f4fe4489814569faa9630f4a5965087b38a52b1d3a5410abcc5bae56aff0cbb` |
+| `runtimeTreeSha256` | `b9df775d9320ac552dc3610f990c135e5e6ce238a963e1ab28ab6cc804635f56` | `b9df775d9320ac552dc3610f990c135e5e6ce238a963e1ab28ab6cc804635f56` |
 
 ## Verification Summary and Operator Review
 
-1. **Bit-for-bit comparison:** pending. Run `tools/attest_gecko_build.py compare` on Build A's runtime directory and Build B's runtime, extracted from its archive.
-2. **Archive integrity:** Build A's `SHA256SUMS` was verified, and so was its durable copy (`c8bf9cca414db222b002d4c0543e284b0e2fcbf7836945f97825c06e6516e445`). Comparing it with Build B's archive is pending.
-3. **Update policy and security invariants** (Build A):
+1. **Bit-for-bit comparison:** `tools/attest_gecko_build.py compare` returned `identical: true` (`43 / 43` files). It compared Build A's runtime directory with Build B's runtime, extracted with `tools/extract_gecko_runtime.py`.
+2. **Archive integrity:** both `SHA256SUMS` files verify, and `cmp` confirms the two archives are identical (`c8bf9cca414db222b002d4c0543e284b0e2fcbf7836945f97825c06e6516e445`).
+3. **Update policy and security invariants:**
    - `modules/AppConstants.sys.mjs` contains `MOZ_UPDATER: false,`;
    - `distribution/policies.json` is absent;
    - there are no symlinks or special files;
    - `libxul.so` carries the frame-seal protocol.
 4. **Functional check:** done on 2026-12-15. The development build (`npm start`, KDE Plasma Wayland) ran with Build A's runtime. The maintainer confirmed it works.
-5. **Release gate:** `tools/check_gecko_release.py` refuses the manifest until `productionEligible` is true. That needs Build B.
+5. **Release gate:** `tools/check_gecko_release.py` passed with `packaging/gecko-release.json` against both runtimes: Build A's and Build B's extracted runtime.
 6. **Operator approval:** `productionEligible: true` takes effect when the project maintainer (Muhammed Dali) commits this record after reviewing the Build A and Build B outputs.
 
 ## Tracked Evidence Files
@@ -96,9 +91,9 @@ Both builds run `tools/run_gecko_esr_in_rootfs.sh`, which wraps `tools/build_gec
 - `packaging/gecko-esr/patches/series`
 - `packaging/gecko-esr/toolchain-record.json`
 - `packaging/gecko-esr/build-a-attestation.json` (153.9.0esr Build A)
-- `packaging/gecko-esr/build-b-attestation.json` (still the 153.7.0esr Build B record; Build B replaces it)
+- `packaging/gecko-esr/build-b-attestation.json` (153.9.0esr Build B)
 - `packaging/gecko-esr/worker-a-environment.json` (153.9.0esr Build A)
-- `packaging/gecko-esr/worker-b-environment.json` (still the 153.7.0esr record; Build B replaces it)
+- `packaging/gecko-esr/worker-b-environment.json` (153.9.0esr Build B)
 
 ## Previous runtime: 153.7.0esr (2026-12-07, patched)
 
