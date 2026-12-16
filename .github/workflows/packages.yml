@@ -128,12 +128,17 @@ jobs:
     steps:
       - name: Install build dependencies
         run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential bubblewrap ca-certificates cmake curl ffmpeg git gpg gpgv ninja-build nodejs python3 zstd \
-            libevent-dev libseccomp-dev zlib1g-dev libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
-            qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
-            qt6-declarative-dev libglib2.0-dev
+          for attempt in 1 2 3; do
+            if apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
+              build-essential bubblewrap ca-certificates cmake curl ffmpeg git gpg gpgv ninja-build nodejs python3 zstd \
+              libevent-dev libseccomp-dev zlib1g-dev libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
+              qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
+              qt6-declarative-dev libglib2.0-dev; then
+              break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 5
+          done
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -210,13 +215,18 @@ jobs:
     steps:
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential bubblewrap ca-certificates cmake ffmpeg git iproute2 ninja-build nodejs python3 zstd \
-            libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
-            qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
-            qt6-declarative-dev libglib2.0-dev dbus \
-            gsettings-desktop-schemas glib-networking
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
+              build-essential bubblewrap ca-certificates cmake ffmpeg git iproute2 ninja-build nodejs python3 zstd \
+              libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
+              qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
+              qt6-declarative-dev libglib2.0-dev dbus \
+              gsettings-desktop-schemas glib-networking; then
+              break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 5
+          done
           # The GNOME proxy cases need the org.gnome.system.proxy schema,
           # which every GNOME desktop has: without it DaliNira correctly
           # sees no GNOME proxy setting at all, and those cases cannot run.
@@ -317,14 +327,23 @@ jobs:
       - name: Install Debian/Ubuntu build dependencies
         if: ${{ matrix.generator == 'DEB' }}
         run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential bubblewrap ca-certificates cmake curl dpkg-dev file ffmpeg git gpg gpgv ninja-build nodejs python3 zstd \
-            libevent-dev libseccomp-dev zlib1g-dev libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
-            libgtk-3-dev libasound2-dev libdbus-1-dev libwayland-dev wayland-protocols libxkbcommon-dev \
-            libgbm-dev libegl-dev libgles-dev libdrm-dev libpipewire-0.3-dev \
-            qt6-base-dev qt6-image-formats-plugins qt6-svg-dev qt6-wayland-dev \
-            qt6-declarative-dev libglib2.0-dev
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g' \
+              /etc/apt/sources.list.d/ubuntu.sources
+          fi
+          for attempt in 1 2 3; do
+            if apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
+              build-essential bubblewrap ca-certificates cmake curl dpkg-dev file ffmpeg git gpg gpgv ninja-build nodejs python3 zstd \
+              libevent-dev libseccomp-dev zlib1g-dev libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
+              libgtk-3-dev libasound2-dev libdbus-1-dev libwayland-dev wayland-protocols libxkbcommon-dev \
+              libgbm-dev libegl-dev libgles-dev libdrm-dev libpipewire-0.3-dev \
+              qt6-base-dev qt6-image-formats-plugins qt6-svg-dev qt6-wayland-dev \
+              qt6-declarative-dev libglib2.0-dev; then
+              break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 5
+          done
 
       - name: Install Fedora build dependencies
         if: ${{ matrix.generator == 'RPM' }}
@@ -578,8 +597,17 @@ jobs:
           [ -f /etc/pacman.conf ] && sed -i -E '/^NoExtract/s#usr/share/doc/\*##' /etc/pacman.conf
           [ -f /etc/dnf/dnf.conf ] && sed -i '/^tsflags=nodocs/d' /etc/dnf/dnf.conf
           if command -v apt-get >/dev/null; then
-            apt-get update
-            DEBIAN_FRONTEND=noninteractive apt-get install -y ./packages/*.deb
+            if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+              sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g' \
+                /etc/apt/sources.list.d/ubuntu.sources
+            fi
+            for attempt in 1 2 3; do
+              if apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y -o Acquire::Retries=3 ./packages/*.deb; then
+                break
+              fi
+              [ "$attempt" -lt 3 ] || exit 1
+              sleep 5
+            done
             apt-cache policy dalinira-browser
           elif command -v dnf >/dev/null; then
             dnf install -y ./packages/*.rpm
@@ -596,7 +624,14 @@ jobs:
           # Test-only tools, installed after the package so they cannot hide a
           # missing runtime dependency.
           if command -v apt-get >/dev/null; then
-            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends desktop-file-utils
+            for attempt in 1 2 3; do
+              if DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 desktop-file-utils; then
+                break
+              fi
+              [ "$attempt" -lt 3 ] || exit 1
+              apt-get update
+              sleep 5
+            done
           elif command -v dnf >/dev/null; then
             dnf install -y desktop-file-utils
           else

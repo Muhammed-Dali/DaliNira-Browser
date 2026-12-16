@@ -46,12 +46,17 @@ jobs:
         run: echo "DALINIRA_BUILD_DIR=$RUNNER_TEMP/dalinira-sealed-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - name: Install build and sandbox dependencies
         run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            apparmor apparmor-profiles build-essential bubblewrap ca-certificates cmake ffmpeg git ninja-build nodejs python3 \
-            libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
-            qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
-            qt6-declarative-dev libglib2.0-dev libpipewire-0.3-dev dbus
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
+              apparmor apparmor-profiles build-essential bubblewrap ca-certificates cmake ffmpeg git ninja-build nodejs python3 \
+              libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
+              qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
+              qt6-declarative-dev libglib2.0-dev libpipewire-0.3-dev dbus; then
+              break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 5
+          done
       - name: Verify required sandbox namespaces
         shell: bash
         run: |
@@ -112,12 +117,24 @@ jobs:
         if: ${{ matrix.package_family == 'apt' }}
         shell: bash
         run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential bubblewrap ca-certificates cmake ffmpeg git ninja-build nodejs python3 zstd \
-            libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
-            qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
-            qt6-declarative-dev libglib2.0-dev libpipewire-0.3-dev dbus
+          # GitHub's ubuntu-latest runners sit in Azure; Canonical's public
+          # security.ubuntu.com load balancer can lag between index and pool
+          # nodes and return 404 mid-download. Use the Azure Ubuntu mirror.
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu#http://azure.archive.ubuntu.com/ubuntu#g' \
+              /etc/apt/sources.list.d/ubuntu.sources
+          fi
+          for attempt in 1 2 3; do
+            if apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
+              build-essential bubblewrap ca-certificates cmake ffmpeg git ninja-build nodejs python3 zstd \
+              libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
+              qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
+              qt6-declarative-dev libglib2.0-dev libpipewire-0.3-dev dbus; then
+              break
+            fi
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep 5
+          done
 
       - name: Install Fedora build dependencies
         if: ${{ matrix.package_family == 'dnf' }}
