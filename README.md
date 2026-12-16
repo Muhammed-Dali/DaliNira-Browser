@@ -52,6 +52,10 @@ WebKitGTK engines of earlier releases have been removed.
 - **uBlock Origin** bundled for ad and tracker blocking, with Gecko's Enhanced
   Tracking Protection in Strict mode by default.
 - **Lang Password**, the local password vault, with a recovery key.
+- **Audio effects** for all browser audio: a 32-band equalizer, spatial audio,
+  a compressor and more, plus microphone noise suppression.
+- **Opt-in DRM playback** with Google Widevine for protected streaming. It is
+  off by default and allowed per site.
 
 Release details are in
 [GitHub Releases](https://github.com/Muhammed-Dali/DaliNira-Browser/releases/latest)
@@ -170,6 +174,31 @@ tracking protection.
   can be managed.
 - **Private windows** use a separate profile that is not written to disk.
 
+### DRM and protected content
+
+Some streaming services, such as Spotify's Web Player, play protected video
+and music only through the Google Widevine content decryption module (CDM).
+DaliNira supports Widevine as an opt-in feature:
+
+- **Off by default.** While DRM is off, DaliNira sends no Widevine requests
+  and runs no update checks.
+- **Turning it on:** use Settings → Privacy & Security → DRM and Protected
+  Content, or choose Allow when a site asks for protected playback. Widevine
+  is then downloaded from Google's official distribution, and its signature
+  and hash are verified before use. DaliNira does not ship Widevine itself.
+- **Per-site permission:** each site must be allowed before it can use DRM.
+  The settings page lists allowed and blocked sites and can remove them.
+- **Updates and removal:** while DRM is on, Widevine is updated in the
+  background when a newer version is available. The settings page can also
+  install it, check for updates or remove it.
+- **Sandboxing:** Widevine runs in Gecko's media plugin sandbox, and the
+  content sandbox keeps its full strength.
+- **Private windows** can play protected content, but their site permissions
+  are never saved.
+- **Tor tabs** never use DRM and never contact Google for Widevine.
+
+Technical details are in [docs/DRM_WIDEVINE.md](docs/DRM_WIDEVINE.md).
+
 ### Lang Password
 
 Lang Password is an opt-in local password vault (`dalinira://passwords`).
@@ -240,6 +269,11 @@ vulnerabilities.
     system output untouched. When PipeWire is unavailable, the effects fall
     back to Web Audio on supported sites. If PipeWire restarts, the processing
     reconnects by itself.
+
+<p align="center">
+  <img src="docs/images/dalinira-audio-effects.png" width="100%" alt="The DaliNira Audio Effects page with the 32-band equalizer, bass, mid, high and stereo expander controls, balance, and the list of effect modules">
+</p>
+
 - **Microphone for meetings:**
   - Sites can ask for the microphone through a permission prompt; the choice
     can be remembered per site. The camera and screen sharing stay blocked.
