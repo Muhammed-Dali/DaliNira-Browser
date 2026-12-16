@@ -120,7 +120,7 @@ jobs:
     name: Portable archive (Debian 12 baseline)
     needs: [metadata, gecko-runtime]
     runs-on: ubuntu-latest
-    container: debian:12
+    container: public.ecr.aws/docker/library/debian:12
     # Build under /tmp so security checks do not treat the runner's world-writable
     # /__w checkout mount as an untrusted Gecko host or Tor bundle directory.
     env:
@@ -305,13 +305,13 @@ jobs:
       matrix:
         include:
           - distro: debian12
-            container: debian:12
+            container: public.ecr.aws/docker/library/debian:12
             generator: DEB
           - distro: ubuntu2404
-            container: ubuntu:24.04
+            container: public.ecr.aws/docker/library/ubuntu:24.04
             generator: DEB
           - distro: fedora
-            container: fedora:latest
+            container: public.ecr.aws/docker/library/fedora:latest
             generator: RPM
     steps:
       - name: Install Debian/Ubuntu build dependencies
@@ -407,7 +407,7 @@ jobs:
     name: Arch binary package (pacman repo / AUR)
     needs: [metadata, arch-source]
     runs-on: ubuntu-latest
-    container: archlinux:base-devel
+    container: public.ecr.aws/docker/library/archlinux:base-devel
     steps:
       - name: Install packaging tools
         run: |
@@ -456,7 +456,7 @@ jobs:
     name: Arch source package (packaging/archlinux)
     needs: [metadata, gecko-runtime]
     runs-on: ubuntu-latest
-    container: archlinux:base-devel
+    container: public.ecr.aws/docker/library/archlinux:base-devel
     timeout-minutes: 120
     steps:
       # Before the checkout: without git in the container, actions/checkout
@@ -545,15 +545,15 @@ jobs:
       matrix:
         include:
           - package: debian12
-            container: debian:12
+            container: public.ecr.aws/docker/library/debian:12
           - package: ubuntu2404
-            container: ubuntu:24.04
+            container: public.ecr.aws/docker/library/ubuntu:24.04
           - package: fedora
-            container: fedora:latest
+            container: public.ecr.aws/docker/library/fedora:latest
           - package: arch-bin
-            container: archlinux:latest
+            container: public.ecr.aws/docker/library/archlinux:latest
           - package: arch-source
-            container: archlinux:latest
+            container: public.ecr.aws/docker/library/archlinux:latest
     steps:
       - name: Checkout validation script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

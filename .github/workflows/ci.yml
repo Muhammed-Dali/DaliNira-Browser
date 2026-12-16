@@ -95,16 +95,16 @@ jobs:
       matrix:
         include:
           - distribution: Ubuntu 24.04 LTS
-            container: ubuntu:24.04
+            container: public.ecr.aws/docker/library/ubuntu:24.04
             package_family: apt
           - distribution: Debian 12
-            container: debian:12
+            container: public.ecr.aws/docker/library/debian:12
             package_family: apt
           - distribution: Fedora
-            container: fedora:latest
+            container: public.ecr.aws/docker/library/fedora:latest
             package_family: dnf
           - distribution: Arch Linux
-            container: archlinux:base-devel
+            container: public.ecr.aws/docker/library/archlinux:base-devel
             package_family: pacman
 
     steps:
