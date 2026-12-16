@@ -30,6 +30,7 @@ All notable release-facing changes to DaliNira Browser are documented here.
 - Native sound effects: sound came back about half a second after PipeWire restarted, instead of staying silent until a reload.
 - Native sound effects: Quiet Listening follows the page volume. A volume saved by another app is no longer applied to DaliNira's effect stream at startup.
 - On first start, a restored YouTube tab could show ads until it was reloaded.
+- Leaving page fullscreen (for example a YouTube video) no longer shrinks a maximized window on KDE Plasma (Wayland).
 - Arch packages depend on libpipewire.
 
 ## [9.1.2] - 2026-12-10

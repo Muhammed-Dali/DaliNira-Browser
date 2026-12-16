@@ -742,9 +742,11 @@ bool PipeWireAudioBridge::start() {
 }
 
 void PipeWireAudioBridge::stop() {
-#ifdef DALINIRA_HAS_PIPEWIRE
+  // Cleared in every build: a stopped bridge is never active, even where
+  // PipeWire is not compiled in (the portable archive).
   active_.store(false, std::memory_order_release);
   streaming_.store(false, std::memory_order_release);
+#ifdef DALINIRA_HAS_PIPEWIRE
   if (!impl_->loop) return;
 
   pw_thread_loop_lock(impl_->loop);

@@ -7,6 +7,7 @@
 #include <memory>
 #include <QFrame>
 #include <QCache>
+#include <QDeadlineTimer>
 #include <QHash>
 #include <QIcon>
 #include <QElapsedTimer>
@@ -983,11 +984,17 @@ private:
   void handleFindRequest(const QString &text, bool forward, bool caseSensitive);
   void handleClearFind();
   void toggleBrowserFullScreen();
+  // Leaves fullscreen for the window state (and, for a normal window, the
+  // geometry) it had before entering it.
+  void restoreWindowAfterFullScreen();
 
   bool isWebFullScreen_ = false;
   QPointer<QWidget> pageFullScreenOwner_;  // the page holding element fullscreen, if any
   Qt::WindowStates windowStateBeforeFullScreen_;
   QRect geometryBeforeFullScreen_;
+  // Set briefly after leaving fullscreen for a maximized window (see
+  // restoreWindowAfterFullScreen); expired or default otherwise.
+  QDeadlineTimer reMaximizeAfterFullScreenUntil_;
 };
 
 #endif // BROWSER_WINDOW_H_

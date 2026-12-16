@@ -416,9 +416,7 @@ void BrowserWindow::toggleBrowserFullScreen() {
     if (topBar_) topBar_->show();
     if (navBar_) navBar_->setVisible(!navigationInSidePanel());
     if (layoutController_) layoutController_->setFullScreen(false);
-    showNormal();
-    if (windowStateBeforeFullScreen_.testFlag(Qt::WindowMaximized)) showMaximized();
-    else if (!geometryBeforeFullScreen_.isNull()) dalinira::engine::setTopLevelGeometry(this, geometryBeforeFullScreen_);
+    restoreWindowAfterFullScreen();
     updateBookmarkBarVisibility();
     return;
   }
@@ -453,15 +451,21 @@ void BrowserWindow::setPageFullScreen(bool on, QWidget *owner) {
       if (navBar_) navBar_->setVisible(!navigationInSidePanel());
       if (layoutController_) layoutController_->setFullScreen(false);
       updateBookmarkBarVisibility();
-      const Qt::WindowStates prevState = windowStateBeforeFullScreen_ & ~Qt::WindowFullScreen;
-      if (prevState.testFlag(Qt::WindowMaximized)) {
-        showMaximized();
-      } else {
-        showNormal();
-        if (!geometryBeforeFullScreen_.isNull()) {
-          dalinira::engine::setTopLevelGeometry(this, geometryBeforeFullScreen_);
-        }
-      }
+      restoreWindowAfterFullScreen();
     }
   }
+}
+
+void BrowserWindow::restoreWindowAfterFullScreen() {
+  const Qt::WindowStates previous =
+      windowStateBeforeFullScreen_ & ~(Qt::WindowFullScreen | Qt::WindowMinimized);
+  setWindowState(previous);
+  // KWin (Wayland) answers the combined "leave fullscreen, stay maximized"
+  // request with a plain normal window. If the compositor's first state after
+  // this is not maximized, changeEvent() maximizes again once fullscreen is
+  // really gone.
+  reMaximizeAfterFullScreenUntil_ =
+      previous.testFlag(Qt::WindowMaximized) ? QDeadlineTimer(2000) : QDeadlineTimer();
+  if (!previous.testFlag(Qt::WindowMaximized) && !geometryBeforeFullScreen_.isNull())
+    dalinira::engine::setTopLevelGeometry(this, geometryBeforeFullScreen_);
 }

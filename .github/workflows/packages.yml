@@ -33,6 +33,11 @@ on:
         type: boolean
         default: false
   workflow_dispatch:
+    inputs:
+      run_tests:
+        description: Run the non-GUI test tier, as a release does (the portable build has no PipeWire)
+        type: boolean
+        default: false
   schedule:
     - cron: "17 3 * * 1"
   pull_request:

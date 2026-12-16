@@ -73,4 +73,5 @@ The source archive was verified against Mozilla's signing key. The runtime is bu
 - A volume saved by another app is no longer applied to DaliNira's sound at startup.
 - The Reverb effect is a real room reverb instead of a single echo.
 - On first start, a restored YouTube tab could show ads until it was reloaded.
+- Leaving fullscreen on a page, such as a YouTube video, no longer makes a maximized window smaller on KDE Plasma (Wayland).
 - In Settings, you add sites to permission and cookie exception lists in place, instead of in a dialog.

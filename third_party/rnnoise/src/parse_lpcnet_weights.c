@@ -82,16 +82,22 @@ static const void *find_array_entry(const WeightArray *arrays, const char *name)
   return arrays;
 }
 
-static const void *find_array_check(const WeightArray *arrays, const char *name, int size) {
+/* DaliNira: expected sizes are computed and compared in size_t, so an int
+   product cannot overflow or be truncated before the comparison. */
+static int array_size_matches(const WeightArray *a, size_t size) {
+  return a->size >= 0 && (size_t)a->size == size;
+}
+
+static const void *find_array_check(const WeightArray *arrays, const char *name, size_t size) {
   const WeightArray *a = find_array_entry(arrays, name);
-  if (a->name && a->size == size) return a->data;
+  if (a->name && array_size_matches(a, size)) return a->data;
   else return NULL;
 }
 
-static const void *opt_array_check(const WeightArray *arrays, const char *name, int size, int *error) {
+static const void *opt_array_check(const WeightArray *arrays, const char *name, size_t size, int *error) {
   const WeightArray *a = find_array_entry(arrays, name);
-  *error = (a->name != NULL && a->size != size);
-  if (a->name && a->size == size) return a->data;
+  *error = (a->name != NULL && !array_size_matches(a, size));
+  if (a->name && array_size_matches(a, size)) return a->data;
   else return NULL;
 }
 
@@ -149,18 +155,18 @@ int linear_init(LinearLayer *layer, const WeightArray *arrays,
     int total_blocks;
     if ((layer->weights_idx = find_idx_check(arrays, weights_idx, nb_inputs, nb_outputs, &total_blocks)) == NULL) return 1;
     if (weights != NULL) {
-      if ((layer->weights = find_array_check(arrays, weights, SPARSE_BLOCK_SIZE*total_blocks*sizeof(layer->weights[0]))) == NULL) return 1;
+      if ((layer->weights = find_array_check(arrays, weights, (size_t)SPARSE_BLOCK_SIZE*total_blocks*sizeof(layer->weights[0]))) == NULL) return 1;
     }
     if (float_weights != NULL) {
-      layer->float_weights = opt_array_check(arrays, float_weights, SPARSE_BLOCK_SIZE*total_blocks*sizeof(layer->float_weights[0]), &err);
+      layer->float_weights = opt_array_check(arrays, float_weights, (size_t)SPARSE_BLOCK_SIZE*total_blocks*sizeof(layer->float_weights[0]), &err);
       if (err) return 1;
     }
   } else {
     if (weights != NULL) {
-      if ((layer->weights = find_array_check(arrays, weights, nb_inputs*nb_outputs*sizeof(layer->weights[0]))) == NULL) return 1;
+      if ((layer->weights = find_array_check(arrays, weights, (size_t)nb_inputs*nb_outputs*sizeof(layer->weights[0]))) == NULL) return 1;
     }
     if (float_weights != NULL) {
-      layer->float_weights = opt_array_check(arrays, float_weights, nb_inputs*nb_outputs*sizeof(layer->float_weights[0]), &err);
+      layer->float_weights = opt_array_check(arrays, float_weights, (size_t)nb_inputs*nb_outputs*sizeof(layer->float_weights[0]), &err);
       if (err) return 1;
     }
   }
@@ -190,7 +196,7 @@ int conv2d_init(Conv2dLayer *layer, const WeightArray *arrays,
     if ((layer->bias = find_array_check(arrays, bias, out_channels*sizeof(layer->bias[0]))) == NULL) return 1;
   }
   if (float_weights != NULL) {
-    layer->float_weights = opt_array_check(arrays, float_weights, in_channels*out_channels*ktime*kheight*sizeof(layer->float_weights[0]), &err);
+    layer->float_weights = opt_array_check(arrays, float_weights, (size_t)in_channels*out_channels*ktime*kheight*sizeof(layer->float_weights[0]), &err);
     if (err) return 1;
   }
   layer->in_channels = in_channels;

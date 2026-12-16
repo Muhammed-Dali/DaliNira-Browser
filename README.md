@@ -174,31 +174,6 @@ tracking protection.
   can be managed.
 - **Private windows** use a separate profile that is not written to disk.
 
-### DRM and protected content
-
-Some streaming services, such as Spotify's Web Player, play protected video
-and music only through the Google Widevine content decryption module (CDM).
-DaliNira supports Widevine as an opt-in feature:
-
-- **Off by default.** While DRM is off, DaliNira sends no Widevine requests
-  and runs no update checks.
-- **Turning it on:** use Settings → Privacy & Security → DRM and Protected
-  Content, or choose Allow when a site asks for protected playback. Widevine
-  is then downloaded from Google's official distribution, and its signature
-  and hash are verified before use. DaliNira does not ship Widevine itself.
-- **Per-site permission:** each site must be allowed before it can use DRM.
-  The settings page lists allowed and blocked sites and can remove them.
-- **Updates and removal:** while DRM is on, Widevine is updated in the
-  background when a newer version is available. The settings page can also
-  install it, check for updates or remove it.
-- **Sandboxing:** Widevine runs in Gecko's media plugin sandbox, and the
-  content sandbox keeps its full strength.
-- **Private windows** can play protected content, but their site permissions
-  are never saved.
-- **Tor tabs** never use DRM and never contact Google for Widevine.
-
-Technical details are in [docs/DRM_WIDEVINE.md](docs/DRM_WIDEVINE.md).
-
 ### Lang Password
 
 Lang Password is an opt-in local password vault (`dalinira://passwords`).
@@ -234,6 +209,66 @@ need its protections.
 
 See [SECURITY.md](SECURITY.md) for the security model and how to report
 vulnerabilities.
+
+## DRM & Protected Content Support
+
+DaliNira can play copyright-protected streaming media through Gecko's
+Encrypted Media Extensions (EME) and the Google Widevine content decryption
+module (CDM). This support is optional and off by default. Widevine is
+proprietary third-party software: DaliNira does not ship it and downloads it
+only after you turn DRM on.
+
+### Capabilities
+
+- **Optional Google Widevine support** through Gecko's EME and media plugin
+  system.
+- **Disabled by default:** while DRM is off, DaliNira sends no Widevine
+  requests and runs no update checks.
+- **Explicit opt-in:** turn DRM on under **Settings → Privacy and security →
+  DRM & Protected Content**, or choose Allow when a site asks for protected
+  playback.
+- **User-controlled installation:** Widevine is downloaded and installed only
+  after you turn DRM on or choose **Download & install Widevine**.
+- **Status and version:** the settings card shows whether Widevine is
+  installed and active, and which version is installed.
+- **Updates and removal:** **Check for compatible updates** installs only a
+  newer compatible version and never downgrades. While DRM is on, the same
+  check also runs once in the background at startup. **Remove Widevine**
+  deletes the downloaded files.
+- **Integrity verification:** Widevine is downloaded from Google's official
+  distribution, and its signature and SHA-512 hash are verified before it is
+  installed.
+- **Protected content permissions:** each website must be allowed before it
+  can play protected content. The settings card and the site permissions page
+  list allowed and blocked sites, and any entry can be removed.
+
+### Security model
+
+- **Opt-in only:** DRM is never turned on automatically. When a site asks for
+  protected playback, DaliNira asks you first.
+- **Sandbox isolation stays in place:** Widevine runs in Gecko's separate,
+  seccomp-sandboxed media plugin process. Gecko's content sandbox and
+  DaliNira's other protections stay unchanged when DRM is on.
+- **You keep control:** site permissions can be changed or removed at any
+  time, and turning DRM off disables EME and Widevine again.
+- **Private windows** can use an installed Widevine, but their site
+  permissions last only for the tab and are never saved.
+- **Tor sessions never receive DRM access:** DRM is locked off in Tor tabs,
+  and they never contact Google for Widevine.
+- **Device information:** as in other browsers that use Widevine, protected
+  playback and DRM capability checks can expose some device information to
+  the site. Leave DRM off if you do not need it.
+
+### Media compatibility
+
+- **General media:** HTML5 video, including 4K at 60 fps, plays in DaliNira.
+  Spotify Web Player has been tested and works in DaliNira.
+- **Protected content:** Widevine playback has been verified with a
+  Widevine-protected DASH test stream. Services that need Widevine can play
+  their content when DRM is on, but support and quality depend on each
+  service. Services that have not been tested are not guaranteed to work.
+
+Technical details are in [docs/DRM_WIDEVINE.md](docs/DRM_WIDEVINE.md).
 
 ## Features
 

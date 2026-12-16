@@ -6285,6 +6285,13 @@ void BrowserWindow::onCloseWindowClicked() {
 
 void BrowserWindow::changeEvent(QEvent *event) {
   if (event->type() == QEvent::WindowStateChange) {
+    if (!reMaximizeAfterFullScreenUntil_.hasExpired() &&
+        !(windowState() & (Qt::WindowFullScreen | Qt::WindowMaximized | Qt::WindowMinimized))) {
+      reMaximizeAfterFullScreenUntil_ = QDeadlineTimer();
+      QTimer::singleShot(0, this, [this] {
+        if (!isWebFullScreen_ && !(windowState() & (Qt::WindowFullScreen | Qt::WindowMinimized))) showMaximized();
+      });
+    }
     updateWindowCornerMask(this);
     if (maxBtn_) {
       using dalinira::window_chrome::CaptionButton;
