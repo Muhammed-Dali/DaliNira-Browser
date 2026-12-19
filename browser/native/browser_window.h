@@ -412,9 +412,13 @@ public:
   void setPageFullScreen(bool on, QWidget *owner = nullptr);
 
   dalinira::desktop_tabs::TabStripWidget *tabStrip() const { return tabStrip_; }
-  // Height of the window-level title-drag zone: the visible header row (the
-  // tab strip row, or the slim header in side-panel mode).
+  // Height of the window-wide title-drag strip: the classic tab strip row; 0
+  // in side-panel layouts (no strip above the page) and while it is hidden.
   int titleDragZoneHeight() const;
+  // Whether a press at `windowPos` (window coordinates) is on the title-drag
+  // area: the classic tab strip row, or a side panel's header row. Presses
+  // there that no control takes move the window; a double-click maximizes.
+  bool isTitleDragPoint(const QPoint &windowPos) const;
   int tabCount() const { return tabs_.size(); }
   int sleepingTabCount() const;
   int totalDownloadCount() const;
@@ -485,6 +489,13 @@ public:
   void createGroupFromExistingTab(uint64_t tabId);
   void showTabGroupPopup(const QUuid &groupId, const QPoint &globalPos = QPoint());
   void addTabToGroup(const QUuid &groupId);
+  // The one way an existing tab joins a group: a pinned tab is unpinned first
+  // (a pinned tab is never grouped), and the tab moves right after the
+  // group's last other tab, so a group's tabs stay together (the side panel
+  // shows them as one folder).
+  void assignTabToGroup(uint64_t tabId, const QUuid &groupId);
+  // Takes a tab out of its group; a group left empty is removed.
+  void removeTabFromGroup(uint64_t tabId);
   void moveGroupToNewWindow(const QUuid &groupId);
   void closeTabGroup(const QUuid &groupId);
   void ungroupTabs(const QUuid &groupId);
@@ -577,8 +588,13 @@ public:
   void updateSidePanelAutoHide();
   // The docked panel's glass shows the active New Tab page's background.
   void scheduleSidePanelBackdrop();
+  // One side panel tab refresh per event loop turn (group model changes).
+  void scheduleSidePanelTabs();
+  bool sidePanelTabsQueued_ = false;
   // The "Auto-hide side tabs" preference, applied to every window at once.
   static void applySidePanelAutoHideToAllWindows(bool enabled);
+  // The "Bookmarks in the side panel" preference, applied to every window.
+  static void applySidePanelBookmarksToAllWindows(bool visible);
   // Back/forward/reload/add-site/main menu: the side panel's top bar in side
   // layouts, the toolbar in the classic layout (never both).
   void placeNavigationControls(bool inSidePanel);

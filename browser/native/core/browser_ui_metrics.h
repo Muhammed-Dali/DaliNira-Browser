@@ -33,13 +33,14 @@ struct BrowserChromeMetrics {
   // Caption buttons: the click cell spans the whole strip height and reaches
   // the window corner; the hover/pressed shape is a centred rounded square.
   static constexpr int captionCellWidth = 44;
-  static constexpr int captionCellWidthCompact = 38;  // side-panel header
   static constexpr int captionShapeSize = 28;
 
-  // Side-panel (vertical tabs) mode.
-  static constexpr int sidePanelHeaderHeight = 28;
+  // Side-panel (vertical tabs) mode. The caption cells keep their classic
+  // size there, in the window controls strip revealed from the top edge.
   static constexpr int sidePanelButtonSize = 30;
   static constexpr int sidePanelIconSize = 18;
+  // One pinned-grid cell (a square icon button plus its gap).
+  static constexpr int sidePanelGridCell = 40;
   static constexpr int sidePanelAddressHeight = 32;
   static constexpr int sidePanelAddressRadius = sidePanelAddressHeight / 2;
 

@@ -52,7 +52,10 @@ void setTopLevelAppId(QWindow *window, const QString &appId) {
   applyShellAppId(native);
 }
 
-bool placeNativeChildAbove(QWindow *overlay, QWindow *below, QWindow *topLevel) {
+namespace {
+// Places `overlay`'s subsurface directly above `below`'s, or, with
+// placeAbove false, directly below it.
+bool placeNativeChild(QWindow *overlay, QWindow *below, QWindow *topLevel, bool placeAbove) {
   if (QGuiApplication::platformName() != QLatin1String("wayland")) return false;
   if (!overlay || !below || !topLevel || overlay == below) return false;
   if (overlay->parent() != topLevel || below->parent() != topLevel) return false;
@@ -69,10 +72,20 @@ bool placeNativeChildAbove(QWindow *overlay, QWindow *below, QWindow *topLevel) 
     return false;
   ::wl_surface *belowSurface = belowWindow->wlSurface();
   if (!belowSurface || !parentWindow->wlSurface()) return false;
-  subsurface->place_above(belowSurface);
+  if (placeAbove) subsurface->place_above(belowSurface);
+  else subsurface->place_below(belowSurface);
   // Subsurface order is parent state: applied by the parent's next commit.
   parentWindow->commit();
   return true;
+}
+}  // namespace
+
+bool placeNativeChildAbove(QWindow *overlay, QWindow *below, QWindow *topLevel) {
+  return placeNativeChild(overlay, below, topLevel, true);
+}
+
+bool placeNativeChildBelow(QWindow *window, QWindow *above, QWindow *topLevel) {
+  return placeNativeChild(window, above, topLevel, false);
 }
 
 }  // namespace dalinira::engine::wayland

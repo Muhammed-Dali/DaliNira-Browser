@@ -12,6 +12,7 @@
 #include <QEnterEvent>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMouseEvent>
 #include <QSettings>
 #include <QRadioButton>
 #include <QScreen>
@@ -19,10 +20,12 @@
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QTreeWidget>
+#include <cstdlib>
 #include <iostream>
 #include "browser_window.h"
 #include "recording_engine_backend.h"
 #include "core/browser_profile_service.h"
+#include "core/browser_ui_metrics.h"
 #include "desktop_tabs/tab_hover_card.h"
 #include "desktop_tabs/tab_strip_widget.h"
 #include "desktop_tabs/tab_throbber.h"
@@ -33,7 +36,9 @@
 #include "settings/settings_page.h"
 #include "newtab/new_tab_html.h"
 
-#define CHECK(condition) do { if (!(condition)) { std::cerr << "Failed at line " << __LINE__ << ": " << #condition << std::endl; std::abort(); } } while (false)
+// _Exit, not abort: a failed check is a test failure, not a crash (no core
+// dump and no systemd-coredump journal entry).
+#define CHECK(condition) do { if (!(condition)) { std::cerr << "Failed at line " << __LINE__ << ": " << #condition << std::endl; std::_Exit(1); } } while (false)
 using namespace dalinira::layout;
 
 static void settle(int milliseconds = 30) {
@@ -113,7 +118,54 @@ int main(int argc, char **argv) {
     window.layoutController()->setAutoHideEnabled(false);
     settle();
     CHECK(nav->isHidden());
-    CHECK(top->height() < normalHeight);
+    // Zen's compact mode: no window-wide strip above the page. The caption
+    // buttons wait in the window controls strip, hidden until the pointer
+    // reaches the window's top edge over the page.
+    CHECK(top->isHidden());
+    CHECK(window.titleDragZoneHeight() == 0);
+    CHECK(pages->mapTo(&window, QPoint(0, 0)).y() <= dalinira::ui::BrowserChromeMetrics::progressLineHeight);
+    auto *layout = window.layoutController();
+    auto *strip = window.findChild<QWidget *>(QStringLiteral("windowControlsStrip"));
+    CHECK(strip && strip->isHidden() && !layout->isWindowControlsRevealed());
+    QList<QToolButton *> captions;
+    for (const char *name : {"captionMinimize", "captionMaximize", "captionClose"}) {
+      auto *caption = window.findChild<QToolButton *>(QLatin1String(name));
+      CHECK(caption && strip->isAncestorOf(caption) && !caption->isVisible());
+      CHECK(caption->size() == QSize(44, normalHeight));  // the classic cells, unchanged
+      captions.append(caption);
+    }
+    const QPoint pageTopLeft = pages->mapTo(&window, QPoint(0, 0));
+    // The top edge above the docked panel is the panel's: no reveal there.
+    layout->updateWindowControlsForPointer(window.mapToGlobal(panel->mapTo(&window, QPoint(panel->width() / 2, 1))));
+    CHECK(!layout->isWindowControlsRevealed());
+    // Below the edge band over the page: nothing either.
+    layout->updateWindowControlsForPointer(window.mapToGlobal(pageTopLeft + QPoint(pages->width() / 2, 40)));
+    CHECK(!layout->isWindowControlsRevealed());
+    // The top edge over the page reveals the strip across the page area.
+    layout->updateWindowControlsForPointer(window.mapToGlobal(pageTopLeft + QPoint(pages->width() / 2, 1)));
+    settle();
+    CHECK(layout->isWindowControlsRevealed() && strip->isVisible());
+    CHECK(strip->geometry() == layout->windowControlsRect());
+    CHECK(strip->mapTo(&window, QPoint()) == QPoint(pageTopLeft.x(), 0) && strip->width() == pages->width());
+    CHECK(strip->height() == normalHeight);
+    for (QToolButton *caption : captions) CHECK(caption->isVisible() && caption->mapTo(&window, QPoint()).y() == 0);
+    CHECK(captions[0]->mapTo(&window, QPoint()).x() < captions[1]->mapTo(&window, QPoint()).x() &&
+          captions[1]->mapTo(&window, QPoint()).x() < captions[2]->mapTo(&window, QPoint()).x());
+    CHECK(captions[2]->mapTo(&window, QPoint()).x() + captions[2]->width() == pageTopLeft.x() + pages->width());
+    // Its empty part is a title-drag area; the page below is not.
+    CHECK(window.isTitleDragPoint(strip->mapTo(&window, QPoint(strip->width() / 3, strip->height() / 2))));
+    CHECK(!window.isTitleDragPoint(pages->mapTo(&window, pages->rect().center())));
+    // Resting on the strip (with slack below) keeps it; the page hides it after a delay.
+    layout->updateWindowControlsForPointer(window.mapToGlobal(pageTopLeft + QPoint(pages->width() / 2, normalHeight + 4)));
+    settle(BrowserLayoutController::kTopHideDelayMs + 150);
+    CHECK(layout->isWindowControlsRevealed());
+    layout->updateWindowControlsForPointer(window.mapToGlobal(pageTopLeft + QPoint(pages->width() / 2, pages->height() / 2)));
+    CHECK(layout->isWindowControlsRevealed());  // not at once
+    settle(BrowserLayoutController::kTopHideDelayMs + 150);
+    CHECK(!layout->isWindowControlsRevealed() && strip->isHidden());
+    // The panel's header (and the margin above it) is a title-drag area too.
+    const QPoint headerGap = panel->mapTo(&window, QPoint(panel->width() / 2, 2));
+    CHECK(window.isTitleDragPoint(headerGap));
     CHECK(panel->isAncestorOf(address) && address->isVisible());
     CHECK(window.findChildren<QLineEdit *>(QStringLiteral("omnibox")).size() == 1);
     CHECK(window.currentEngineView() == pageIdentity);
@@ -121,6 +173,30 @@ int main(int argc, char **argv) {
     CHECK(address->text() == view->url().toString());
     CHECK(!address->accessibleName().isEmpty());
     CHECK(panel->minimumWidth() == 180 && panel->maximumWidth() == 240);
+  }
+  // A double-click on empty header space maximizes and restores the window,
+  // as on the classic tab strip row.
+  {
+    window.applyLayoutMode(BrowserLayoutMode::VerticalTabsLeft);
+    window.layoutController()->setAutoHideEnabled(false);
+    settle();
+    CHECK(!window.isMaximized());
+    const auto doubleClickHeader = [&] {
+      const QPointF local(panel->width() / 2.0, 2.0);
+      QMouseEvent press(QEvent::MouseButtonPress, local, panel->mapToGlobal(local), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+      QApplication::sendEvent(panel, &press);
+      QMouseEvent release(QEvent::MouseButtonRelease, local, panel->mapToGlobal(local), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+      QApplication::sendEvent(panel, &release);
+      QMouseEvent twice(QEvent::MouseButtonDblClick, local, panel->mapToGlobal(local), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+      QApplication::sendEvent(panel, &twice);
+      QMouseEvent last(QEvent::MouseButtonRelease, local, panel->mapToGlobal(local), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+      QApplication::sendEvent(panel, &last);
+      settle(100);
+    };
+    doubleClickHeader();
+    CHECK(window.isMaximized());
+    doubleClickHeader();
+    CHECK(!window.isMaximized());
   }
   auto *featureRow = window.findChild<QWidget *>(QStringLiteral("sidePanelActions"));
   auto *featureGrid = featureRow ? qobject_cast<QGridLayout *>(featureRow->layout()) : nullptr;
@@ -342,11 +418,16 @@ int main(int argc, char **argv) {
 
   window.triggerBrowserAction(QStringLiteral("window.fullscreen")); settle();
   CHECK(nav->isHidden() && top->isHidden() && !panel->isVisible());
+  // Full screen is never covered: the top edge reveals no window controls.
+  window.layoutController()->updateWindowControlsForPointer(window.mapToGlobal(QPoint(window.width() / 2, 1)));
+  CHECK(!window.layoutController()->isWindowControlsRevealed());
+  CHECK(window.layoutController()->windowControlsRect().isEmpty());
   window.triggerBrowserAction(QStringLiteral("navigation.focus_address")); settle(200);
   CHECK(!window.isFullScreen() && nav->isHidden() && panel->isVisible());
   window.triggerBrowserAction(QStringLiteral("window.fullscreen")); settle();
   window.triggerBrowserAction(QStringLiteral("window.fullscreen")); settle();
   CHECK(nav->isHidden());
+  CHECK(top->isHidden());  // leaving full screen does not bring the strip back
 
   if (!qEnvironmentVariableIsEmpty("DALINIRA_SIDEBAR_PREVIEW")) {
     window.layoutController()->setAutoHideEnabled(false);
@@ -358,6 +439,14 @@ int main(int argc, char **argv) {
     CHECK(nav->isVisible() && !window.tabStrip()->isHidden());
     CHECK(window.findChild<QToolButton *>(QStringLiteral("tabSearchBtn"))->isVisible());
     CHECK(top->height() == normalHeight && address->height() == normalAddressHeight);
+    CHECK(top->isVisible() && window.titleDragZoneHeight() == normalHeight);
+    for (const char *name : {"captionMinimize", "captionMaximize", "captionClose"}) {
+      auto *caption = window.findChild<QToolButton *>(QLatin1String(name));
+      CHECK(caption && top->isAncestorOf(caption) && caption->isVisible());
+      CHECK(caption->size() == QSize(44, normalHeight));
+    }
+    auto *closeCaption = window.findChild<QToolButton *>(QStringLiteral("captionClose"));
+    CHECK(closeCaption->mapTo(&window, QPoint()).x() + closeCaption->width() == window.width());
     CHECK(address->parentWidget() == nav && window.currentEngineView() == view);
     int previous = -1;
     for (QWidget *control : controls) {

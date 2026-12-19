@@ -33,6 +33,10 @@ QString sidePanelStateName(SidePanelState state);
 // left/right layouts stay pinned (their behavior before the setting existed).
 bool sidePanelAutoHideEnabled(BrowserLayoutMode mode);
 void setSidePanelAutoHideEnabled(bool enabled);
+// Bookmarks list in the side panel (profile setting, every window): hidden
+// until turned on in Settings (quick access and pinned tabs come first).
+bool sidePanelBookmarksVisible();
+void setSidePanelBookmarksVisible(bool visible);
 
 class BrowserLayoutController : public QObject {
   Q_OBJECT
@@ -98,6 +102,25 @@ class BrowserLayoutController : public QObject {
   void updatePanelForPointer(const QPoint &globalPos);
   void updateFloatingPanelForPointer(const QPoint &globalPos) { updatePanelForPointer(globalPos); }
 
+  // Zen's compact mode, top edge. Side layouts have no window-wide strip
+  // above the page; the window controls (minimize, maximize, close and an
+  // empty title-drag area) float over the top of the page area in this strip.
+  // It shows while the pointer is at the window's top edge over the page, or
+  // on the strip itself, and hides kTopHideDelayMs after it left. Never in the
+  // classic layout or in full screen. Event-driven like the panel's reveal.
+  static constexpr int kTopRevealEdgePx = 6;
+  static constexpr int kTopHideDelayMs = 400;
+  static constexpr int kTopHoldSlackPx = 12;
+  // Holds the caption box while a side layout is active (the navigation
+  // controls controller moves it in and out); hidden until revealed.
+  QWidget *windowControlsStrip() const { return topStrip_; }
+  bool isWindowControlsRevealed() const { return topStripRevealed_; }
+  // Window coordinates: where the strip is when shown (empty: no strip).
+  QRect windowControlsRect() const;
+  void revealWindowControls();
+  void hideWindowControls();
+  void updateWindowControlsForPointer(const QPoint &globalPos);
+
   // Extensibility points for current and future layout styles
   virtual void applyClassicLayout(bool animated);
   virtual void applyLeftPanelLayout(bool animated);
@@ -135,6 +158,10 @@ class BrowserLayoutController : public QObject {
   bool pointerOverPanel(const QPoint &globalPos) const;
   bool clearPanelFocus();
   void panelFocusLost();
+  void updateWindowControlsStrip();
+  bool pointerInTopRevealBand(const QPoint &globalPos) const;
+  bool pointerOverWindowControls(const QPoint &globalPos) const;
+  bool windowControlsBusy() const;
 
   QWidget *window_ = nullptr;
   QWidget *bodyContainer_ = nullptr;
@@ -142,6 +169,11 @@ class BrowserLayoutController : public QObject {
   QPointer<QWidget> sidePanel_;
   QPointer<QWidget> nativeOverlayHost_;
   QPointer<QWidget> revealEdge_;
+  QPointer<QWidget> topStrip_;
+  QPointer<QWidget> topRevealEdge_;
+  QTimer *topHideTimer_ = nullptr;
+  bool topStripRevealed_ = false;
+  bool pointerOnWindowControls_ = false;  // from the latest pointer event
   QWidget *pageStack_ = nullptr;
   QWidget *topBar_ = nullptr;
   QWidget *tabStrip_ = nullptr;

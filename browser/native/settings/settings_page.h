@@ -64,6 +64,7 @@ class SettingsPage final : public QWidget {
     std::function<void(const QString &)> setLayoutMode;
     std::function<void(const QString &)> setTheme;
     std::function<void(bool)> setSidePanelAutoHide;
+    std::function<void(bool)> setSidePanelBookmarks;
     std::function<void()> reopenOnboarding;
     std::function<dalinira::TabPerformanceManager *()> performanceManager;
     std::function<bool(const QString &id)> openWebApp;

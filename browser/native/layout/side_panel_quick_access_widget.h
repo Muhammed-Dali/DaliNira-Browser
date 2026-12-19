@@ -4,10 +4,9 @@
 #include <QUrl>
 #include <QVector>
 #include <QHash>
+class QGridLayout;
 class QLabel;
-class QVBoxLayout;
 class QToolButton;
-class QScrollArea;
 namespace dalinira::layout {
 struct SidePanelQuickAccessItem {
   QUrl url;
@@ -15,9 +14,13 @@ struct SidePanelQuickAccessItem {
   QIcon icon;
   bool active = false;
   bool loaded = false;
+  // >= 0: a pinned tab (its tab index) that no saved site presents; the url
+  // is then empty.
+  int tabIndex = -1;
 };
 
-// Saved sites have stable rows even before they own a live browser tab.
+// The side panel's pinned grid (Zen's Essentials): saved sites keep a stable
+// icon even before they own a live tab; pinned tabs follow, as icons too.
 class SidePanelQuickAccessWidget : public QWidget {
   Q_OBJECT
  public:
@@ -26,10 +29,21 @@ class SidePanelQuickAccessWidget : public QWidget {
  signals:
   void activated(const QUrl &url);
   void removeRequested(const QUrl &url);
+  void tabActivated(int tabIndex);
+  void tabContextMenuRequested(int tabIndex, QPoint globalPosition);
+  // A pinned tab's icon was dragged and released at `globalPosition`.
+  void tabDragReleased(int tabIndex, QPoint globalPosition);
+ protected:
+  void resizeEvent(QResizeEvent *event) override;
+  bool eventFilter(QObject *watched, QEvent *event) override;
  private:
+  void reflow();
+  QToolButton *createButton(const QString &key);
   QLabel *heading_ = nullptr;
-  QVBoxLayout *rows_ = nullptr;
-  QScrollArea *scroll_ = nullptr;
-  QHash<QUrl, QToolButton *> buttons_;
+  QWidget *grid_ = nullptr;
+  QGridLayout *cells_ = nullptr;
+  QHash<QString, QToolButton *> buttons_;  // "site:<url>" / "tab:<index>"
+  QVector<QToolButton *> order_;
+  QPoint pressGlobal_;
 };
 }  // namespace dalinira::layout

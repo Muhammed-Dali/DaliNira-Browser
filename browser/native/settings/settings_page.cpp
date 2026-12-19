@@ -1786,7 +1786,25 @@ QWidget *SettingsPage::createAppearanceSection() {
   if (autoHideRow->layout()) autoHideRow->layout()->setContentsMargins(4, 8, 4, 0);
   layoutVBox->addWidget(autoHideRow);
 
-  auto updateLayoutSelection = [this, layoutOptions, layoutFrameWidgets, layoutRadioButtons, autoHide, sideLayout](int index) {
+  // The bookmarks list in the side panel (the side layouts only).
+  auto *sideBookmarks = new QCheckBox(layoutContainer);
+  sideBookmarks->setObjectName(QStringLiteral("settings-side-panel-bookmarks"));
+  sideBookmarks->setAccessibleName(I18n::text(QStringLiteral("settings.appearance.side_panel_bookmarks")));
+  sideBookmarks->setAccessibleDescription(I18n::text(QStringLiteral("settings.appearance.side_panel_bookmarks_desc")));
+  sideBookmarks->setChecked(dalinira::layout::sidePanelBookmarksVisible());
+  sideBookmarks->setEnabled(sideLayout(currentLayoutStr));
+  connect(sideBookmarks, &QCheckBox::toggled, this, [this](bool visible) {
+    if (hooks_.setSidePanelBookmarks) hooks_.setSidePanelBookmarks(visible);
+    else dalinira::layout::setSidePanelBookmarksVisible(visible);
+  });
+  QWidget *sideBookmarksRow =
+      settingRow(layoutContainer, I18n::text(QStringLiteral("settings.appearance.side_panel_bookmarks")),
+                 I18n::text(QStringLiteral("settings.appearance.side_panel_bookmarks_desc")), sideBookmarks);
+  if (sideBookmarksRow->layout()) sideBookmarksRow->layout()->setContentsMargins(4, 8, 4, 0);
+  layoutVBox->addWidget(sideBookmarksRow);
+
+  auto updateLayoutSelection = [this, layoutOptions, layoutFrameWidgets, layoutRadioButtons, autoHide, sideBookmarks,
+                                sideLayout](int index) {
     if (index < 0 || index >= static_cast<int>(layoutOptions.size())) return;
     const QString selectedId = layoutOptions[index].id;
     for (int i = 0; i < static_cast<int>(layoutFrameWidgets.size()); ++i) {
@@ -1808,6 +1826,7 @@ QWidget *SettingsPage::createAppearanceSection() {
     dalinira::layout::setPersistedBookmarkBarMode(selectedId == QLatin1String("classic")
         ? dalinira::layout::BookmarkBarMode::NewTabOnly : dalinira::layout::BookmarkBarMode::Never);
     autoHide->setEnabled(sideLayout(selectedId));
+    sideBookmarks->setEnabled(sideLayout(selectedId));
     {
       const QSignalBlocker blocker(autoHide);
       autoHide->setChecked(dalinira::layout::sidePanelAutoHideEnabled(dalinira::layout::layoutModeFromString(selectedId)));

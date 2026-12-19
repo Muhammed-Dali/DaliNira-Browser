@@ -18,6 +18,9 @@ struct TabGroup {
   QString name;
   QColor color;
   bool collapsed = false;
+  // The folder this group sits in. Reserved for nested folders: always null
+  // today, kept through the session file so a later release can use it.
+  QUuid parentId;
 
   bool isValid() const { return !id.isNull(); }
 };

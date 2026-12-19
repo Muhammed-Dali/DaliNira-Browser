@@ -295,6 +295,15 @@ bool GeckoWaylandPresentationAdapter::keepBelowOverlay(QWidget *overlay) {
   QWindow *overlayWindow = directChild(overlay->windowHandle());
   QWindow *pageWindow = directChild(page_ ? static_cast<QWindow *>(page_.data()) : container_->windowHandle());
   if (!topLevel || !overlayWindow || !pageWindow || overlayWindow == pageWindow) return true;
+  // An overlay nested in a native ancestor of the page's own container (a
+  // docked side panel made the window's central widget native, the whole
+  // window wide): raising that ancestor would cover the page with its own
+  // background. The page stays above the native window that holds it.
+  QWidget *containerHost = container_->nativeParentWidget();
+  if (containerHost && containerHost != owner_ && directChild(containerHost->windowHandle()) == overlayWindow) {
+    placeNativeChildBelow(overlayWindow, pageWindow, topLevel);
+    return true;
+  }
   // One restacking pass (GeckoPresentationSurface::restoreOverlayStacking)
   // visits the overlays bottom to top: each goes above the previous one, the
   // first above the page, so their own order is kept.

@@ -413,7 +413,9 @@ void BrowserWindow::showReaderMode() {
 void BrowserWindow::toggleBrowserFullScreen() {
   if (isFullScreen()) {
     isWebFullScreen_ = false;
-    if (topBar_) topBar_->show();
+    // Side-panel layouts have no window-wide strip (the panel's header has
+    // the caption buttons); the classic layout gets its tab row back.
+    if (topBar_) topBar_->setVisible(!navigationInSidePanel());
     if (navBar_) navBar_->setVisible(!navigationInSidePanel());
     if (layoutController_) layoutController_->setFullScreen(false);
     restoreWindowAfterFullScreen();
@@ -447,7 +449,7 @@ void BrowserWindow::setPageFullScreen(bool on, QWidget *owner) {
   } else {
     if (isWebFullScreen_) {
       isWebFullScreen_ = false;
-      if (topBar_) topBar_->show();
+      if (topBar_) topBar_->setVisible(!navigationInSidePanel());
       if (navBar_) navBar_->setVisible(!navigationInSidePanel());
       if (layoutController_) layoutController_->setFullScreen(false);
       updateBookmarkBarVisibility();

@@ -1,14 +1,23 @@
 #include "side_panel_quick_access_widget.h"
+#include "core/browser_ui_metrics.h"
 #include "i18n/i18n.h"
 #include "i18n/language_manager.h"
+#include <QApplication>
+#include <QGridLayout>
 #include <QLabel>
 #include <QMenu>
+#include <QMouseEvent>
+#include <QSet>
 #include <QToolButton>
 #include <QVBoxLayout>
-#include <QSet>
-#include <QScrollArea>
+#include <algorithm>
 
 namespace dalinira::layout {
+namespace {
+constexpr int kCell = dalinira::ui::BrowserChromeMetrics::sidePanelGridCell;
+constexpr int kGap = 4;
+}  // namespace
+
 SidePanelQuickAccessWidget::SidePanelQuickAccessWidget(QWidget *parent) : QWidget(parent) {
   setObjectName(QStringLiteral("sidePanelQuickAccess"));
   auto *layout = new QVBoxLayout(this);
@@ -17,18 +26,14 @@ SidePanelQuickAccessWidget::SidePanelQuickAccessWidget(QWidget *parent) : QWidge
   heading_ = new QLabel(this);
   heading_->setContentsMargins(4, 4, 4, 2);
   layout->addWidget(heading_);
-  scroll_ = new QScrollArea(this);
-  scroll_->setWidgetResizable(true);
-  scroll_->setFrameShape(QFrame::NoFrame);
-  scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  auto *content = new QWidget(scroll_);
-  content->setObjectName(QStringLiteral("sidePanelQuickAccessRows"));
-  rows_ = new QVBoxLayout(content);
-  rows_->setAlignment(Qt::AlignTop);
-  rows_->setSpacing(2);
-  rows_->setContentsMargins(0, 0, 0, 0);
-  scroll_->setWidget(content);
-  layout->addWidget(scroll_);
+  grid_ = new QWidget(this);
+  grid_->setObjectName(QStringLiteral("sidePanelQuickAccessRows"));
+  cells_ = new QGridLayout(grid_);
+  cells_->setContentsMargins(2, 0, 2, 0);
+  cells_->setHorizontalSpacing(kGap);
+  cells_->setVerticalSpacing(kGap);
+  cells_->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+  layout->addWidget(grid_);
   const auto translate = [this] {
     heading_->setText(dalinira::i18n::I18n::text(QStringLiteral("sidepanel.quick_access")));
     setAccessibleName(heading_->text());
@@ -36,59 +41,114 @@ SidePanelQuickAccessWidget::SidePanelQuickAccessWidget(QWidget *parent) : QWidge
   connect(&dalinira::i18n::LanguageManager::instance(), &dalinira::i18n::LanguageManager::languageChanged, this, translate);
   translate();
   setStyleSheet(QStringLiteral(
-      "QScrollArea, QWidget#sidePanelQuickAccessRows { background:transparent; }"
-      "QToolButton#sidePanelQuickAccessButton { text-align:left; padding:4px 7px; border:1px solid transparent;"
-      "border-radius:6px; background:transparent; color:palette(window-text); }"
-      "QToolButton#sidePanelQuickAccessButton:hover { background:rgba(125,155,185,0.15); }"
-      "QToolButton#sidePanelQuickAccessButton:checked { background:rgba(80,150,200,0.22); border-color:rgba(90,160,210,0.3); }"));
+      "QWidget#sidePanelQuickAccessRows { background:transparent; }"
+      "QToolButton#sidePanelQuickAccessButton { padding:0; border:1px solid rgba(125,155,185,0.18);"
+      "border-radius:8px; background:rgba(125,155,185,0.08); color:palette(window-text); }"
+      "QToolButton#sidePanelQuickAccessButton:hover { background:rgba(125,155,185,0.18); }"
+      "QToolButton#sidePanelQuickAccessButton:checked { background:rgba(80,150,200,0.26); border-color:rgba(90,160,210,0.45); }"));
   hide();
 }
 
+QToolButton *SidePanelQuickAccessWidget::createButton(const QString &key) {
+  auto *button = new QToolButton(grid_);
+  button->setObjectName(QStringLiteral("sidePanelQuickAccessButton"));
+  button->setProperty("dalinira_i18n_skip", true);
+  button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+  button->setCheckable(true);
+  button->setFixedSize(kCell - kGap, kCell - kGap);
+  button->setIconSize(QSize(18, 18));
+  button->setCursor(Qt::PointingHandCursor);
+  button->setContextMenuPolicy(Qt::CustomContextMenu);
+  // Clicks and menus read the button's current item: the same button is
+  // reused across updates.
+  connect(button, &QToolButton::clicked, this, [this, button] {
+    const int tab = button->property("quickAccessTab").toInt();
+    if (tab >= 0) emit tabActivated(tab);
+    else emit activated(button->property("quickAccessUrl").toUrl());
+  });
+  connect(button, &QWidget::customContextMenuRequested, this, [this, button](const QPoint &pos) {
+    const int tab = button->property("quickAccessTab").toInt();
+    if (tab >= 0) {
+      emit tabContextMenuRequested(tab, button->mapToGlobal(pos));
+      return;
+    }
+    QMenu menu(button);
+    auto *remove = menu.addAction(dalinira::i18n::I18n::text(QStringLiteral("bookmark.remove_shortcut")).arg(button->text()));
+    if (menu.exec(button->mapToGlobal(pos)) == remove) emit removeRequested(button->property("quickAccessUrl").toUrl());
+  });
+  button->installEventFilter(this);
+  buttons_.insert(key, button);
+  return button;
+}
+
 void SidePanelQuickAccessWidget::setItems(const QVector<SidePanelQuickAccessItem> &items) {
-  QSet<QUrl> kept;
-  for (const auto &item : items) kept.insert(item.url);
+  const auto keyOf = [](const SidePanelQuickAccessItem &item) {
+    return item.tabIndex >= 0 ? QStringLiteral("tab:%1").arg(item.tabIndex)
+                              : QStringLiteral("site:") + item.url.toString();
+  };
+  QSet<QString> kept;
+  for (const auto &item : items) kept.insert(keyOf(item));
   for (auto it = buttons_.begin(); it != buttons_.end();) {
     if (kept.contains(it.key())) { ++it; continue; }
     auto *button = it.value();
-    rows_->removeWidget(button);
+    cells_->removeWidget(button);
     button->hide();
     button->deleteLater();
     it = buttons_.erase(it);
   }
+  order_.clear();
   for (int index = 0; index < items.size(); ++index) {
     const auto &item = items[index];
-    auto *button = buttons_.value(item.url);
-    if (!button) {
-      button = new QToolButton(scroll_->widget());
-      button->setObjectName(QStringLiteral("sidePanelQuickAccessButton"));
-      button->setProperty("dalinira_i18n_skip", true);
-      button->setProperty("quickAccessUrl", item.url);
-      button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-      button->setCheckable(true);
-      button->setFixedHeight(32);
-      button->setMinimumWidth(0);
-      button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-      button->setIconSize(QSize(16, 16));
-      button->setCursor(Qt::PointingHandCursor);
-      button->setContextMenuPolicy(Qt::CustomContextMenu);
-      connect(button, &QToolButton::clicked, this, [this, url = item.url] { emit activated(url); });
-      connect(button, &QWidget::customContextMenuRequested, this, [this, button, url = item.url](const QPoint &pos) {
-        QMenu menu(button);
-        auto *remove = menu.addAction(dalinira::i18n::I18n::text(QStringLiteral("bookmark.remove_shortcut")).arg(button->text()));
-        if (menu.exec(button->mapToGlobal(pos)) == remove) emit removeRequested(url);
-      });
-      buttons_.insert(item.url, button);
-    }
-    rows_->insertWidget(index, button);
+    const QString key = keyOf(item);
+    auto *button = buttons_.value(key);
+    if (!button) button = createButton(key);
+    const bool site = item.tabIndex < 0;
+    button->setProperty("quickAccessUrl", site ? item.url : QUrl());
+    button->setProperty("quickAccessTab", item.tabIndex);
+    button->setProperty("quickAccessOrder", index);
+    button->setProperty("quickAccessLoaded", item.loaded);
     button->setText(item.title.isEmpty() ? item.url.host() : item.title);
     button->setAccessibleName(button->text());
-    button->setToolTip(item.url.toDisplayString());
-    button->setIcon(item.icon);
+    button->setToolTip(site ? QStringLiteral("%1\n%2").arg(button->text(), item.url.toDisplayString()) : button->text());
+    // A saved site without its tab yet: a dimmed icon.
+    button->setIcon(item.loaded || item.icon.isNull() ? item.icon
+                                                      : QIcon(item.icon.pixmap(18, 18, QIcon::Disabled)));
     button->setChecked(item.active);
-    button->setProperty("quickAccessLoaded", item.loaded);
     button->show();
+    order_.push_back(button);
   }
-  scroll_->setFixedHeight(qMin(static_cast<int>(items.size()), 6) * 34 + 2);
+  reflow();
   setVisible(!items.isEmpty());
+}
+
+void SidePanelQuickAccessWidget::reflow() {
+  for (auto *button : order_) cells_->removeWidget(button);
+  const int available = std::max(kCell, (grid_->width() > 0 ? grid_->width() : width()) - 4);
+  const int columns = std::max(1, available / kCell);
+  for (int i = 0; i < order_.size(); ++i) cells_->addWidget(order_[i], i / columns, i % columns);
+}
+
+void SidePanelQuickAccessWidget::resizeEvent(QResizeEvent *event) {
+  QWidget::resizeEvent(event);
+  reflow();
+}
+
+// A pinned tab's icon dragged away (onto the tab list: the panel unpins it).
+bool SidePanelQuickAccessWidget::eventFilter(QObject *watched, QEvent *event) {
+  auto *button = qobject_cast<QToolButton *>(watched);
+  if (button && button->property("quickAccessTab").toInt() >= 0) {
+    if (event->type() == QEvent::MouseButtonPress) {
+      pressGlobal_ = static_cast<QMouseEvent *>(event)->globalPosition().toPoint();
+    } else if (event->type() == QEvent::MouseButtonRelease) {
+      const QPoint global = static_cast<QMouseEvent *>(event)->globalPosition().toPoint();
+      if ((global - pressGlobal_).manhattanLength() >= QApplication::startDragDistance() &&
+          !button->rect().contains(button->mapFromGlobal(global))) {
+        button->setDown(false);
+        emit tabDragReleased(button->property("quickAccessTab").toInt(), global);
+        return true;  // a drag, not a click
+      }
+    }
+  }
+  return QWidget::eventFilter(watched, event);
 }
 }  // namespace dalinira::layout

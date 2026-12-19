@@ -1,12 +1,16 @@
 #include "browser_layout_controller.h"
 
+#include "core/browser_ui_metrics.h"
+
 #include <QApplication>
 #include <QCursor>
 #include <QEvent>
+#include <QHBoxLayout>
 #include <QMouseEvent>
 #include <QPropertyAnimation>
 #include <QSettings>
 #include <QWindow>
+#include <algorithm>
 
 namespace dalinira::layout {
 
@@ -49,6 +53,18 @@ void setSidePanelAutoHideEnabled(bool enabled) {
   settings.sync();
 }
 
+namespace {
+const QString kSidePanelBookmarksKey = QStringLiteral("browser/sidePanelBookmarks");
+}
+
+bool sidePanelBookmarksVisible() { return QSettings().value(kSidePanelBookmarksKey, false).toBool(); }
+
+void setSidePanelBookmarksVisible(bool visible) {
+  QSettings settings;
+  settings.setValue(kSidePanelBookmarksKey, visible);
+  settings.sync();
+}
+
 BrowserLayoutController::BrowserLayoutController(QWidget *window,
                                                  QWidget *bodyContainer,
                                                  QBoxLayout *bodyLayout,
@@ -88,6 +104,36 @@ BrowserLayoutController::BrowserLayoutController(QWidget *window,
     if (!pointerOverPanel(QCursor::pos())) hidePointerRevealed();
   });
 
+  // The window controls strip (side layouts): a plain row, empty space (the
+  // title-drag area) then the caption box at its right end.
+  if (window_) {
+    topStrip_ = new QWidget(window_);
+    topStrip_->setObjectName(QStringLiteral("windowControlsStrip"));
+    topStrip_->setAttribute(Qt::WA_StyledBackground, true);
+    topStrip_->setAttribute(Qt::WA_ShowWithoutActivating);
+    topStrip_->setMouseTracking(true);
+    topStrip_->setFixedHeight(dalinira::ui::BrowserChromeMetrics::topBarHeight);
+    auto *stripLayout = new QHBoxLayout(topStrip_);
+    stripLayout->setContentsMargins(0, 0, 0, 0);
+    stripLayout->setSpacing(0);
+    stripLayout->addStretch(1);
+    topStrip_->hide();
+  }
+  topHideTimer_ = new QTimer(this);
+  topHideTimer_->setObjectName(QStringLiteral("windowControlsHideTimer"));
+  topHideTimer_->setSingleShot(true);
+  topHideTimer_->setInterval(kTopHideDelayMs);
+  connect(topHideTimer_, &QTimer::timeout, this, [this] {
+    if (!topStripRevealed_) return;
+    // The latest pointer event decides (Enter/Leave of the strip, or a move):
+    // the global cursor position can be stale (Wayland, after the pointer
+    // left the window), and so can a synthetic Enter sent when it was shown.
+    if (pointerOnWindowControls_ || windowControlsBusy()) {
+      topHideTimer_->start();
+      return;
+    }
+    hideWindowControls();
+  });
 }
 
 bool BrowserLayoutController::isSidePanelVisible() const {
@@ -158,6 +204,8 @@ void BrowserLayoutController::setLayoutMode(BrowserLayoutMode mode, bool animate
   animationsEnabled_ = false;
   applyState(targetState());
   animationsEnabled_ = animated;
+  topStripRevealed_ = false;
+  updateWindowControlsStrip();
   emit pinnedChanged(isPinned());
   emit layoutModeChanged(mode_);
 }
@@ -169,7 +217,9 @@ void BrowserLayoutController::applyClassicLayout(bool /*animated*/) {
 }
 
 void BrowserLayoutController::applyLeftPanelLayout(bool /*animated*/) {
-  if (topBar_) topBar_->setVisible(!fullScreen_);
+  // Zen's compact mode: no window-wide strip above the page. The caption
+  // buttons and the title-drag area live in the panel's own header.
+  if (topBar_) topBar_->hide();
   if (navBar_) navBar_->hide();
   if (tabStrip_) tabStrip_->hide();
 }
@@ -271,6 +321,7 @@ void BrowserLayoutController::setFullScreen(bool fullScreen) {
   fullScreen_ = fullScreen;
   pointerRevealed_ = false;
   hideTimer_->stop();
+  topStripRevealed_ = false;  // full screen is never covered; leaving it starts hidden
   evaluate();
 }
 
@@ -313,6 +364,7 @@ void BrowserLayoutController::evaluate(bool navigation) {
   }
   if (next != state_) applyState(next);
   updateRevealEdge();
+  updateWindowControlsStrip();
 }
 
 void BrowserLayoutController::applyState(SidePanelState next) {
@@ -414,6 +466,101 @@ void BrowserLayoutController::updateRevealEdge() {
   revealEdge_->setGeometry(origin.x() + x, origin.y(), kRevealEdgePx, bodyContainer_->height());
   revealEdge_->show();
   revealEdge_->raise();
+}
+
+// --- Window controls strip (Zen's compact mode, top edge) ----------------------------------
+
+QRect BrowserLayoutController::windowControlsRect() const {
+  if (!window_ || !pageStack_ || !topStrip_ || mode_ == BrowserLayoutMode::Classic || fullScreen_) return {};
+  // Over the page area only: a docked panel keeps its own header usable.
+  const QPoint origin = pageStack_->mapTo(window_, QPoint(0, 0));
+  return QRect(origin.x(), 0, pageStack_->width(), topStrip_->height());
+}
+
+void BrowserLayoutController::updateWindowControlsStrip() {
+  if (!topStrip_) return;
+  const QRect rect = windowControlsRect();
+  if (rect.isEmpty()) {
+    topHideTimer_->stop();
+    topStripRevealed_ = false;
+    topStrip_->hide();
+    if (topRevealEdge_) topRevealEdge_->hide();
+    return;
+  }
+  // A Gecko page is a native child of the window: the strip and its edge
+  // join the window's native overlays, kept stacked above the page.
+  const bool native = nativeOverlayHost_ != nullptr;
+  if (!topRevealEdge_) {
+    topRevealEdge_ = new QWidget(window_);
+    topRevealEdge_->setObjectName(QStringLiteral("windowControlsRevealEdge"));
+    topRevealEdge_->setAttribute(Qt::WA_ShowWithoutActivating);
+    topRevealEdge_->setAutoFillBackground(true);
+    topRevealEdge_->setFocusPolicy(Qt::NoFocus);
+    topRevealEdge_->setMouseTracking(true);
+  }
+  for (QWidget *overlay : {topRevealEdge_.data(), topStrip_.data()}) {
+    if (!native || overlay->property("daliniraNativeOverlay").toBool()) continue;
+    overlay->setProperty("daliniraNativeOverlay", true);
+    overlay->winId();
+  }
+  // A foreign page reports no Qt mouse moves: a thin native edge gets Enter
+  // itself. Opaque (a native window cannot be translucent), so only 2 px of
+  // the page's top; moves Qt does see use the full kTopRevealEdgePx band.
+  topRevealEdge_->setGeometry(rect.x(), 0, rect.width(), std::min(2, kTopRevealEdgePx));
+  topRevealEdge_->show();
+  topRevealEdge_->raise();
+  topStrip_->setGeometry(rect);
+  topStrip_->setVisible(topStripRevealed_);
+  if (topStripRevealed_) topStrip_->raise();
+}
+
+void BrowserLayoutController::revealWindowControls() {
+  if (windowControlsRect().isEmpty()) return;
+  topHideTimer_->stop();
+  if (topStripRevealed_) return;
+  topStripRevealed_ = true;
+  updateWindowControlsStrip();
+}
+
+void BrowserLayoutController::hideWindowControls() {
+  topHideTimer_->stop();
+  pointerOnWindowControls_ = false;
+  if (!topStripRevealed_) return;
+  topStripRevealed_ = false;
+  updateWindowControlsStrip();
+}
+
+bool BrowserLayoutController::pointerInTopRevealBand(const QPoint &globalPos) const {
+  const QRect rect = windowControlsRect();
+  if (rect.isEmpty() || !window_) return false;
+  const QPoint local = window_->mapFromGlobal(globalPos);
+  return local.x() >= rect.left() && local.x() <= rect.right() && local.y() >= 0 && local.y() < kTopRevealEdgePx;
+}
+
+bool BrowserLayoutController::pointerOverWindowControls(const QPoint &globalPos) const {
+  const QRect rect = windowControlsRect();
+  if (rect.isEmpty() || !window_) return false;
+  return rect.adjusted(0, 0, 0, kTopHoldSlackPx).contains(window_->mapFromGlobal(globalPos));
+}
+
+// A caption button held down, or a window move/resize in progress: the strip
+// stays until the button is released.
+bool BrowserLayoutController::windowControlsBusy() const {
+  return QApplication::mouseButtons() != Qt::NoButton;
+}
+
+void BrowserLayoutController::updateWindowControlsForPointer(const QPoint &globalPos) {
+  if (windowControlsRect().isEmpty()) return;
+  if (!topStripRevealed_) {
+    if (pointerInTopRevealBand(globalPos)) {
+      revealWindowControls();
+      pointerOnWindowControls_ = true;  // the band is under the strip
+    }
+    return;
+  }
+  pointerOnWindowControls_ = pointerOverWindowControls(globalPos);
+  if (pointerOnWindowControls_) topHideTimer_->stop();
+  else if (!topHideTimer_->isActive()) topHideTimer_->start();
 }
 
 void BrowserLayoutController::prepareNativeOverlay() {
@@ -530,6 +677,29 @@ bool BrowserLayoutController::pointerOverPanel(const QPoint &globalPos) const {
 
 bool BrowserLayoutController::eventFilter(QObject *watched, QEvent *event) {
   if (watched == bodyContainer_ && event->type() == QEvent::Resize) updateRevealEdge();
+  // Window controls strip: follows the page area; revealed from the top edge.
+  if (mode_ != BrowserLayoutMode::Classic && topStrip_) {
+    if ((watched == pageStack_ || watched == window_) && (event->type() == QEvent::Resize || event->type() == QEvent::Move))
+      updateWindowControlsStrip();
+    if (watched == topRevealEdge_ && event->type() == QEvent::Enter && !topStripRevealed_) {
+      revealWindowControls();
+      pointerOnWindowControls_ = true;  // the edge is under the strip
+    }
+    if (watched == topStrip_ && event->type() == QEvent::Enter && event->spontaneous()) {
+      pointerOnWindowControls_ = true;
+      topHideTimer_->stop();
+    }
+    if (watched == topStrip_ && event->type() == QEvent::Leave) {
+      pointerOnWindowControls_ = false;
+      if (topStripRevealed_) topHideTimer_->start();
+    }
+    if (event->type() == QEvent::MouseMove) {
+      auto *widget = qobject_cast<QWidget *>(watched);
+      if (widget ? (widget->window() == window_ && !widget->isWindow()) || widget == window_
+                 : isEmbeddedPageWindow(qobject_cast<QWindow *>(watched)))
+        updateWindowControlsForPointer(static_cast<QMouseEvent *>(event)->globalPosition().toPoint());
+    }
+  }
   if (event->type() == QEvent::FocusOut && sidePanel_) {
     auto *widget = qobject_cast<QWidget *>(watched);
     if (widget && sidePanel_->isAncestorOf(widget)) {

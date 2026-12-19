@@ -17,22 +17,23 @@ void NavigationControlsController::setInSidePanel(bool inSidePanel, bool fullScr
   auto *navLayout = controls_.navigationBar ? qobject_cast<QHBoxLayout *>(controls_.navigationBar->layout()) : nullptr;
   if (!sidePanel_ || !navLayout || !controls_.topBar || !controls_.address || !controls_.back ||
       !controls_.forward || !controls_.reload || !controls_.bookmark || !controls_.menu ||
-      !controls_.minimize || !controls_.maximize || !controls_.close) return;
+      !controls_.minimize || !controls_.maximize || !controls_.close || !controls_.captions) return;
+  auto *topLayout = qobject_cast<QHBoxLayout *>(controls_.topBar->layout());
+  QWidget *strip = layoutController_ ? layoutController_->windowControlsStrip() : nullptr;
+  auto *stripLayout = strip ? qobject_cast<QHBoxLayout *>(strip->layout()) : nullptr;
+  if (!topLayout || !stripLayout) return;
   if (inSidePanel == inSidePanel_) return;
   inSidePanel_ = inSidePanel;
   const bool addressFocused = controls_.address->hasFocus();
   const QList<QToolButton *> leading{controls_.back, controls_.forward, controls_.reload, controls_.bookmark};
   using Metrics = dalinira::ui::BrowserChromeMetrics;
-  // Retain the caption strip/drag area, with less height beside vertical tabs.
-  const int captionHeight = inSidePanel ? Metrics::sidePanelHeaderHeight : Metrics::topBarHeight;
-  controls_.topBar->setFixedHeight(captionHeight);
-  // The slim side-panel header takes the side panel's surface colour (style sheet).
-  controls_.topBar->setProperty("sidePanelHeader", inSidePanel);
-  controls_.topBar->style()->unpolish(controls_.topBar);
-  controls_.topBar->style()->polish(controls_.topBar);
-  if (auto *caption = controls_.topBar->findChild<QWidget *>(QStringLiteral("captionBox"))) caption->setFixedHeight(captionHeight);
-  for (QToolButton *button : {controls_.minimize, controls_.maximize, controls_.close}) button->setFixedSize(inSidePanel ? Metrics::captionCellWidthCompact : Metrics::captionCellWidth, captionHeight);
   if (inSidePanel) {
+    // Zen's compact mode: no window-wide strip above the page. The caption
+    // box (same cells as in the classic tab row) moves to the end of the
+    // window controls strip, revealed from the window's top edge.
+    topLayout->removeWidget(controls_.captions);
+    stripLayout->addWidget(controls_.captions, 0, Qt::AlignTop | Qt::AlignRight);
+    controls_.captions->show();
     // Discover all feature controls in toolbar order, including optional ones.
     featureControls_.clear();
     for (int i = 0; i < navLayout->count(); ++i) {
@@ -70,6 +71,11 @@ void NavigationControlsController::setInSidePanel(bool inSidePanel, bool fullScr
     sidePanel_->setChromeControls({}, {});
     sidePanel_->setAddressControl(nullptr);
     sidePanel_->setFeatureControls({});
+    // Back to the top bar's last place (after the tab strip), as built.
+    stripLayout->removeWidget(controls_.captions);
+    controls_.captions->setParent(controls_.topBar);
+    topLayout->addWidget(controls_.captions, 0, Qt::AlignTop | Qt::AlignRight);
+    controls_.captions->show();
     for (QToolButton *button : {controls_.back, controls_.forward, controls_.reload, controls_.bookmark, controls_.menu}) {
       button->setParent(controls_.navigationBar);
       button->setFixedSize(Metrics::navigationButtonSize, Metrics::navigationButtonSize);

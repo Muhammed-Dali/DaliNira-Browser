@@ -1508,6 +1508,8 @@
   "settings.appearance.show_frequent_sites_desc": "Seçili kaynaktaki siteleri yeni sekmede gösterir.",
   "settings.appearance.side_tabs_auto_hide": "Yan sekmeleri otomatik gizle",
   "settings.appearance.side_tabs_auto_hide_desc": "Web sitelerinde yan sekmeler sayfaya tam genişlik bırakmak için gizlenir; geri getirmek için işaretçiyi pencere kenarına götürün. Yeni Sekme sayfasında açık kalırlar.",
+  "settings.appearance.side_panel_bookmarks": "Yan panelde yer imlerini göster",
+  "settings.appearance.side_panel_bookmarks_desc": "Yer imleri listesi yan panelde hızlı erişim ile açık sekmeler arasında görünür. Kapatınca yer imleri silinmez; menüden ve yer imleri kitaplığından açılabilir.",
   "settings.appearance.tab_style_card": "SEKME GÖRÜNÜMÜ VE TARZLARI",
   "settings.appearance.tab_style_pill": "Modern Kapsül (Yüzen Sekme)",
   "settings.appearance.tab_style_pill_desc": "Alt çubuğa bitişik olmak yerine hafif boşlukla yüzen, dört köşesi yuvarlatılmış modern kapsül görünümü.",

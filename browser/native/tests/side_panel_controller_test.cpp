@@ -1,5 +1,8 @@
 #include <QApplication>
 #include <QHBoxLayout>
+#include <QListWidget>
+#include <QToolButton>
+#include <algorithm>
 #include <QSettings>
 #include <QStackedWidget>
 #include <QTemporaryDir>
@@ -94,5 +97,45 @@ int main(int argc, char **argv) {
   }
   first.reply(css);
   CHECK(!panel.newTabBackdrop().valid);
+
+  // The pinned grid: saved sites first (loaded when a tab is bound), then the
+  // pinned tabs no saved site presents. Grid tabs have no list row.
+  {
+    const QUrl s1(QStringLiteral("https://saved.example/")), s2(QStringLiteral("https://idle.example/"));
+    const auto grid = [&panel] {
+      QList<QToolButton *> buttons;
+      for (auto *button : panel.findChildren<QToolButton *>(QStringLiteral("sidePanelQuickAccessButton")))
+        if (!button->isHidden()) buttons.push_back(button);
+      std::sort(buttons.begin(), buttons.end(), [](QToolButton *a, QToolButton *b) {
+        return a->property("quickAccessOrder").toInt() < b->property("quickAccessOrder").toInt();
+      });
+      return buttons;
+    };
+    controller.applyLayoutMode(BrowserLayoutMode::FloatingSidebar, false);
+    SidePanelTabInfo t0{10, QStringLiteral("Pinned"), {}, false, false};
+    t0.pinned = true;
+    SidePanelTabInfo t1{11, QStringLiteral("Plain"), {}, false, false};
+    SidePanelTabInfo t2{12, QStringLiteral("Saved"), {}, false, false};
+    t2.pinned = true;  // pinned and bound to a saved site: shown once
+    controller.setTabs({{t0, &first, {}}, {t1, &second, {}}, {t2, &second, s1}}, 1,
+                       {{s1, QStringLiteral("Saved")}, {s2, QStringLiteral("Idle")}});
+    settle();
+    const auto buttons = grid();
+    CHECK(buttons.size() == 3);
+    CHECK(buttons[0]->property("quickAccessUrl").toUrl() == s1 && buttons[0]->property("quickAccessLoaded").toBool());
+    CHECK(buttons[1]->property("quickAccessUrl").toUrl() == s2 && !buttons[1]->property("quickAccessLoaded").toBool());
+    CHECK(buttons[2]->property("quickAccessTab").toInt() == 0 && buttons[2]->property("quickAccessLoaded").toBool());
+    auto *list = panel.findChild<QListWidget *>(QStringLiteral("sidePanelTabList"));
+    CHECK(list && list->count() == 3);
+    CHECK(list->item(0)->isHidden() && !list->item(1)->isHidden() && list->item(2)->isHidden());
+    int selected = -1;
+    auto connection = QObject::connect(&panel, &BrowserSidePanel::tabSelected, [&](int i) { selected = i; });
+    buttons[2]->click();
+    CHECK(selected == 0);
+    QObject::disconnect(connection);
+    controller.applyLayoutMode(BrowserLayoutMode::Classic, false);
+    settle();
+    CHECK(grid().isEmpty());
+  }
   std::cout << "PASS panel snapshots, coalesced backdrop requests, stale replies and coordinator lifetime\n";
 }

@@ -20,6 +20,7 @@ struct SavedTab final {
   QString groupName;
   QColor groupColor;
   bool groupCollapsed = false;
+  QUuid groupParentId;  // TabGroup::parentId (reserved, null for top-level groups)
   // Fully sleeping (discarded) when the session was saved.
   bool sleeping = false;
   QUrl quickAccessUrl;

@@ -359,20 +359,7 @@ void BrowserWindow::onTabContextMenuRequested(int index, const QPoint &globalPos
   // 3. Sekmeyi yeni gruba ekle / Sekmeyi gruptan çıkar / Gruplar alt menüsü
   if (tab.groupId.has_value() && groupModel_ && groupModel_->hasGroup(*tab.groupId)) {
     QAction *ungroup = menu.addAction(BrowserIcons::icon(BrowserIcon::Grid), I18n::text(QStringLiteral("tab.context.ungroup")));
-    connect(ungroup, &QAction::triggered, this, [this, tabId] {
-      if (groupModel_) {
-        const int idx = findIndexByTabId(tabId);
-        if (idx >= 0 && tabs_[idx].groupId.has_value()) {
-          const QUuid gid = *tabs_[idx].groupId;
-          groupModel_->removeTabFromGroup(tabId);
-          tabs_[idx].groupId = std::nullopt;
-          if (groupModel_->groupTabCount(gid) == 0) {
-            groupModel_->removeGroup(gid);
-          }
-          tabStrip_->update();
-        }
-      }
-    });
+    connect(ungroup, &QAction::triggered, this, [this, tabId] { removeTabFromGroup(tabId); });
   } else {
     const auto groups = groupModel_ ? groupModel_->allGroups() : QList<dalinira::desktop_tabs::TabGroup>{};
     if (groups.isEmpty()) {
@@ -392,16 +379,7 @@ void BrowserWindow::onTabContextMenuRequested(int index, const QPoint &globalPos
         QString title = g.name.trimmed().isEmpty() ? I18n::text(QStringLiteral("tabgroup.unnamed")) : g.name;
         QAction *gAct = groupSub->addAction(title);
         const QUuid gid = g.id;
-        connect(gAct, &QAction::triggered, this, [this, tabId, gid] {
-          if (groupModel_) {
-            const int idx = findIndexByTabId(tabId);
-            if (idx >= 0) {
-              tabs_[idx].groupId = gid;
-              groupModel_->setTabGroup(tabId, gid);
-              tabStrip_->update();
-            }
-          }
-        });
+        connect(gAct, &QAction::triggered, this, [this, tabId, gid] { assignTabToGroup(tabId, gid); });
       }
     }
   }

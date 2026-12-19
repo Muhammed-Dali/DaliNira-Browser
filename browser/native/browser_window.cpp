@@ -878,6 +878,16 @@ void BrowserWindow::setupUi() {
   tabStrip_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
   groupModel_ = new dalinira::desktop_tabs::TabGroupModel(this);
   tabStrip_->setGroupModel(groupModel_);
+  // The side panel shows groups as folders: any group change refreshes it.
+  {
+    using dalinira::desktop_tabs::TabGroupModel;
+    const auto refresh = [this] { scheduleSidePanelTabs(); };
+    connect(groupModel_, &TabGroupModel::groupAdded, this, refresh);
+    connect(groupModel_, &TabGroupModel::groupUpdated, this, refresh);
+    connect(groupModel_, &TabGroupModel::groupRemoved, this, refresh);
+    connect(groupModel_, &TabGroupModel::tabGroupAssigned, this, refresh);
+    connect(groupModel_, &TabGroupModel::tabGroupRemoved, this, refresh);
+  }
   connect(tabStrip_, &dalinira::desktop_tabs::TabStripWidget::groupChipClicked,
           this, [this](const QUuid &groupId, const QPoint &globalPos) {
     showTabGroupPopup(groupId, globalPos);
@@ -1179,6 +1189,7 @@ void BrowserWindow::setupUi() {
 
   sidePanel_ = new dalinira::layout::BrowserSidePanel(bodyContainer_);
   sidePanel_->hide();
+  sidePanel_->setBookmarksEnabled(dalinira::layout::sidePanelBookmarksVisible());
 
   pageStack_ = new QStackedWidget(bodyContainer_);
   pageStack_->setObjectName(QStringLiteral("pageStack"));
@@ -1212,6 +1223,7 @@ void BrowserWindow::setupUi() {
   controls.minimize = minBtn_;
   controls.maximize = maxBtn_;
   controls.close = closeBtn_;
+  controls.captions = closeBtn_ ? closeBtn_->parentWidget() : nullptr;  // #captionBox
   navigationControls_ = new dalinira::layout::NavigationControlsController(controls, sidePanel_, layoutController_, this);
   applyLayoutMode(dalinira::layout::BrowserSidePanelController::initialLayoutMode());
 
@@ -1236,6 +1248,26 @@ void BrowserWindow::setupUi() {
   });
   connect(sidePanel_, &dalinira::layout::BrowserSidePanel::tabContextMenuRequested,
           this, &BrowserWindow::onTabContextMenuRequested);
+  // Folders: a header click folds the group, its menu is the group's popup,
+  // drops join or leave a group, and the pinned grid pins or unpins.
+  connect(sidePanel_, &dalinira::layout::BrowserSidePanel::groupCollapseToggled, this, [this](const QUuid &id) {
+    if (!groupModel_) return;
+    if (auto group = groupModel_->group(id)) {
+      group->collapsed = !group->collapsed;
+      groupModel_->addOrUpdateGroup(*group);  // saved with the session, as the pins
+    }
+  });
+  connect(sidePanel_, &dalinira::layout::BrowserSidePanel::groupContextMenuRequested, this,
+          [this](const QUuid &id, QPoint global) { showTabGroupPopup(id, global); });
+  connect(sidePanel_, &dalinira::layout::BrowserSidePanel::tabGroupDropRequested, this,
+          [this](int index, const QUuid &id) {
+    if (index < 0 || index >= tabs_.size()) return;
+    if (id.isNull()) removeTabFromGroup(tabs_[index].id);
+    else assignTabToGroup(tabs_[index].id, id);
+  });
+  connect(sidePanel_, &dalinira::layout::BrowserSidePanel::tabPinDropRequested, this, [this](int index, bool pinned) {
+    if (index >= 0 && index < tabs_.size() && tabs_[index].isPinned != pinned) toggleTabPin(index);
+  });
   // A side tab's hover card is the classic strip's card (same memory lines).
   connect(sidePanel_, &dalinira::layout::BrowserSidePanel::tabHovered, this, &BrowserWindow::onTabHovered);
   connect(sidePanel_, &dalinira::layout::BrowserSidePanel::tabHoverLeave, this, &BrowserWindow::onTabHoverLeave);
@@ -1464,7 +1496,7 @@ void BrowserWindow::setupStyle() {
       "}"
       "#tabSearchBtn:hover { background-color: rgba(255, 255, 255, 0.12); }"
       "#captionBox { background: transparent; }"
-      "#topBar[sidePanelHeader=\"true\"] { background-color: #090a0e; }"
+      "#windowControlsStrip { background-color: #090a0e; }"
       "#navBar {"
       "  background-color: #393b42;"
       "  border: none;"
@@ -1632,7 +1664,7 @@ void BrowserWindow::setupStyle() {
   if (isLight) {
     setStyleSheet(styleSheet() + tokens(QStringLiteral(
         "QMainWindow, #centralRoot, #topBar, #tabStrip { background-color:#eef2f7; }"
-        "#topBar[sidePanelHeader=\"true\"] { background-color:#f3f6fa; }"
+        "#windowControlsStrip { background-color:#f3f6fa; }"
         "#navBar, #bookmark-bar { background-color:#ffffff; color:#202a36; }"
         "#bookmark-bar { border-bottom:1px solid #d3dbe5; }"
         "#bookmark-bar[floatingCard=\"true\"] { border:1px solid #c7d1dc; border-radius:10px; }"
@@ -1681,7 +1713,7 @@ void BrowserWindow::setupStyle() {
     }
     setStyleSheet(styleSheet() + QStringLiteral(
         "QMainWindow, #centralRoot, #topBar, #tabStrip { background-color:%1; }"
-        "#topBar[sidePanelHeader=\"true\"] { background-color:%1; }"
+        "#windowControlsStrip { background-color:%1; }"
         "#navBar, #bookmark-bar { background-color:%2; color:%5; }"
         "#bookmark-bar { border-bottom:1px solid %4; }"
         "#bookmark-bar QToolButton, #navBar > QToolButton, #extensionsToolbar > QToolButton, #tabSearchBtn { color:%5; }"
@@ -1704,7 +1736,9 @@ void BrowserWindow::setupStyle() {
       // Transparent header: the backdrop (behind them) shows through. A
       // floating bookmarks bar is a card of its own and stays opaque.
       setStyleSheet(styleSheet() + QStringLiteral(
-          "#centralRoot, #topBar, #topBar[sidePanelHeader=\"true\"], #tabStrip, #navBar, #bookmark-bar"
+          // (#windowControlsStrip floats over the page as a native window:
+          // it keeps its opaque colour, as the floating bookmarks bar does.)
+          "#centralRoot, #topBar, #tabStrip, #navBar, #bookmark-bar"
           " { background-color:transparent; }"
           "#bookmark-bar { border-bottom:none; }"
           "#bookmark-bar[floatingCard=\"true\"] { background-color:%1; border:1px solid %2; }")
@@ -2073,7 +2107,10 @@ void BrowserWindow::wireEngineViewSignals(dalinira::engine::EngineView *engineVi
   // side panel's edge reveal follows them, event-driven.
   connect(engineView, &dalinira::engine::EngineView::pagePointerMoved, this, [this, engineView](const QPoint &globalPos) {
     if (engineView->window() != this) return;
-    if (layoutController_) layoutController_->updatePanelForPointer(globalPos);
+    if (layoutController_) {
+      layoutController_->updatePanelForPointer(globalPos);
+      layoutController_->updateWindowControlsForPointer(globalPos);
+    }
     if (bookmarkBarController_) bookmarkBarController_->updateForPointer(globalPos);
   });
 
@@ -4389,6 +4426,22 @@ void BrowserWindow::scheduleSidePanelBackdrop() {
   if (sidePanelController_) sidePanelController_->refreshBackdrop();
 }
 
+void BrowserWindow::scheduleSidePanelTabs() {
+  if (sidePanelTabsQueued_) return;
+  sidePanelTabsQueued_ = true;
+  QTimer::singleShot(0, this, [this] {
+    sidePanelTabsQueued_ = false;
+    updateSidePanelTabs();
+  });
+}
+
+void BrowserWindow::applySidePanelBookmarksToAllWindows(bool visible) {
+  dalinira::layout::setSidePanelBookmarksVisible(visible);
+  for (QWidget *widget : QApplication::topLevelWidgets())
+    if (auto *window = qobject_cast<BrowserWindow *>(widget); window && window->sidePanel_)
+      window->sidePanel_->setBookmarksEnabled(visible);
+}
+
 void BrowserWindow::applySidePanelAutoHideToAllWindows(bool enabled) {
   dalinira::layout::setSidePanelAutoHideEnabled(enabled);
   for (QWidget *widget : QApplication::topLevelWidgets()) {
@@ -4421,9 +4474,17 @@ void BrowserWindow::updateSidePanelTabs() {
   rows.reserve(tabs_.size());
   for (int i = 0; i < tabs_.size(); ++i) {
     const auto &tab = tabs_[i];
-    rows.push_back({{tab.id, tab.title, tab.icon, tab.isLoading, isTabSleeping(i)}, tab.engineView, tab.quickAccessUrl});
+    dalinira::layout::SidePanelTabInfo info{tab.id, tab.title, tab.icon, tab.isLoading, isTabSleeping(i)};
+    info.pinned = tab.isPinned;
+    if (groupModel_)
+      if (const auto group = groupModel_->groupIdForTab(tab.id)) info.groupId = *group;
+    rows.push_back({info, tab.engineView, tab.quickAccessUrl});
   }
-  sidePanelController_->setTabs(rows, tabStrip_ ? tabStrip_->currentIndex() : -1, shortcuts);
+  // Groups are the panel's folders; their state is the tab strip's own.
+  QVector<dalinira::layout::SidePanelGroupInfo> groups;
+  if (groupModel_)
+    for (const auto &group : groupModel_->allGroups()) groups.push_back({group.id, group.name, group.color, group.collapsed});
+  sidePanelController_->setTabs(rows, tabStrip_ ? tabStrip_->currentIndex() : -1, shortcuts, groups);
 }
 
 void BrowserWindow::showSettings(SettingsPage::Category category) {
@@ -4515,6 +4576,7 @@ SettingsPage *BrowserWindow::createSettingsPage(SettingsPage::Category category)
   };
   hooks.setTheme = &BrowserWindow::applyAppearanceToAllWindows;
   hooks.setSidePanelAutoHide = &BrowserWindow::applySidePanelAutoHideToAllWindows;
+  hooks.setSidePanelBookmarks = &BrowserWindow::applySidePanelBookmarksToAllWindows;
   hooks.reopenOnboarding = [this] {
     dalinira::onboarding::OnboardingManager::instance().reopenOnboarding();
     saveSessionNow();
@@ -6130,7 +6192,8 @@ void BrowserWindow::restoreSession(const QVector<SavedTab> &savedTabs) {
         tabs_[idx].groupId = *tab.groupId;
         if (groupModel_) {
           if (!groupModel_->hasGroup(*tab.groupId)) {
-            groupModel_->addOrUpdateGroup({*tab.groupId, tab.groupName, tab.groupColor, tab.groupCollapsed});
+            groupModel_->addOrUpdateGroup(
+                {*tab.groupId, tab.groupName, tab.groupColor, tab.groupCollapsed, tab.groupParentId});
           }
           groupModel_->setTabGroup(tabs_[idx].id, *tab.groupId);
         }
@@ -6514,8 +6577,7 @@ void BrowserWindow::handleManualResize(const QPoint &globalPos) {
 void BrowserWindow::mouseDoubleClickEvent(QMouseEvent *event) {
   // Empty space in the header row maximizes or restores, as in the tab strip's
   // own empty area (both layout modes).
-  if (event->button() == Qt::LeftButton && !isFullScreen() &&
-      event->position().toPoint().y() <= titleDragZoneHeight()) {
+  if (event->button() == Qt::LeftButton && isTitleDragPoint(event->position().toPoint())) {
     titleMovePending_ = false;
     onMaximizeRestoreClicked();
     event->accept();
@@ -6525,7 +6587,20 @@ void BrowserWindow::mouseDoubleClickEvent(QMouseEvent *event) {
 }
 
 int BrowserWindow::titleDragZoneHeight() const {
-  return topBar_ ? topBar_->height() : dalinira::ui::BrowserChromeMetrics::topBarHeight;
+  return topBar_ && !topBar_->isHidden() ? topBar_->height() : 0;
+}
+
+bool BrowserWindow::isTitleDragPoint(const QPoint &windowPos) const {
+  if (isFullScreen()) return false;
+  if (const int strip = titleDragZoneHeight(); strip > 0) return windowPos.y() <= strip;
+  // Side-panel layouts (Zen's compact mode): the window controls strip while
+  // revealed from the top edge, and the panel's header row.
+  if (QWidget *controls = layoutController_ ? layoutController_->windowControlsStrip() : nullptr;
+      controls && controls->isVisible() && QRect(controls->mapTo(this, QPoint(0, 0)), controls->size()).contains(windowPos))
+    return true;
+  if (!sidePanel_ || !sidePanel_->isVisible()) return false;
+  const QRect area = sidePanel_->windowDragArea();
+  return !area.isEmpty() && QRect(sidePanel_->mapTo(this, area.topLeft()), area.size()).contains(windowPos);
 }
 
 void BrowserWindow::mousePressEvent(QMouseEvent *event) {
@@ -6549,7 +6624,7 @@ void BrowserWindow::mousePressEvent(QMouseEvent *event) {
     }
     // Empty space in the title area (controls take their own presses). A
     // click is not a drag: the move starts once the pointer really moves.
-    if (pos.y() <= titleDragZoneHeight() && !isFullScreen()) {
+    if (isTitleDragPoint(pos)) {
       titleMovePending_ = true;
       titleMovePressPos_ = event->globalPosition().toPoint();
       event->accept();
@@ -8084,13 +8159,11 @@ void BrowserWindow::createGroupFromExistingTab(uint64_t tabId) {
   } else {
     const QColor defaultColor = dalinira::desktop_tabs::tabGroupColorPalette().value(0, QColor("#757b82"));
     groupId = groupModel_->createGroup(QString(), defaultColor);
-    tab.groupId = groupId;
-    groupModel_->setTabGroup(tab.id, groupId);
-    tabStrip_->update();
+    assignTabToGroup(tabId, groupId);  // may unpin and move the tab
   }
 
   QPoint targetPos = tabStrip_->groupAnchorGlobalPoint(groupId);
-  if (targetPos.isNull()) targetPos = tabStrip_->tabAnchorGlobalPoint(idx);
+  if (targetPos.isNull()) targetPos = tabStrip_->tabAnchorGlobalPoint(findIndexByTabId(tabId));
 
   showTabGroupPopup(groupId, targetPos);
 }
@@ -8140,6 +8213,42 @@ void BrowserWindow::addTabToGroup(const QUuid &groupId) {
     groupModel_->setTabGroup(tabs_[newIdx].id, groupId);
     tabStrip_->update();
   }
+}
+
+void BrowserWindow::assignTabToGroup(uint64_t tabId, const QUuid &groupId) {
+  if (!groupModel_ || groupId.isNull() || !groupModel_->hasGroup(groupId)) return;
+  int index = findIndexByTabId(tabId);
+  if (index < 0) return;
+  if (tabs_[index].isPinned) {
+    toggleTabPin(index);
+    index = findIndexByTabId(tabId);
+    if (index < 0) return;
+  }
+  int last = -1;
+  for (int i = 0; i < tabs_.size(); ++i)
+    if (i != index && tabs_[i].groupId == groupId) last = i;
+  tabs_[index].groupId = groupId;
+  groupModel_->setTabGroup(tabId, groupId);
+  if (last >= 0) {
+    // The final index right after the group's last tab, once this tab has
+    // left its own place.
+    const int target = index > last ? last + 1 : last;
+    if (target != index) tabStrip_->moveTab(index, target);
+  }
+  tabStrip_->update();
+  updateSidePanelTabs();
+}
+
+void BrowserWindow::removeTabFromGroup(uint64_t tabId) {
+  if (!groupModel_) return;
+  const int index = findIndexByTabId(tabId);
+  if (index < 0 || !tabs_[index].groupId.has_value()) return;
+  const QUuid groupId = *tabs_[index].groupId;
+  groupModel_->removeTabFromGroup(tabId);
+  tabs_[index].groupId = std::nullopt;
+  if (groupModel_->groupTabCount(groupId) == 0) groupModel_->removeGroup(groupId);
+  tabStrip_->update();
+  updateSidePanelTabs();
 }
 
 void BrowserWindow::moveGroupToNewWindow(const QUuid &groupId) {
@@ -9604,6 +9713,8 @@ void BrowserWindow::showWebAppMenu() {
 void BrowserWindow::toggleTabPin(int index) {
   if (index < 0 || index >= tabs_.size()) return;
   const bool willBePinned = !tabs_[index].isPinned;
+  // A pinned tab is never in a group (as in Chrome).
+  if (willBePinned && tabs_[index].groupId.has_value()) removeTabFromGroup(tabs_[index].id);
   tabs_[index].isPinned = willBePinned;
   tabStrip_->setTabPinned(index, willBePinned);
   // Pinned tabs never sleep automatically (they can still be slept manually).
@@ -9633,6 +9744,7 @@ void BrowserWindow::toggleTabPin(int index) {
       switchTab(firstUnpinnedSlot);
     }
   }
+  scheduleSidePanelTabs();  // the pinned grid changes even when the tab stays put
 }
 
 void BrowserWindow::closeOtherTabs(int index) {

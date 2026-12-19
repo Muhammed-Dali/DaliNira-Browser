@@ -18,6 +18,9 @@ namespace dalinira::engine::wayland {
 // platform is not Wayland.
 bool placeNativeChildAbove(QWindow *overlay, QWindow *below, QWindow *topLevel);
 
+// The same, placing `window`'s subsurface directly below `above`'s.
+bool placeNativeChildBelow(QWindow *window, QWindow *above, QWindow *topLevel);
+
 // Update this top-level shell role's launcher ID and use it on future remaps.
 void setTopLevelAppId(QWindow *window, const QString &appId);
 

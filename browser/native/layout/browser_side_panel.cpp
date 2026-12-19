@@ -137,6 +137,8 @@ class SidePanelTabList final : public QListWidget {
   std::function<void(bool)> dragActive;
   std::function<void(int, QPoint)> detach;
   std::function<void(BrowserSidePanel *, int, int)> transfer;
+  // A row released outside the list: true when the panel took the drop.
+  std::function<bool(int, QPoint)> dropInPanel;
   // Rows and their widgets get valid geometry now, not at the next event loop turn.
   void settleLayout() { doItemsLayout(); }
 
@@ -151,6 +153,9 @@ class SidePanelTabList final : public QListWidget {
     }
     if (event->button() == Qt::LeftButton) {
       pressedRow_ = indexAt(event->position().toPoint()).row();
+      // A folder header (UserRole + 2 == "group") is not a tab: no drag.
+      if (pressedRow_ >= 0 && item(pressedRow_)->data(Qt::UserRole + 2).toString() == QLatin1String("group"))
+        pressedRow_ = -1;
       pressGlobal_ = event->globalPosition().toPoint();
     }
     QListWidget::mousePressEvent(event);
@@ -209,7 +214,8 @@ class SidePanelTabList final : public QListWidget {
     // particular this prevents reparenting an embedded page surface from an
     // active mouse/native-event callback.
     if (targetList == this) {
-      const int boundedTarget = qBound(0, targetRow, qMax(0, count() - 1));
+      // count(): past the last row (the owner decides what that means).
+      const int boundedTarget = qBound(0, targetRow, count());
       if (sourceRow != boundedTarget && reorderCallback) {
         QTimer::singleShot(0, sourceOwner, [sourceOwner, reorderCallback, sourceRow, boundedTarget] {
           if (sourceOwner) reorderCallback(sourceRow, boundedTarget);
@@ -226,6 +232,8 @@ class SidePanelTabList final : public QListWidget {
       return;
     }
 
+    // Elsewhere in the panel (the pinned grid) before a detach is considered.
+    if (dropInPanel && dropInPanel(sourceRow, globalPosition)) return;
     const QRect safeRect(viewport()->mapToGlobal(QPoint(0, 0)) - QPoint(24, 24),
                          viewport()->size() + QSize(48, 48));
     if (!safeRect.contains(globalPosition) && detachCallback) {
@@ -348,6 +356,13 @@ void BrowserSidePanel::setupUi() {
   rootLayout->addWidget(quickAccess_);
   connect(quickAccess_, &SidePanelQuickAccessWidget::activated, this, &BrowserSidePanel::quickAccessActivated);
   connect(quickAccess_, &SidePanelQuickAccessWidget::removeRequested, this, &BrowserSidePanel::quickAccessRemoveRequested);
+  connect(quickAccess_, &SidePanelQuickAccessWidget::tabActivated, this, &BrowserSidePanel::tabSelected);
+  connect(quickAccess_, &SidePanelQuickAccessWidget::tabContextMenuRequested, this,
+          &BrowserSidePanel::tabContextMenuRequested);
+  // A pinned tab's icon dropped on the tab list: unpinned.
+  connect(quickAccess_, &SidePanelQuickAccessWidget::tabDragReleased, this, [this](int index, QPoint global) {
+    if (tabList_ && tabList_->rect().contains(tabList_->mapFromGlobal(global))) emit tabPinDropRequested(index, false);
+  });
 
   bookmarks_ = new SidePanelBookmarksWidget(this);
   rootLayout->addWidget(bookmarks_);
@@ -379,19 +394,36 @@ void BrowserSidePanel::setupUi() {
   tabList_->setSelectionMode(QAbstractItemView::SingleSelection);
   tabList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   tabList_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+  // The list's callbacks speak in rows; folder header rows are not tabs.
   connect(tabList_, &QListWidget::currentRowChanged, this, [this](int row) {
-    if (!updating_ && row >= 0) {
-      emit tabSelected(row);
-    }
+    const int index = tabIndexForRow(row);
+    if (!updating_ && index >= 0) emit tabSelected(index);
   });
-  tabList_->reorder = [this](int from, int to) { requestTabMove(from, to); };
-  tabList_->detach = [this](int index, QPoint globalPosition) {
-    requestTabDetach(index, globalPosition);
+  // A drop on a row lands at that row's tab; on a header, at its folder's first
+  // tab; past the last row, at the end.
+  const auto targetTab = [this](int row) {
+    for (int r = std::max(0, row); r < tabList_->count(); ++r)
+      if (const int index = tabIndexForRow(r); index >= 0) return index;
+    return tabCount();
   };
-  tabList_->transfer = [this](BrowserSidePanel *source, int sourceIndex, int targetIndex) {
-    requestTabTransfer(source, sourceIndex, targetIndex);
+  tabList_->reorder = [this](int fromRow, int toRow) { requestTabDrop(tabIndexForRow(fromRow), toRow); };
+  tabList_->detach = [this](int row, QPoint globalPosition) {
+    requestTabDetach(tabIndexForRow(row), globalPosition);
   };
-  tabList_->closeRow = [this](int row) { emit tabCloseRequested(row); };
+  tabList_->transfer = [this, targetTab](BrowserSidePanel *source, int sourceRow, int targetRow) {
+    if (source) requestTabTransfer(source, source->tabIndexForRow(sourceRow), targetTab(targetRow));
+  };
+  // A tab row dropped on the pinned grid: pinned.
+  tabList_->dropInPanel = [this](int row, QPoint global) {
+    const int index = tabIndexForRow(row);
+    if (index < 0 || !quickAccess_->isVisible() || !quickAccess_->rect().contains(quickAccess_->mapFromGlobal(global)))
+      return false;
+    QTimer::singleShot(0, this, [this, index] { emit tabPinDropRequested(index, true); });
+    return true;
+  };
+  tabList_->closeRow = [this](int row) {
+    if (const int index = tabIndexForRow(row); index >= 0) emit tabCloseRequested(index);
+  };
   tabList_->dragActive = [this](bool active) {
     if (active) endTabHover();
     emit tabDragActiveChanged(active);
@@ -402,7 +434,10 @@ void BrowserSidePanel::setupUi() {
   tabList_->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(tabList_, &QListWidget::customContextMenuRequested, this, [this](const QPoint &position) {
     const int row = tabList_->indexAt(position).row();
-    if (row >= 0) emit tabContextMenuRequested(row, tabList_->viewport()->mapToGlobal(position));
+    if (row < 0) return;
+    const QPoint global = tabList_->viewport()->mapToGlobal(position);
+    if (const int index = tabIndexForRow(row); index >= 0) emit tabContextMenuRequested(index, global);
+    else emit groupContextMenuRequested(QUuid::fromString(tabList_->item(row)->data(Qt::UserRole + 3).toString()), global);
   });
   tabList_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
   rootLayout->addWidget(tabList_, 1);
@@ -542,6 +577,11 @@ void BrowserSidePanel::setChromeControls(const QList<QWidget *> &leading, const 
   navigationRow_->setVisible(!leading.isEmpty());
 }
 
+QRect BrowserSidePanel::windowDragArea() const {
+  if (!topBar_ || topBar_->isHidden()) return {};
+  return QRect(0, 0, width(), topBar_->geometry().bottom() + 1);
+}
+
 void BrowserSidePanel::setAddressControl(QWidget *address) {
   while (auto *item = addressLayout_->takeAt(0)) delete item;
   if (address) {
@@ -604,8 +644,10 @@ void BrowserSidePanel::emitTabHover() {
   if (!hoverRow_ || !tabList_) return;
   for (int i = 0; i < tabList_->count(); ++i) {
     if (tabList_->itemWidget(tabList_->item(i)) != hoverRow_) continue;
+    const int index = tabIndexForRow(i);
+    if (index < 0) return;
     hoverCardActive_ = true;
-    emit tabHovered(i, QCursor::pos(), QRect(hoverRow_->mapToGlobal(QPoint(0, 0)), hoverRow_->size()));
+    emit tabHovered(index, QCursor::pos(), QRect(hoverRow_->mapToGlobal(QPoint(0, 0)), hoverRow_->size()));
     return;
   }
 }
@@ -686,6 +728,14 @@ void BrowserSidePanel::resumeTabHover() {
 bool BrowserSidePanel::eventFilter(QObject *watched, QEvent *event) {
   if (watched->objectName() == QLatin1String("sidePanelTabRow"))
     return tabRowEvent(static_cast<QWidget *>(watched), event);
+  if (watched->objectName() == QLatin1String("sidePanelGroupHeader") && event->type() == QEvent::MouseButtonRelease &&
+      static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
+    auto *header = static_cast<QWidget *>(watched);
+    // Only a release over the header folds it (not one after a drag away).
+    if (header->rect().contains(header->mapFromGlobal(static_cast<QMouseEvent *>(event)->globalPosition().toPoint())))
+      emit groupCollapseToggled(QUuid::fromString(header->property("sidePanelGroupId").toString()));
+    return true;
+  }
   if ((event->type() == QEvent::ShowToParent || event->type() == QEvent::HideToParent) && !featureReflowQueued_) {
     featureReflowQueued_ = true;
     QTimer::singleShot(0, this, [this] {
@@ -847,7 +897,14 @@ void BrowserSidePanel::setQuickAccess(const QVector<SidePanelQuickAccessItem> &i
 }
 
 void BrowserSidePanel::setBookmarks(const QVector<SidePanelBookmarkNode> &roots) {
-  bookmarks_->setRoots(roots);
+  bookmarks_->setRoots(roots);  // shows the list when anything is saved
+  bookmarksHaveRoots_ = !roots.isEmpty();
+  if (!bookmarksEnabled_) bookmarks_->hide();
+}
+
+void BrowserSidePanel::setBookmarksEnabled(bool enabled) {
+  bookmarksEnabled_ = enabled;
+  bookmarks_->setVisible(enabled && bookmarksHaveRoots_);
 }
 
 void BrowserSidePanel::setBookmarkIcon(const QUrl &url, const QIcon &icon) {
@@ -855,26 +912,100 @@ void BrowserSidePanel::setBookmarkIcon(const QUrl &url, const QIcon &icon) {
 }
 
 void BrowserSidePanel::setTabIcon(int index, const QIcon &icon) {
-  if (index < 0 || index >= tabList_->count()) return;
-  auto *row = tabList_->itemWidget(tabList_->item(index));
+  const int listRow = rowForTabIndex(index);
+  if (listRow < 0) return;
+  auto *row = tabList_->itemWidget(tabList_->item(listRow));
   if (!row) return;
   if (auto *label = row->findChild<QLabel *>(QStringLiteral("sidePanelTabIcon")))
     label->setPixmap(icon.pixmap(16, 16, row->property("sleeping").toBool() ? QIcon::Disabled : QIcon::Normal));
 }
 
+// Item data: UserRole tab id, +1 title, +2 "group" on a folder header, +3 the
+// row's group id (header and grouped tab), +4 the tab index, +5 hidden by the
+// caller (a pinned or saved-site tab shown elsewhere).
+namespace {
+constexpr int kTabIdRole = Qt::UserRole;
+constexpr int kTitleRole = Qt::UserRole + 1;
+constexpr int kKindRole = Qt::UserRole + 2;
+constexpr int kGroupRole = Qt::UserRole + 3;
+constexpr int kTabIndexRole = Qt::UserRole + 4;
+constexpr int kHiddenRole = Qt::UserRole + 5;
+}  // namespace
+
 void BrowserSidePanel::setTabs(const QVector<SidePanelTabInfo> &tabs, int activeIndex) {
+  setTabs(tabs, activeIndex, {});
+}
+
+QWidget *BrowserSidePanel::createGroupHeader(const SidePanelGroupInfo &group, int tabCount) {
+  const QString name = group.name.trimmed().isEmpty() ? I18n::text(QStringLiteral("tabgroup.unnamed")) : group.name;
+  auto *header = new QWidget(tabList_);
+  header->setObjectName(QStringLiteral("sidePanelGroupHeader"));
+  header->setProperty("sidePanelGroupId", group.id.toString());
+  header->setProperty("collapsed", group.collapsed);
+  header->setCursor(Qt::PointingHandCursor);
+  header->setToolTip(name);
+  header->installEventFilter(this);
+  auto *layout = new QHBoxLayout(header);
+  layout->setContentsMargins(4, 2, 6, 2);
+  layout->setSpacing(6);
+  auto *arrow = new QLabel(group.collapsed ? QString::fromUtf8("▸") : QString::fromUtf8("▾"), header);
+  arrow->setObjectName(QStringLiteral("sidePanelGroupArrow"));
+  arrow->setFixedWidth(12);
+  layout->addWidget(arrow);
+  auto *dot = new QLabel(header);
+  dot->setObjectName(QStringLiteral("sidePanelGroupDot"));
+  dot->setFixedSize(10, 10);
+  dot->setStyleSheet(QStringLiteral("background:%1; border-radius:5px;")
+                         .arg(group.color.isValid() ? group.color.name() : QStringLiteral("#757b82")));
+  layout->addWidget(dot);
+  auto *label = new QLabel(QStringLiteral("%1 (%2)").arg(name).arg(tabCount), header);
+  label->setObjectName(QStringLiteral("sidePanelGroupTitle"));
+  label->setTextInteractionFlags(Qt::NoTextInteraction);
+  layout->addWidget(label, 1);
+  return header;
+}
+
+void BrowserSidePanel::setTabs(const QVector<SidePanelTabInfo> &tabs, int activeIndex,
+                               const QVector<SidePanelGroupInfo> &groups) {
   updating_ = true;
   if (hoverRow_) suspendTabHoverForRebuild();  // the hovered row is about to be replaced
   tabList_->clear();
+  groups_ = groups;
+  tabRows_.clear();
+  tabRows_.reserve(tabs.size());
+  const auto groupInfo = [&groups](const QUuid &id) -> const SidePanelGroupInfo * {
+    if (id.isNull()) return nullptr;
+    for (const auto &group : groups) if (group.id == id) return &group;
+    return nullptr;
+  };
   for (int i = 0; i < tabs.size(); ++i) {
+    const SidePanelGroupInfo *group = groupInfo(tabs[i].groupId);
+    // A folder header before each run of one group's tabs.
+    if (group && (i == 0 || tabs[i - 1].groupId != tabs[i].groupId)) {
+      int runLength = 0;
+      for (int j = i; j < tabs.size() && tabs[j].groupId == tabs[i].groupId; ++j) ++runLength;
+      auto *headerItem = new QListWidgetItem(tabList_);
+      headerItem->setData(kKindRole, QStringLiteral("group"));
+      headerItem->setData(kGroupRole, group->id.toString());
+      headerItem->setFlags(headerItem->flags() & ~Qt::ItemIsSelectable);
+      headerItem->setSizeHint(QSize(0, 28));
+      headerItem->setData(Qt::AccessibleTextRole, group->name.trimmed().isEmpty()
+                                                      ? I18n::text(QStringLiteral("tabgroup.unnamed"))
+                                                      : group->name);
+      tabList_->setItemWidget(headerItem, createGroupHeader(*group, runLength));
+    }
     const QString title = tabs[i].title.isEmpty() ? I18n::text(QStringLiteral("menu.new_tab")) : tabs[i].title;
     // The item supplies selection geometry only. Icon and title are painted by
     // the row widget below; leaving them on the item paints both layers.
     auto *item = new QListWidgetItem(tabList_);
-    item->setData(Qt::UserRole, QVariant::fromValue<qulonglong>(tabs[i].id));
-    item->setData(Qt::UserRole + 1, title);
+    item->setData(kTabIdRole, QVariant::fromValue<qulonglong>(tabs[i].id));
+    item->setData(kTitleRole, title);
+    item->setData(kTabIndexRole, i);
+    item->setData(kHiddenRole, tabs[i].hidden);
+    if (group) item->setData(kGroupRole, group->id.toString());
     item->setSizeHint(QSize(0, 32));
     item->setToolTip(title);
+    tabRows_.push_back(tabList_->count() - 1);
     // Screen readers get the tab title, with its sleeping state.
     item->setData(Qt::AccessibleTextRole,
                   tabs[i].sleeping ? QStringLiteral("%1 (%2)").arg(title, I18n::text(QStringLiteral("sidepanel.tab_sleeping")))
@@ -882,9 +1013,10 @@ void BrowserSidePanel::setTabs(const QVector<SidePanelTabInfo> &tabs, int active
     auto *row = new QWidget(tabList_);
     row->setObjectName(QStringLiteral("sidePanelTabRow"));
     row->setProperty("sleeping", tabs[i].sleeping);
+    row->setProperty("grouped", group != nullptr);
     row->installEventFilter(this);
     auto *rowLayout = new QHBoxLayout(row);
-    rowLayout->setContentsMargins(7, 2, 3, 2);
+    rowLayout->setContentsMargins(group ? 21 : 7, 2, 3, 2);  // a folder's tabs are indented
     rowLayout->setSpacing(7);
     auto *icon = new QLabel(row);
     icon->setObjectName(QStringLiteral("sidePanelTabIcon"));
@@ -904,31 +1036,75 @@ void BrowserSidePanel::setTabs(const QVector<SidePanelTabInfo> &tabs, int active
     close->setAccessibleName(I18n::text(QStringLiteral("sidepanel.close_tab")).arg(title));
     close->setFixedSize(22, 22);
     connect(close, &QToolButton::clicked, this, [this, item] {
-      const int row = tabList_->row(item);
-      if (row >= 0) emit tabCloseRequested(row);
+      const int index = item->data(kTabIndexRole).toInt();
+      if (index >= 0 && index < tabCount()) emit tabCloseRequested(index);
     });
     rowLayout->addWidget(close);
     tabList_->setItemWidget(item, row);
-    item->setHidden(tabs[i].hidden);
   }
   activeIndex_ = activeIndex;
-  if (activeIndex >= 0 && activeIndex < tabList_->count()) {
-    tabList_->setCurrentRow(activeIndex);
-    if (!tabList_->item(activeIndex)->isHidden()) tabList_->scrollToItem(tabList_->item(activeIndex));
+  applyRowVisibility();
+  if (const int row = rowForTabIndex(activeIndex); row >= 0) {
+    tabList_->setCurrentRow(row);
+    if (!tabList_->item(row)->isHidden()) tabList_->scrollToItem(tabList_->item(row));
   }
   updating_ = false;
 }
 
-int BrowserSidePanel::tabCount() const { return tabList_ ? tabList_->count() : 0; }
+void BrowserSidePanel::applyRowVisibility() {
+  for (int row = 0; row < tabList_->count(); ++row) {
+    QListWidgetItem *item = tabList_->item(row);
+    if (item->data(kKindRole).toString() == QLatin1String("group")) continue;
+    bool hidden = item->data(kHiddenRole).toBool();
+    const QUuid group = QUuid::fromString(item->data(kGroupRole).toString());
+    // A collapsed folder still shows its active tab.
+    if (!hidden && !group.isNull() && item->data(kTabIndexRole).toInt() != activeIndex_)
+      for (const auto &info : groups_)
+        if (info.id == group) { hidden = info.collapsed; break; }
+    item->setHidden(hidden);
+  }
+}
+
+int BrowserSidePanel::tabIndexForRow(int row) const {
+  if (!tabList_ || row < 0 || row >= tabList_->count()) return -1;
+  const QVariant index = tabList_->item(row)->data(kTabIndexRole);
+  return index.isValid() ? index.toInt() : -1;
+}
+
+int BrowserSidePanel::rowForTabIndex(int tabIndex) const {
+  return tabIndex >= 0 && tabIndex < tabRows_.size() ? tabRows_[tabIndex] : -1;
+}
+
+int BrowserSidePanel::tabCount() const { return tabRows_.size(); }
 
 QString BrowserSidePanel::tabTitle(int index) const {
-  if (!tabList_ || index < 0 || index >= tabList_->count()) return {};
-  return tabList_->item(index)->data(Qt::UserRole + 1).toString();
+  const int row = rowForTabIndex(index);
+  return row >= 0 ? tabList_->item(row)->data(kTitleRole).toString() : QString();
 }
 
 void BrowserSidePanel::requestTabMove(int from, int to) {
   if (from < 0 || from >= tabCount() || to < 0 || to >= tabCount() || from == to) return;
   emit tabMoved(from, to);
+}
+
+void BrowserSidePanel::requestTabDrop(int fromTabIndex, int targetRow) {
+  const int fromRow = rowForTabIndex(fromTabIndex);
+  if (fromRow < 0 || targetRow < 0 || targetRow > tabList_->count() || targetRow == fromRow) return;
+  const auto rowGroup = [this](int row) {
+    return row < tabList_->count() ? QUuid::fromString(tabList_->item(row)->data(kGroupRole).toString()) : QUuid();
+  };
+  const QUuid sourceGroup = rowGroup(fromRow);
+  const QUuid targetGroup = rowGroup(targetRow);
+  if (!targetGroup.isNull() && targetGroup != sourceGroup) {
+    emit tabGroupDropRequested(fromTabIndex, targetGroup);  // the window places it in the folder
+    return;
+  }
+  // The tab index at the drop row (the last tab past the end).
+  int target = tabCount() - 1;
+  for (int row = targetRow; row < tabList_->count(); ++row)
+    if (const int index = tabIndexForRow(row); index >= 0) { target = index; break; }
+  if (!sourceGroup.isNull() && targetGroup.isNull()) emit tabGroupDropRequested(fromTabIndex, {});
+  requestTabMove(fromTabIndex, target);
 }
 
 void BrowserSidePanel::requestTabDetach(int index, const QPoint &globalPosition) {
@@ -945,9 +1121,10 @@ void BrowserSidePanel::setActiveTab(int activeIndex) {
   if (activeIndex == activeIndex_) return;
   activeIndex_ = activeIndex;
   updating_ = true;
-  if (activeIndex >= 0 && activeIndex < tabList_->count()) {
-    tabList_->setCurrentRow(activeIndex);
-    if (!tabList_->item(activeIndex)->isHidden()) tabList_->scrollToItem(tabList_->item(activeIndex));
+  applyRowVisibility();  // a collapsed folder shows only its active tab
+  if (const int row = rowForTabIndex(activeIndex); row >= 0) {
+    tabList_->setCurrentRow(row);
+    if (!tabList_->item(row)->isHidden()) tabList_->scrollToItem(tabList_->item(row));
   }
   updating_ = false;
 }

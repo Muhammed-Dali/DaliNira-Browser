@@ -37,6 +37,7 @@
 #include "desktop_tabs/tab_appearance.h"
 #include "desktop_tabs/tab_group_popup.h"
 #include "layout/browser_layout.h"
+#include "layout/browser_layout_controller.h"
 #include "window/caption_button.h"
 
 namespace {
@@ -264,17 +265,50 @@ bool runVariant(const Variant &v, int dpr) {
   const QColor toolbar = px(image, QPoint(navOrigin.x() + 2, navOrigin.y() + 2));
   const bool dark = v.theme == AppearanceTheme::Dark;
 
-  // Caption cells: width, full strip height, corner.
-  const int expectedCaptionW = v.layout == BrowserLayoutMode::Classic ? 44 : 38;
-  for (QWidget *b : {minB, maxB, closeB}) {
-    DESIGN(b->width() == expectedCaptionW, QStringLiteral("caption cell width %1 != %2").arg(b->width()).arg(expectedCaptionW));
-    DESIGN(b->height() == topBar->height(), QStringLiteral("caption cell height %1 != strip %2").arg(b->height()).arg(topBar->height()));
-    DESIGN(inWindow(b, &window).y() == 0, "caption cell top at window top");
+  // Caption cells. Classic: full strip height, reaching the window corner.
+  // Side panel (Zen's compact mode): no strip above the page; the same cells
+  // in the window controls strip over the page area, revealed from the top edge.
+  QWidget *sidePanel = child(&window, "browserSidePanel");
+  QWidget *pinToggle = child(&window, "sidePanelPinButton");
+  QWidget *controlsStrip = child(&window, "windowControlsStrip");
+  if (classic) {
+    for (QWidget *b : {minB, maxB, closeB}) {
+      DESIGN(b->width() == 44, QStringLiteral("caption cell width %1 != 44").arg(b->width()));
+      DESIGN(b->height() == topBar->height(), QStringLiteral("caption cell height %1 != strip %2").arg(b->height()).arg(topBar->height()));
+      DESIGN(inWindow(b, &window).y() == 0, "caption cell top at window top");
+    }
+    DESIGN(inWindow(closeB, &window).x() + closeB->width() == window.width(), "close cell reaches the right window edge");
+  } else {
+    DESIGN(topBar->isHidden(), "side panel: no window-wide strip above the page");
+    DESIGN(inWindow(page, &window).y() <= dalinira::ui::BrowserChromeMetrics::progressLineHeight,
+           QStringLiteral("side panel: page area starts at the window top (%1)").arg(inWindow(page, &window).y()));
+    DESIGN(controlsStrip && controlsStrip->isHidden(), "window controls strip hidden until the top edge reveals it");
+    if (controlsStrip) {
+      window.layoutController()->revealWindowControls();
+      settle(20);
+      DESIGN(controlsStrip->isVisible(), "window controls strip revealed");
+      const QPoint stripAt = inWindow(controlsStrip, &window), pageAt = inWindow(page, &window);
+      DESIGN(stripAt == QPoint(pageAt.x(), 0) && controlsStrip->width() == page->width() && controlsStrip->height() == 40,
+             QStringLiteral("strip %1,%2 %3x%4 over the page area's top").arg(stripAt.x()).arg(stripAt.y())
+                 .arg(controlsStrip->width()).arg(controlsStrip->height()));
+      for (QWidget *b : {minB, maxB, closeB}) {
+        DESIGN(controlsStrip->isAncestorOf(b), "caption cell in the window controls strip");
+        DESIGN(b->width() == 44 && b->height() == 40, QStringLiteral("side caption cell %1x%2 != 44x40").arg(b->width()).arg(b->height()));
+        DESIGN(inWindow(b, &window).y() == 0, "caption cell top at window top");
+      }
+      DESIGN(inWindow(minB, &window).x() < inWindow(maxB, &window).x() && inWindow(maxB, &window).x() < inWindow(closeB, &window).x(),
+             "caption order minimize, maximize, close");
+      DESIGN(inWindow(closeB, &window).x() + closeB->width() == pageAt.x() + page->width(),
+             "close cell reaches the page area's right edge");
+      DESIGN(window.isTitleDragPoint(stripAt + QPoint(controlsStrip->width() / 3, 20)), "strip's empty part is a title-drag area");
+      window.layoutController()->hideWindowControls();
+      settle(20);
+      DESIGN(controlsStrip->isHidden(), "window controls strip hidden again");
+    }
   }
-  DESIGN(inWindow(closeB, &window).x() + closeB->width() == window.width(), "close cell reaches the right window edge");
 
   // Vertical centres: tab-search button, tab strip content, caption cells.
-  {
+  if (classic) {
     const int barCentre = topBar->height() / 2;
     const int searchC = inWindow(searchBtn, topBar).y() + searchBtn->height() / 2;
     const bool searchVisible = searchBtn->isVisible();
@@ -385,9 +419,16 @@ bool runVariant(const Variant &v, int dpr) {
 
   // Title-drag zone height follows the visible header; resize margin; double-click.
   if (v.state == QLatin1String("rest") && !v.maximized) {
-    DESIGN(window.titleDragZoneHeight() == topBar->height(), "title-drag zone height equals the header height");
-    DESIGN(window.titleDragZoneHeight() == (classic ? 40 : 28),
-           QStringLiteral("title-drag zone %1 for this mode").arg(window.titleDragZoneHeight()));
+    DESIGN(window.titleDragZoneHeight() == (classic ? 40 : 0),
+           QStringLiteral("title-drag strip %1 for this mode").arg(window.titleDragZoneHeight()));
+    if (classic) {
+      DESIGN(window.titleDragZoneHeight() == topBar->height(), "title-drag zone height equals the header height");
+    } else if (sidePanel && sidePanel->isVisible() && pinToggle) {
+      const QPoint headerGap = inWindow(sidePanel, &window) + QPoint(sidePanel->width() / 2, 2);
+      DESIGN(window.isTitleDragPoint(headerGap), "side-panel header is the title-drag area");
+      DESIGN(!window.isTitleDragPoint(inWindow(page, &window) + QPoint(page->width() / 2, page->height() / 2)),
+             "the page is not a title-drag area");
+    }
     const Qt::Edges top = windowResizeEdges(window.size(), QPoint(window.width() / 2, 5), Qt::WindowNoState);
     DESIGN(top == Qt::Edges(Qt::TopEdge), "6px resize margin at the top");
     DESIGN(windowResizeEdges(window.size(), QPoint(window.width() / 2, 7), Qt::WindowNoState) == Qt::Edges(),
@@ -413,7 +454,7 @@ bool runVariant(const Variant &v, int dpr) {
     if (panel && panel->isVisible()) {
       const QPoint pp = inWindow(panel, &window);
       const QColor sidebar = px(image, pp + QPoint(panel->width() / 2, panel->height() * 6 / 10));
-      const QColor header = px(image, QPoint(window.width() / 2, 4));
+      const QColor header = px(image, pp + QPoint(panel->width() / 2, 3));  // above the header row
       DESIGN(header == sidebar, QStringLiteral("side-panel header %1 != sidebar surface %2").arg(header.name(), sidebar.name()));
     } else {
       DESIGN(false, "side panel visible in side-panel mode");
@@ -579,17 +620,27 @@ void runDoubleClickCases(AppearanceTheme theme) {
     window.resize(1280, 800);
     window.show();
     settle(100);
-    const QPoint spot(900, 8);  // empty strip (classic) or empty header (side panel)
-    QWidget *target = window.childAt(spot);
-    if (!target) { DESIGN(false, "a widget under the header spot"); continue; }
-    const QPoint local = target->mapFrom(&window, spot);
-    const auto dbl = [&] {
+    // Classic: empty tab strip row. Side panel (no strip above the page): the
+    // margin above the panel's header row; the page's top is not a header.
+    const bool classicMode = mode == BrowserLayoutMode::Classic;
+    QWidget *panel = child(&window, "browserSidePanel");
+    if (!classicMode && !panel) { DESIGN(false, "side panel found"); continue; }
+    const QPoint spot = classicMode ? QPoint(900, 8) : inWindow(panel, &window) + QPoint(panel->width() / 2, 2);
+    const auto dblAt = [&](const QPoint &where) {
+      QWidget *target = window.childAt(where);
+      if (!target) { DESIGN(false, "a widget under the double-click spot"); return; }
+      const QPoint local = target->mapFrom(&window, where);
       QMouseEvent ev(QEvent::MouseButtonDblClick, QPointF(local), QPointF(target->mapToGlobal(local)), Qt::LeftButton,
                      Qt::LeftButton, Qt::NoModifier);
       QApplication::sendEvent(target, &ev);
       settle(80);
     };
+    const auto dbl = [&] { dblAt(spot); };
     DESIGN(!window.isMaximized(), "starts normal");
+    if (!classicMode) {
+      dblAt(QPoint(900, 8));
+      DESIGN(!window.isMaximized(), "double-click on the page's top does not maximize (side panel)");
+    }
     dbl();
     DESIGN(window.isMaximized(), "double-click on the empty header maximizes");
     dbl();

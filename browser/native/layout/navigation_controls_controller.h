@@ -28,6 +28,10 @@ class NavigationControlsController : public QObject {
     QToolButton *minimize = nullptr;
     QToolButton *maximize = nullptr;
     QToolButton *close = nullptr;
+    // The box holding minimize/maximize/close: the last item of the top bar
+    // in the classic layout, of the layout controller's window controls strip
+    // (revealed from the window's top edge) in the side layouts.
+    QWidget *captions = nullptr;
   };
 
   NavigationControlsController(Controls controls, BrowserSidePanel *panel,

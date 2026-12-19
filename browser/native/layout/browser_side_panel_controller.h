@@ -35,7 +35,8 @@ class BrowserSidePanelController : public QObject {
   static BrowserLayoutMode preferredDockedMode();
   void applyLayoutMode(BrowserLayoutMode mode, bool animated);
   void setTabs(const QVector<TabState> &tabs, int activeIndex);
-  void setTabs(const QVector<TabState> &tabs, int activeIndex, const QVector<SidePanelQuickAccessItem> &items);
+  void setTabs(const QVector<TabState> &tabs, int activeIndex, const QVector<SidePanelQuickAccessItem> &items,
+               const QVector<SidePanelGroupInfo> &groups = {});
   void setQuickAccessIcon(const QUrl &url, const QIcon &icon);
   void setActivePage(const PageState &page);
   void refreshBackdrop();
@@ -52,6 +53,7 @@ class BrowserSidePanelController : public QObject {
   bool backdropQueued_ = false;
   QVector<TabState> tabs_;
   QVector<SidePanelQuickAccessItem> quickAccess_;
+  QVector<SidePanelGroupInfo> groups_;
   int activeIndex_ = -1;
 };
 }  // namespace dalinira::layout

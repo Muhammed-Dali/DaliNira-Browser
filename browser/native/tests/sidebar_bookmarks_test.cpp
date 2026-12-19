@@ -40,6 +40,8 @@ int main(int argc, char **argv) {
   QCoreApplication::setApplicationName(QStringLiteral("DaliNiraSidebarBookmarksTest"));
   dalinira::test::ScopedRecordingBackend backend;
   QSettings().clear();
+  // The side panel's bookmarks list is off by default; this test is about it.
+  setSidePanelBookmarksVisible(true);
   QTemporaryDir data; CHECK(data.isValid());
   const QUrl a(QStringLiteral("https://alpha.example/")), b(QStringLiteral("https://beta.example/")),
       c(QStringLiteral("https://gamma.example/"));

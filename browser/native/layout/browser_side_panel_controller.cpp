@@ -67,8 +67,10 @@ void BrowserSidePanelController::setTabs(const QVector<TabState> &tabs, int acti
 }
 
 void BrowserSidePanelController::setTabs(const QVector<TabState> &tabs, int activeIndex,
-                                        const QVector<SidePanelQuickAccessItem> &items) {
+                                        const QVector<SidePanelQuickAccessItem> &items,
+                                        const QVector<SidePanelGroupInfo> &groups) {
   quickAccess_ = items;
+  groups_ = groups;
   setTabs(tabs, activeIndex);
 }
 
@@ -99,10 +101,24 @@ void BrowserSidePanelController::updateTabProjection() {
     }
     rows.append(row);
   }
+  // Then the pinned tabs no saved site presents, as grid icons too.
+  if (sidebar) {
+    for (int i = 0; i < rows.size(); ++i) {
+      if (!rows[i].pinned || rows[i].hidden) continue;
+      SidePanelQuickAccessItem item;
+      item.title = rows[i].title;
+      item.icon = rows[i].icon;
+      item.loaded = true;
+      item.active = activeIndex_ == i;
+      item.tabIndex = i;
+      pins.append(item);
+      rows[i].hidden = true;
+    }
+  }
   panel_->setQuickAccess(pins);
   // Keep real tab indices intact for close/drag/hover/transfer actions.
   // Bound pins hide their regular row instead of creating another tab model.
-  panel_->setTabs(rows, activeIndex_);
+  panel_->setTabs(rows, activeIndex_, groups_);
 }
 
 void BrowserSidePanelController::setActivePage(const PageState &page) {

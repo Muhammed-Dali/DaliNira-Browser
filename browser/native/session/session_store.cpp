@@ -100,8 +100,9 @@ QVector<SavedTab> SessionStore::load(const QString &engine) const {
 
     QUrl quickAccess = BrowserSecurity::sanitizeUrlForPersistence(QUrl(entry.value("quickAccessUrl").toString()));
     if (quickAccess.scheme() != QLatin1String("http") && quickAccess.scheme() != QLatin1String("https")) quickAccess = QUrl{};
+    const QUuid gparent = QUuid::fromString(entry.value("groupParentId").toString());
     result.push_back({url, entry.value("title").toString(), entry.value("active").toBool(),
-                      entry.value("pinned").toBool(), gid, gname, gcolor, gcol,
+                      entry.value("pinned").toBool(), gid, gname, gcolor, gcol, gparent,
                       entry.value("sleeping").toBool(), quickAccess});
   }
   if (storageChanged) writeTabs(targetPath, sanitizedTabs, nullptr);
@@ -168,6 +169,8 @@ bool SessionStore::save(const TabManager &tabs, QObject *ownerWindow, const QStr
               tabObj.insert(QStringLiteral("groupName"), optGroup->name);
               tabObj.insert(QStringLiteral("groupColor"), optGroup->color.name());
               tabObj.insert(QStringLiteral("groupCollapsed"), optGroup->collapsed);
+              if (!optGroup->parentId.isNull())
+                tabObj.insert(QStringLiteral("groupParentId"), optGroup->parentId.toString());
             }
           }
           break;
@@ -201,6 +204,7 @@ bool SessionStore::saveSavedTabs(const QVector<SavedTab> &tabs, const QString &e
         tabObj.insert(QStringLiteral("groupColor"), t.groupColor.name());
       }
       tabObj.insert(QStringLiteral("groupCollapsed"), t.groupCollapsed);
+      if (!t.groupParentId.isNull()) tabObj.insert(QStringLiteral("groupParentId"), t.groupParentId.toString());
     }
     savedTabs.push_back(tabObj);
   }

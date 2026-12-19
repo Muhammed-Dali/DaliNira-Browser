@@ -1508,6 +1508,8 @@
   "settings.appearance.show_frequent_sites_desc": "يعرض مواقع المصدر المحدد في علامة التبويب الجديدة.",
   "settings.appearance.side_tabs_auto_hide": "إخفاء علامات التبويب الجانبية تلقائيًا",
   "settings.appearance.side_tabs_auto_hide_desc": "في مواقع الويب تختفي علامات التبويب الجانبية لتمنح الصفحة العرض الكامل؛ حرّك المؤشر إلى حافة النافذة لإظهارها. وتبقى ظاهرة في صفحة علامة التبويب الجديدة.",
+  "settings.appearance.side_panel_bookmarks": "إظهار الإشارات المرجعية في اللوحة الجانبية",
+  "settings.appearance.side_panel_bookmarks_desc": "تظهر قائمة الإشارات المرجعية في اللوحة الجانبية بين الوصول السريع وعلامات التبويب المفتوحة. إيقافها لا يحذف أي إشارة مرجعية؛ تبقى في القائمة وفي مكتبة الإشارات المرجعية.",
   "settings.appearance.tab_style_card": "مظهر علامات التبويب وأنماطها",
   "settings.appearance.tab_style_pill": "كبسولة حديثة (علامات تبويب عائمة)",
   "settings.appearance.tab_style_pill_desc": "مظهر كبسولة حديث بأربع زوايا مستديرة يطفو قليلًا فوق الشريط بدلًا من الالتصاق به.",
