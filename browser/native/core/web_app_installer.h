@@ -37,6 +37,12 @@ class WebAppInstaller {
   static QString appIdFor(const QUrl &startUrl);
   static bool isValidAppId(const QString &id);
   static QString desktopId(const QString &id);
+  // Unified Quick Access Web App Hub launcher (shared taskbar identity).
+  static QString hubAppId();
+  static QString hubDesktopId();
+  static QImage renderHubIcon(int size = 256);
+  static QString hubDesktopEntry(const QString &iconPath, const QString &executable,
+                                 const QString &activeName = {});
   // Whether `url` belongs to the app: same origin as its scope (the start
   // page's directory without one) and under the scope's path.
   static bool isInScope(const InstalledWebApp &app, const QUrl &url);
@@ -66,6 +72,14 @@ class WebAppInstaller {
   bool uninstall(const InstalledWebApp &app) const;
   QString desktopFilePath(const QString &id) const;
   QString iconPath(const QString &id) const;
+  QString hubDesktopFilePath() const;
+  QString hubIconPath() const;
+  // Idle/closed Hub launcher (Quick Access icon + localized Quick Access name).
+  bool ensureHubLauncher() const;
+  // Running Hub launcher (active platform icon + name while keeping --app-id=hub).
+  bool setHubActiveApp(const InstalledWebApp &app) const;
+  // Removes the Hub launcher and icon when no web apps remain installed.
+  bool removeHubLauncher() const;
 
  private:
   QString appDirectory(const QString &id) const;

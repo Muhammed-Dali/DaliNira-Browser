@@ -1,5 +1,6 @@
 #include "newtab/gecko_new_tab_controller.h"
 #include "browser_window.h"
+#include "core/adult_content_protection.h"
 #include "core/browser_profile_service.h"
 #include "core/search_engine_definition.h"
 #include "core/search_suggestion_service.h"
@@ -19,10 +20,12 @@
 #include "settings/settings_page.h"
 #include <QApplication>
 #include <QBuffer>
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QIcon>
 #include <QImage>
 #include <QImageReader>
@@ -97,12 +100,40 @@ QJsonObject defaults() {
           {"widgetSize", "compact"},
           {"widgetPosition", "bottom"}};
 }
+const QStringList &daliNiraWallpaperIds() {
+  static const QStringList ids = {
+      QStringLiteral("dalinira-dn-aurora"),
+      QStringLiteral("dalinira-dn-eclipse"),
+      QStringLiteral("dalinira-bee-cyber"),
+      QStringLiteral("dalinira-bee-honeycomb"),
+      QStringLiteral("dalinira-dn-circuit"),
+      QStringLiteral("dalinira-hive-amber"),
+      QStringLiteral("dalinira-hive-neon"),
+      QStringLiteral("dalinira-flow-lines"),
+      QStringLiteral("dalinira-classic-dawn"),
+      QStringLiteral("dalinira-classic-dusk"),
+      QStringLiteral("dalinira-classic-ocean"),
+      QStringLiteral("dalinira-tech-network"),
+      QStringLiteral("dalinira-classic-night"),
+  };
+  return ids;
+}
 const QStringList &builtinBackgroundSources() {
   static const QStringList sources = {
       QStringLiteral("builtin"),
-      QStringLiteral("dalinira-prism"),
-      QStringLiteral("dalinira-aurora-wave"),
-      QStringLiteral("dalinira-obsidian"),
+      QStringLiteral("dalinira-dn-aurora"),
+      QStringLiteral("dalinira-dn-eclipse"),
+      QStringLiteral("dalinira-bee-cyber"),
+      QStringLiteral("dalinira-bee-honeycomb"),
+      QStringLiteral("dalinira-dn-circuit"),
+      QStringLiteral("dalinira-hive-amber"),
+      QStringLiteral("dalinira-hive-neon"),
+      QStringLiteral("dalinira-flow-lines"),
+      QStringLiteral("dalinira-classic-dawn"),
+      QStringLiteral("dalinira-classic-dusk"),
+      QStringLiteral("dalinira-classic-ocean"),
+      QStringLiteral("dalinira-tech-network"),
+      QStringLiteral("dalinira-classic-night"),
       QStringLiteral("abstract-ribbons"),
       QStringLiteral("abstract-geo"),
       QStringLiteral("abstract-waves"),
@@ -533,6 +564,7 @@ void GeckoNewTabController::refresh(bool document) {
                     QString::number(gi.size()) + QLatin1Char(':') +
                     QString::number(gi.lastModified().toMSecsSinceEpoch());
   }
+  const QString rawActiveBg = visual.value("backgroundSource").toString();
   // A changed background reloads the New Tab document only in a tab that shows
   // New Tab; a web page must never be replaced.
   if (!document && !state_.isEmpty() && currentBgKey != lastCustomBackgroundKey_ &&
@@ -542,7 +574,7 @@ void GeckoNewTabController::refresh(bool document) {
   if (document) {
     lastCustomBackgroundKey_ = currentBgKey;
   }
-  const QString activeBgSource = visual.value("backgroundSource").toString();
+  const QString activeBgSource = rawActiveBg;
   if (activeBgSource == QLatin1String("custom") && !customBackground) {
     visual.insert("backgroundSource", QStringLiteral("builtin"));
   } else if (NewTabBackgroundStore::isValidGalleryImageId(activeBgSource) &&
@@ -736,7 +768,7 @@ void GeckoNewTabController::refresh(bool document) {
     // Fixed resolver names only: there is no page-selected path or network
     // fallback.
     for (const QString &name :
-         {QStringLiteral("dalinira-flow-blue.png"),
+         {QStringLiteral("dalinira/dalinira-dn-aurora-thumb.jpg"),
           QStringLiteral("dalinira-browser.png"), QStringLiteral("google.ico"),
           QStringLiteral("duckduckgo.ico"), QStringLiteral("startpage.ico"),
           QStringLiteral("mojeek.ico"), QStringLiteral("icons/settings.svg"),
@@ -757,6 +789,33 @@ void GeckoNewTabController::refresh(bool document) {
       markup.replace(name, data);
     }
     QString injectedImages;
+    const auto injectStaticImg = [&](const QString &elementId, const QString &assetPath) {
+      NewTabStaticAsset asset;
+      if (!newTabStaticAsset(assetPath, &asset)) return;
+      const QByteArray bytes = readNewTabStaticAsset(asset, assets);
+      if (bytes.isEmpty() || bytes.size() > 4 * 1024 * 1024) return;
+      const QString data = QStringLiteral("data:%1;base64,%2")
+                               .arg(QString::fromLatin1(asset.mimeType),
+                                    QString::fromLatin1(bytes.toBase64()));
+      injectedImages += QStringLiteral("<img id=\"%1\" hidden alt=\"\" src=\"%2\">").arg(elementId, data);
+    };
+    embeddedGalleryFullIds_.clear();
+    // Every New Tab document carries the embedded bytes, so it gets all the
+    // small thumbnails but only the selected wallpaper at full resolution;
+    // picking another one reloads the document (see needsDocumentReload).
+    const QString activeDaliNiraWallpaper =
+        visual.value("backgroundSource").toString() == QLatin1String("builtin")
+            ? daliNiraWallpaperIds().constFirst()
+            : visual.value("backgroundSource").toString();
+    for (const QString &wpId : daliNiraWallpaperIds()) {
+      injectStaticImg(QStringLiteral("dng-dalinira-thumb-") + wpId,
+                      QStringLiteral("/dalinira/%1-thumb.jpg").arg(wpId));
+      if (wpId == activeDaliNiraWallpaper) {
+        injectStaticImg(QStringLiteral("dng-dalinira-full-") + wpId,
+                        QStringLiteral("/dalinira/%1.jpg").arg(wpId));
+        embeddedGalleryFullIds_.insert(wpId);
+      }
+    }
     if (customBackground) {
       const QString image =
           customBackgroundData(backgroundStore->managedImagePath());
@@ -765,6 +824,11 @@ void GeckoNewTabController::refresh(bool document) {
             "<img id=\"dng-custom-background\" hidden alt=\"\" src=\"%1\">")
             .arg(image);
     }
+    qsizetype galleryFullBytes = 0;
+    // Every New Tab document carries these bytes (IPC, parse, memory), so the
+    // budget stays small; a gallery image beyond it reloads the document and
+    // DngNewTabRestoreUi reopens the drawer where it was.
+    constexpr qsizetype kMaxEmbeddedGalleryFullBytes = 2 * 1024 * 1024;
     for (const auto &g : galleryImages) {
       const QString thumb =
           cachedImageDataUrl(g.thumbnailPath, 480, 270, 80);
@@ -772,14 +836,20 @@ void GeckoNewTabController::refresh(bool document) {
         injectedImages += QStringLiteral(
             "<img id=\"dng-gallery-thumb-%1\" hidden alt=\"\" src=\"%2\">")
             .arg(g.id, thumb);
-      // Only embed full-res data for the active gallery image (keeps bundle & RAM tiny).
-      if (g.id == activeBgSource) {
+      // Embed full-res data for gallery images while within budget so switching
+      // wallpapers never forces a document reload that resets drawer UI.
+      const bool isSelected = (g.id == activeBgSource);
+      if (isSelected || galleryFullBytes < kMaxEmbeddedGalleryFullBytes) {
         const QString full =
             cachedImageDataUrl(g.imagePath, 1920, 1200, 82);
-        if (!full.isEmpty())
+        if (!full.isEmpty() &&
+            (isSelected || galleryFullBytes + full.size() <= kMaxEmbeddedGalleryFullBytes)) {
           injectedImages += QStringLiteral(
               "<img id=\"dng-gallery-full-%1\" hidden alt=\"\" src=\"%2\">")
               .arg(g.id, full);
+          embeddedGalleryFullIds_.insert(g.id);
+          galleryFullBytes += full.size();
+        }
       }
     }
     if (!injectedImages.isEmpty()) {
@@ -807,16 +877,21 @@ void GeckoNewTabController::action(const QJsonObject &event) {
   QStringList keys{"kind"};
   if (kind == QLatin1String("search"))
     keys << "query";
-  else if (kind == QLatin1String("speed-dial") ||
-           kind == QLatin1String("shortcut-remove") ||
-           kind == QLatin1String("site-remove") ||
-           kind == QLatin1String("shortcut-pin"))
+  else if (kind == QLatin1String("speed-dial")) {
+    keys << "itemId";
+    if (a.contains(QStringLiteral("openIn")))
+      keys << "openIn";
+  } else if (kind == QLatin1String("shortcut-remove") ||
+             kind == QLatin1String("site-remove") ||
+             kind == QLatin1String("shortcut-pin"))
     keys << "itemId";
   else if (kind == QLatin1String("shortcut-reorder"))
     keys << "fromIndex" << "toIndex";
-  else if (kind == QLatin1String("widget-open"))
+  else if (kind == QLatin1String("widget-open")) {
     keys << "widget" << "itemId";
-  else if (kind == QLatin1String("sites-restore") ||
+    if (a.contains(QStringLiteral("openIn")))
+      keys << "openIn";
+  } else if (kind == QLatin1String("sites-restore") ||
            kind == QLatin1String("reset-defaults") ||
            kind == QLatin1String("open-home-settings") ||
            kind == QLatin1String("recent-clear"))
@@ -973,7 +1048,20 @@ void GeckoNewTabController::action(const QJsonObject &event) {
     const QUrl url = items_.value(a.value("itemId").toString());
     if (!web(url))
       return;
-    effect = {{"kind", "navigate"}, {"url", url.toString(QUrl::FullyEncoded)}};
+    const QString openIn = a.value("openIn").toString();
+    if (!openIn.isEmpty()) {
+      static const QStringList kAllowedTargets{
+          QStringLiteral("new-tab"), QStringLiteral("new-tab-active"),
+          QStringLiteral("new-window"), QStringLiteral("private-window"),
+          QStringLiteral("copy-link")};
+      if (!kAllowedTargets.contains(openIn))
+        return;
+      effect = {{"kind", "preference"}};
+      apply = [this, url, openIn] { openExternalUrl(url, openIn); };
+    } else {
+      effect = {{"kind", "navigate"},
+                {"url", url.toString(QUrl::FullyEncoded)}};
+    }
   } else if (kind == QLatin1String("widget-open")) {
     const QString widget = a.value("widget").toString();
     const QString itemIdStr = a.value("itemId").toString();
@@ -983,7 +1071,20 @@ void GeckoNewTabController::action(const QJsonObject &event) {
                                              : QUrl{};
     if (!web(url))
       return;
-    effect = {{"kind", "navigate"}, {"url", url.toString(QUrl::FullyEncoded)}};
+    const QString openIn = a.value("openIn").toString();
+    if (!openIn.isEmpty()) {
+      static const QStringList kAllowedTargets{
+          QStringLiteral("new-tab"), QStringLiteral("new-tab-active"),
+          QStringLiteral("new-window"), QStringLiteral("private-window"),
+          QStringLiteral("copy-link")};
+      if (!kAllowedTargets.contains(openIn))
+        return;
+      effect = {{"kind", "preference"}};
+      apply = [this, url, openIn] { openExternalUrl(url, openIn); };
+    } else {
+      effect = {{"kind", "navigate"},
+                {"url", url.toString(QUrl::FullyEncoded)}};
+    }
   } else if (kind == QLatin1String("shortcut-pin")) {
     const QString itemIdStr = a.value("itemId").toString();
     const QUrl url = items_.value(itemIdStr);
@@ -1233,9 +1334,14 @@ void GeckoNewTabController::action(const QJsonObject &event) {
           !(store && store->hasValidGalleryImage(bgVal)))
         return;
     }
+    const QString pickedWallpaper =
+        value.toString() == QLatin1String("builtin") ? daliNiraWallpaperIds().constFirst()
+                                                     : value.toString();
     const bool needsDocumentReload =
         key == QLatin1String("backgroundSource") &&
-        NewTabBackgroundStore::isValidGalleryImageId(value.toString());
+        (NewTabBackgroundStore::isValidGalleryImageId(pickedWallpaper) ||
+         daliNiraWallpaperIds().contains(pickedWallpaper)) &&
+        !embeddedGalleryFullIds_.contains(pickedWallpaper);
     apply = [this, key, value, needsDocumentReload] {
       if (key == QLatin1String("appTheme")) {
         const QString themeStr = value.toString();
@@ -1371,6 +1477,38 @@ void GeckoNewTabController::changeBackground(const QString &op,
       removed, removed ? QStringLiteral("builtin") : QString(),
       I18n::text(removed ? QStringLiteral("newtab.background_removed")
                          : QStringLiteral("newtab.background_remove_failed")));
+}
+
+void GeckoNewTabController::openExternalUrl(const QUrl &url,
+                                            const QString &openIn) {
+  if (!web(url))
+    return;
+  if (openIn == QLatin1String("copy-link")) {
+    if (auto *clipboard = QGuiApplication::clipboard())
+      clipboard->setText(url.toString(QUrl::FullyEncoded));
+    return;
+  }
+  if (!window_)
+    return;
+  QUrl openUrl = url;
+  const bool adultProtection =
+      profile_ ? profile_->isAdultContentProtectionEnabled() : true;
+  if (adultProtection &&
+      dalinira::core::AdultContentProtectionService::instance().isBlocked(url))
+    openUrl = QUrl(QStringLiteral("dalinira://blocked/adult"));
+
+  if (openIn == QLatin1String("new-tab")) {
+    window_->addNewTab(openUrl, -1, false, QString{}, false);
+  } else if (openIn == QLatin1String("new-tab-active")) {
+    window_->addNewTab(openUrl, -1, false, QString{}, true);
+  } else if (openIn == QLatin1String("new-window")) {
+    if (auto *newWin = BrowserWindow::createWindow(window_->services(), window_)) {
+      newWin->addNewTab(openUrl);
+      newWin->show();
+    }
+  } else if (openIn == QLatin1String("private-window")) {
+    window_->openIncognitoWindow(openUrl);
+  }
 }
 
 void GeckoNewTabController::finishBackgroundChange(bool ok,

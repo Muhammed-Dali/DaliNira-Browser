@@ -1965,6 +1965,70 @@ void checkContextMenuProtocol(const QString &base) {
   std::cout << "PASS context-menu-v1: report shape, bounds, link schemes and negotiation" << std::endl;
 }
 
+// media-session-v1: exact validated snapshot shape for Linux MPRIS2, disabled in Tor.
+void checkMediaSessionProtocol(const QString &base) {
+  const auto with = [](QJsonObject message, const char *key, const QJsonValue &value) {
+    message.insert(QString::fromLatin1(key), value);
+    return message;
+  };
+  const auto valid = [](const QJsonObject &message) { return GeckoIpcServer::isValidMediaSessionEvent(message); };
+  const QJsonObject inactive{{"type", "media-session"}, {"sessionId", QString(32, QLatin1Char('a'))},
+                             {"sequence", 1}, {"active", false}};
+  const QJsonObject active{{"type", "media-session"},
+                           {"sessionId", QString(32, QLatin1Char('a'))},
+                           {"sequence", 2},
+                           {"active", true},
+                           {"tabId", QStringLiteral("tab-") + QString(32, QLatin1Char('b'))},
+                           {"playbackState", "playing"},
+                           {"title", "Song Title"},
+                           {"artist", "Artist"},
+                           {"album", ""},
+                           {"url", "https://www.youtube.com/watch?v=abc123"},
+                           {"artToken", QString(32, QLatin1Char('9'))},
+                           {"supportedKeys", QJsonArray{"play", "pause", "nexttrack", "previoustrack", "seekto"}},
+                           {"hasPosition", true},
+                           {"duration", 240.5},
+                           {"position", 12.25},
+                           {"playbackRate", 1.0}};
+  CHECK(valid(inactive) && valid(active));
+  CHECK(valid(with(active, "artToken", "")) && valid(with(active, "url", "")));
+  CHECK(!valid(with(inactive, "tabId", active.value("tabId"))));
+  CHECK(!valid(with(active, "tabId", "tab-bad")));
+  CHECK(!valid(with(active, "playbackState", "stopped")));
+  CHECK(!valid(with(active, "artToken", "../etc/passwd")));
+  CHECK(!valid(with(active, "url", "file:///etc/passwd")));
+  CHECK(!valid(with(active, "supportedKeys", QJsonArray{"eval"})));
+  CHECK(!valid(with(active, "duration", -1.0)) && !valid(with(active, "playbackRate", 0.0)));
+  CHECK(!valid(with(active, "extra", 1)));
+
+  // Negotiation: refused when embedder disables mediaSession (Tor), accepted otherwise.
+  for (int mode = 0; mode < 2; ++mode) {
+    IpcFixture f(base + QStringLiteral("/media-session-%1").arg(mode));
+    f.server.setMediaSessionEnabled(mode == 1);
+    IpcClient client(f.server.socketPath());
+    QJsonObject hello = f.hello();
+    hello.insert("features", QJsonArray{"media-session-v1"});
+    client.send(hello);
+    const QJsonObject welcome = client.next();
+    CHECK(welcome.value("features").toArray().contains(QStringLiteral("media-session-v1")) == (mode == 1));
+    CHECK(f.server.supportsMediaSession() == (mode == 1));
+    int received = 0;
+    QObject::connect(&f.server, &GeckoIpcServer::messageReceived, [&](const QJsonObject &m) {
+      if (m.value("type") == QLatin1String("media-session")) ++received;
+    });
+    QJsonObject msg = active;
+    msg.insert("sessionId", welcome.value("sessionId"));
+    msg.insert("sequence", 1);
+    client.send(msg);
+    if (mode == 1) {
+      CHECK(waitUntil([&] { return received == 1; }) && f.closedReason.isEmpty());
+    } else {
+      CHECK(f.closed("invalid media-session event") && received == 0);
+    }
+  }
+  std::cout << "PASS media-session-v1: report validation and Tor/embedder negotiation" << std::endl;
+}
+
 // fullscreen-v1: one exact report shape {fullscreen}, negotiated separately.
 void checkFullscreenProtocol(const QString &base) {
   const QJsonObject report{{"type", "fullscreen"}, {"tabId", QStringLiteral("tab-") + QString(32, QLatin1Char('f'))},
@@ -3815,6 +3879,7 @@ int main(int argc, char *argv[]) {
   checkLoadSignals();
   checkMediaDeviceNames();
   checkContextMenuProtocol(makePrivateDirectory(base + QStringLiteral("/menu-tests")));
+  checkMediaSessionProtocol(makePrivateDirectory(base + QStringLiteral("/media-session-tests")));
   checkFullscreenProtocol(makePrivateDirectory(base + QStringLiteral("/fullscreen-tests")));
   checkWebAppProtocol(makePrivateDirectory(base + QStringLiteral("/webapp-tests")));
   checkMultiWindowProtocol(makePrivateDirectory(base + QStringLiteral("/window-tests")));

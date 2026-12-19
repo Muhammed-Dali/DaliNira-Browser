@@ -10,18 +10,27 @@ export class DaliNiraNewTabChild extends JSWindowActorChild {
    if(parsed.querySelector('script,iframe,object,embed,base,meta[http-equiv]'))throw Error('invalid markup');
    for(const el of parsed.querySelectorAll('*'))for(const attr of el.attributes)if(attr.name.toLowerCase().startsWith('on'))throw Error('event attribute');
    if(!(e.type==='pageshow'&&e.persisted))d.replaceChild(d.importNode(parsed.documentElement,true),d.documentElement);
-   this.editItem=null;this.editIndex=-1;this.dragFrom=-1;this.dragStartX=0;this.dragStartY=0;this.dragMoved=false;this.dragSlots=null;this.dragOrigCenter=null;this.dragSuppressUntil=0;this.widgetOrder='downloads,bookmarks,recent,sleeping';this.sequence=0;this.suggestId=0;this.rows=null;this.rowsId=0;this.removing=false;this.activation=payload.activation;this.instance=payload.instance;this.revision=payload.state.revision;
+   this.editItem=null;this.editIndex=-1;this.menuWidget=null;this.dragFrom=-1;this.dragStartX=0;this.dragStartY=0;this.dragMoved=false;this.dragSlots=null;this.dragOrigCenter=null;this.dragSuppressUntil=0;this.widgetOrder='downloads,bookmarks,recent,sleeping';this.sequence=0;this.suggestId=0;this.rows=null;this.rowsId=0;this.removing=false;this.activation=payload.activation;this.instance=payload.instance;this.revision=payload.state.revision;
    if(typeof payload.draft==='string')d.getElementById('query').value=payload.draft;
    this.state(payload.state);
+   if(payload.ui?.open===true)d.dispatchEvent(new d.defaultView.CustomEvent('DngNewTabRestoreUi',{detail:Cu.cloneInto(payload.ui,d.defaultView)}));
    await this.sendQuery('NewTab:Presented',{instance:this.instance});return;
   }
-  const passivePointer=e.type==='pointermove'||e.type==='pointercancel';
+  // Gecko never counts contextmenu as user input (UserActivation::IsUserInteractionEvent):
+  // it only records which card the menu is for and sends nothing; the menu
+  // item's own click is user input and carries the action.
+  const passivePointer=e.type==='pointermove'||e.type==='pointercancel'||e.type==='contextmenu';
   if(!this.instance||!e.isTrusted||(e.originalTarget!==d&&e.originalTarget?.ownerDocument!==d)||d.defaultView.document!==d||
     this.browsingContext!==this.browsingContext.top||(!passivePointer&&!d.defaultView.windowUtils.isHandlingUserInput))return;
   const rawT=e.originalTarget,t=rawT===d?d.documentElement:(rawT?.nodeType===1?rawT:rawT?.parentElement);
   if(!t)return;
   const b=t.closest?.('button,[data-dng-item]');let action=null;
+  if(e.type==='pointerdown'&&e.button===1){
+   if(b?.dataset.dngItem||(b?.dataset.dngWidget&&b?.dataset.dngWidgetItem))e.preventDefault();
+   return;
+  }
   if(e.type==='pointerdown'&&e.button===0){
+   if(e.ctrlKey||e.metaKey||e.shiftKey)return;
    const w=t.closest?.('.shortcut-wrap[data-dng-reorderable="true"]');
    if(w&&!t.closest?.('.shortcut-more')){
     const wraps=[...d.querySelectorAll('.shortcut-wrap[data-dng-reorderable="true"]')];
@@ -59,14 +68,30 @@ export class DaliNiraNewTabChild extends JSWindowActorChild {
   if(e.type==='keydown'&&e.key==='Escape'&&t.id==='query')this.invalidateSuggestions();
   const shortcut=()=>{const name=d.getElementById('shortcut-name').value,url=d.getElementById('shortcut-url').value.includes('://')?d.getElementById('shortcut-url').value:'https://'+d.getElementById('shortcut-url').value;return this.editItem?{kind:'shortcut-edit',itemId:this.editItem,name,url}:{kind:'shortcut-add',name,url};};
   if(e.type==='keydown'&&e.key==='Enter'&&['shortcut-name','shortcut-url'].includes(t.id)&&!d.getElementById('shortcut-save').disabled){e.preventDefault();action=shortcut();}
+  if(e.type==='contextmenu'){
+   if(t.closest?.('input,textarea'))return;
+   const wrap=t.closest?.('.shortcut-wrap[data-dng-item-id]');
+   if(wrap){this.editItem=wrap.dataset.dngItemId;this.editIndex=Number(wrap.dataset.dngIndex??-1);this.menuWidget=null;return;}
+   const wb=t.closest?.('[data-dng-widget][data-dng-widget-item]');
+   if(wb){this.editItem=wb.dataset.dngWidgetItem;this.editIndex=-1;this.menuWidget=wb.dataset.dngWidget;return;}
+   return;
+  }
+  if(e.type==='auxclick'&&e.button===1&&!e.altKey){
+   if(b?.dataset.dngItem)action={kind:'speed-dial',itemId:b.dataset.dngItem,openIn:e.shiftKey?'new-tab-active':'new-tab'};
+   else if(b?.dataset.dngWidget&&b?.dataset.dngWidgetItem)action={kind:'widget-open',widget:b.dataset.dngWidget,itemId:b.dataset.dngWidgetItem,openIn:e.shiftKey?'new-tab-active':'new-tab'};
+  }
   if(e.type==='click'&&e.button===0){
-   if(b?.dataset.dngMore){this.editItem=b.dataset.dngMore;this.editIndex=Number(b.dataset.dngIndex??-1);}
-   if(b?.dataset.dngAdd){this.editItem=null;this.editIndex=-1;}
+   if(b?.dataset.dngMore){this.editItem=b.dataset.dngMore;this.editIndex=Number(b.dataset.dngIndex??-1);this.menuWidget=null;}
+   if(b?.dataset.dngAdd){this.editItem=null;this.editIndex=-1;this.menuWidget=null;}
    if(b?.id==='shortcut-save'&&!b.disabled)action=shortcut();
-   if(b?.id==='shortcut-menu-remove'&&this.editItem)action={kind:this.source==='custom'?'shortcut-remove':'site-remove',itemId:this.editItem};
-   if(b?.id==='shortcut-menu-pin'&&this.editItem)action={kind:'shortcut-pin',itemId:this.editItem};
-   if(b?.id==='shortcut-menu-move-left'&&this.editIndex>0)action={kind:'shortcut-reorder',fromIndex:this.editIndex,toIndex:this.editIndex-1};
-   if(b?.id==='shortcut-menu-move-right'&&this.editIndex>=0)action={kind:'shortcut-reorder',fromIndex:this.editIndex,toIndex:this.editIndex+1};
+   const openMenuMap={'shortcut-menu-open-tab':'new-tab','shortcut-menu-open-window':'new-window','shortcut-menu-open-incognito':'private-window','shortcut-menu-copy-link':'copy-link'};
+   if(b&&openMenuMap[b.id]&&this.editItem){
+    action=this.menuWidget?{kind:'widget-open',widget:this.menuWidget,itemId:this.editItem,openIn:openMenuMap[b.id]}:{kind:'speed-dial',itemId:this.editItem,openIn:openMenuMap[b.id]};
+   }
+   if(b?.id==='shortcut-menu-remove'&&this.editItem&&!this.menuWidget)action={kind:this.source==='custom'?'shortcut-remove':'site-remove',itemId:this.editItem};
+   if(b?.id==='shortcut-menu-pin'&&this.editItem&&!this.menuWidget)action={kind:'shortcut-pin',itemId:this.editItem};
+   if(b?.id==='shortcut-menu-move-left'&&this.editIndex>0&&!this.menuWidget)action={kind:'shortcut-reorder',fromIndex:this.editIndex,toIndex:this.editIndex-1};
+   if(b?.id==='shortcut-menu-move-right'&&this.editIndex>=0&&!this.menuWidget)action={kind:'shortcut-reorder',fromIndex:this.editIndex,toIndex:this.editIndex+1};
    if(b?.id==='restore-frequent-sites')action={kind:'sites-restore'};
    if(b?.id==='newtab-reset-defaults')action={kind:'reset-defaults'};
    if(b?.id==='newtab-open-home-settings')action={kind:'open-home-settings'};
@@ -86,8 +111,17 @@ export class DaliNiraNewTabChild extends JSWindowActorChild {
    }
    if(t.name==='top-sites-source')action={kind:'source',value:t.value};
    if(t.name==='custom-engine')action={kind:'provider',value:t.value};
-   if(b?.dataset.dngItem){if(Date.now()<this.dragSuppressUntil){e.preventDefault();return;}action={kind:'speed-dial',itemId:b.dataset.dngItem};}
-   else if(b?.dataset.dngWidget&&b?.dataset.dngWidgetItem)action={kind:'widget-open',widget:b.dataset.dngWidget,itemId:b.dataset.dngWidgetItem};
+   if(b?.dataset.dngItem){
+    if(Date.now()<this.dragSuppressUntil){e.preventDefault();return;}
+    if((e.ctrlKey||e.metaKey)&&!e.altKey)action={kind:'speed-dial',itemId:b.dataset.dngItem,openIn:e.shiftKey?'new-tab-active':'new-tab'};
+    else if(e.shiftKey&&!e.altKey)action={kind:'speed-dial',itemId:b.dataset.dngItem,openIn:'new-window'};
+    else action={kind:'speed-dial',itemId:b.dataset.dngItem};
+   }
+   else if(b?.dataset.dngWidget&&b?.dataset.dngWidgetItem){
+    if((e.ctrlKey||e.metaKey)&&!e.altKey)action={kind:'widget-open',widget:b.dataset.dngWidget,itemId:b.dataset.dngWidgetItem,openIn:e.shiftKey?'new-tab-active':'new-tab'};
+    else if(e.shiftKey&&!e.altKey)action={kind:'widget-open',widget:b.dataset.dngWidget,itemId:b.dataset.dngWidgetItem,openIn:'new-window'};
+    else action={kind:'widget-open',widget:b.dataset.dngWidget,itemId:b.dataset.dngWidgetItem};
+   }
    else if(b?.dataset.widgetMove&&!b.disabled){
     const [wKey,dir]=b.dataset.widgetMove.split(':');const order=(this.widgetOrder||'downloads,bookmarks,recent,sleeping').split(',');const i=order.indexOf(wKey);const j=dir==='up'?i-1:i+1;
     if(i>=0&&j>=0&&j<order.length){[order[i],order[j]]=[order[j],order[i]];action={kind:'visual',key:'widgetOrder',value:order.join(',')};}
@@ -153,7 +187,17 @@ export class DaliNiraNewTabChild extends JSWindowActorChild {
  state(state){const d=this.document;this.revision=state.revision;this.source=state.source;this.customBackground=state.background?.custom===true;this.galleryIds=Array.isArray(state.background?.gallery)?state.background.gallery.map(g=>g.id):[];this.suggestionsOn=state.suggestions===true;this.widgetOrder=state.visual?.widgetOrder||'downloads,bookmarks,recent,sleeping';if(!this.suggestionsOn)this.invalidateSuggestions();d.dispatchEvent(new d.defaultView.CustomEvent('DngNewTabState',{detail:Cu.cloneInto(state,d.defaultView)}));}
  receiveMessage(msg){
   const d=this.document;
-  if(msg.name==='NewTab:Availability')return {available:true};
+  if(msg.name==='NewTab:Availability'){
+   const ov=d.getElementById('customization-overlay');
+   const open=!!(ov&&!ov.hidden);
+   let panel='main',wpTab='',scrollTop=0;
+   if(open){
+    for(const p of d.querySelectorAll('[data-category-panel]'))if(!p.hidden&&p.dataset.categoryPanel){panel=p.dataset.categoryPanel;break;}
+    wpTab=d.querySelector('[data-wp-tab].active')?.dataset?.wpTab||'';
+    scrollTop=Math.max(0,Math.round(d.querySelector('.modal-content')?.scrollTop||0));
+   }
+   return {available:true,ui:{open,panel,wpTab,scrollTop}};
+  }
   if(msg.name==='NewTab:Test'&&Services.env.get('DNG_TEST_INPUT')==='1'){
    const op=msg.data.operation,list=d.getElementById('search-suggestions'),toggle=d.getElementById('suggestions-toggle');
    if(op==='inspect-layout'){const w=d.defaultView,box=e=>{if(!e||e.hidden)return null;const r=e.getBoundingClientRect();return r.width&&r.height?{x:r.x,y:r.y,width:r.width,height:r.height}:null;};
@@ -193,8 +237,23 @@ export class DaliNiraNewTabChild extends JSWindowActorChild {
    if(op==='focus-suggestions-category'){const b=d.querySelector('[data-category="search"]');if(b){b.focus();return {focused:d.activeElement===b};}return {focused:false};}
    if(op==='focus-suggestions-toggle'){if(toggle){toggle.focus();return {focused:d.activeElement===toggle};}return {focused:false};}
    if(op==='focus-first-suggestion-remove'){const b=list?.querySelector('[data-dng-suggestion-remove]');if(b){b.focus();return {focused:d.activeElement===b};}return {focused:false};}
+   if(op==='ctrl-click-first-site'){
+    const el=d.querySelector('[data-dng-item]');if(!el)return {clicked:false};
+    const r=el.getBoundingClientRect(),win=d.defaultView,x=r.left+r.width/2,y=r.top+r.height/2;
+    const mod=Ci.nsIDOMWindowUtils.MODIFIER_CONTROL;
+    win.windowUtils.sendMouseEvent('mousedown',x,y,0,1,mod);
+    win.windowUtils.sendMouseEvent('mouseup',x,y,0,1,mod);
+    return {clicked:true};
+   }
+   if(op==='contextmenu-first-site'){
+    const el=d.querySelector('.shortcut-wrap[data-dng-item-id] [data-dng-item]');if(!el)return {opened:false};
+    const r=el.getBoundingClientRect(),win=d.defaultView,x=r.left+r.width/2,y=r.top+r.height/2;
+    win.windowUtils.sendMouseEvent('contextmenu',x,y,2,1,0);
+    const menu=d.getElementById('shortcut-menu');
+    return {opened:!!menu&&!menu.hidden,focusedId:d.activeElement?.id||''};
+   }
    if(msg.data.operation==='inspect')return {uri:d.documentURI,title:d.title,query:!!d.getElementById('query'),queryValue:d.getElementById('query')?.value,items:d.querySelectorAll('[data-dng-item]').length,images:d.querySelectorAll('img[src^="data:"]').length,system:d.nodePrincipal.isSystemPrincipal,content:d.nodePrincipal.isContentPrincipal,security:d.getElementById('dng-security-fixture')?.textContent||'',Services:typeof d.defaultView.wrappedJSObject.Services,actorInstance:this.instance,actorRevision:this.revision,actorActivation:this.activation};
-   const target=msg.data.operation==='focus-last-more'?[...d.querySelectorAll('[data-dng-more]')].at(-1):msg.data.operation==='focus-shortcut-edit'?d.getElementById('shortcut-menu-edit'):msg.data.operation==='focus-shortcut-remove'?d.getElementById('shortcut-menu-remove'):msg.data.operation==='focus-search'?d.getElementById('query'):msg.data.operation==='focus-first-site'?d.querySelector('[data-dng-item]'):msg.data.operation==='focus-theme'?d.querySelector('[data-theme="flow"]'):msg.data.operation==='focus-customize'?d.getElementById('customize'):msg.data.operation==='focus-close-customize'?d.getElementById('customization-close'):msg.data.operation==='focus-add'?d.querySelector('[data-dng-add]'):msg.data.operation==='focus-shortcut-name'?d.getElementById('shortcut-name'):msg.data.operation==='focus-shortcut-url'?d.getElementById('shortcut-url'):msg.data.operation==='focus-shortcut-cancel'?d.getElementById('shortcut-cancel'):null;
+   const target=msg.data.operation==='focus-last-more'?[...d.querySelectorAll('[data-dng-more]')].at(-1):msg.data.operation==='focus-shortcut-edit'?d.getElementById('shortcut-menu-edit'):msg.data.operation==='focus-shortcut-remove'?d.getElementById('shortcut-menu-remove'):msg.data.operation==='focus-shortcut-copy-link'?d.getElementById('shortcut-menu-copy-link'):msg.data.operation==='focus-search'?d.getElementById('query'):msg.data.operation==='focus-first-site'?d.querySelector('[data-dng-item]'):msg.data.operation==='focus-theme'?d.querySelector('[data-theme="flow"]'):msg.data.operation==='focus-customize'?d.getElementById('customize'):msg.data.operation==='focus-close-customize'?d.getElementById('customization-close'):msg.data.operation==='focus-add'?d.querySelector('[data-dng-add]'):msg.data.operation==='focus-shortcut-name'?d.getElementById('shortcut-name'):msg.data.operation==='focus-shortcut-url'?d.getElementById('shortcut-url'):msg.data.operation==='focus-shortcut-cancel'?d.getElementById('shortcut-cancel'):null;
    if(target){target.focus();return {focused:d.activeElement===target};}return {focused:false};
   }
   if(msg.name==='NewTab:Activation'&&this.instance===msg.data.instance){this.activation=msg.data.activation;return;}

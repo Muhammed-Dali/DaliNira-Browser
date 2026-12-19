@@ -4,9 +4,10 @@ const DngNewTab=(()=>{
  const URI='about:dalinira-newtab',PUBLIC='dalinira://newtab/',FEATURE='internal-document-v1';
  const documents=new Map(),operations=new Map(),bundles=new Map();let enabled=false,epoch=0,cacheBytes=0;
  const maxBundle=16*1024*1024,maxCache=32*1024*1024;
- const BG_SOURCES=['builtin','dalinira-prism','dalinira-aurora-wave','dalinira-obsidian','abstract-ribbons','abstract-geo','abstract-waves','abstract-mesh','space-eclipse','space-nebula','space-ringed','space-galaxy','nature-mountains','nature-forest','nature-lake','nature-waterfall','photo-storm-sky','photo-golden-dunes','photo-ocean-horizon','photo-alpine-dawn','gradient-violet','gradient-aurora','gradient-ocean','gradient-sunset','gradient-emerald-night','gradient-rose-gold','solid-indigo','solid-magenta','solid-teal','solid-ember','solid-sky','solid-slate','minimal-paper','minimal-mist','minimal-charcoal','minimal-horizon','custom','custom-color'];
+ const BG_SOURCES=['builtin','dalinira-dn-aurora','dalinira-dn-eclipse','dalinira-bee-cyber','dalinira-bee-honeycomb','dalinira-dn-circuit','dalinira-hive-amber','dalinira-hive-neon','dalinira-flow-lines','dalinira-classic-dawn','dalinira-classic-dusk','dalinira-classic-ocean','dalinira-tech-network','dalinira-classic-night','abstract-ribbons','abstract-geo','abstract-waves','abstract-mesh','space-eclipse','space-nebula','space-ringed','space-galaxy','nature-mountains','nature-forest','nature-lake','nature-waterfall','photo-storm-sky','photo-golden-dunes','photo-ocean-horizon','photo-alpine-dawn','gradient-violet','gradient-aurora','gradient-ocean','gradient-sunset','gradient-emerald-night','gradient-rose-gold','solid-indigo','solid-magenta','solid-teal','solid-ember','solid-sky','solid-slate','minimal-paper','minimal-mist','minimal-charcoal','minimal-horizon','custom','custom-color'];
  const visual={theme:['plain','flow'],appTheme:['system','light','dark'],resolvedAppTheme:['light','dark'],activeThemeId:'themeid',backgroundSource:'bgsource',customColor:'hexcolor',backgroundFit:['cover','contain','center'],backgroundVisible:'boolean',searchVisible:'boolean',clock:'boolean',date:'boolean',shortcuts:'boolean',shortcutRows:[1,2],dim:[0,80],frequentPanelOpacity:[0,100],frequentIconOpacity:[0,100],clockStyle:['classic','digital','flip','minimal','modern-analog','neon','wall'],clockPosition:['auto','center','top-left','top-right','bottom-left','bottom-right'],clockFormat:['auto','12','24'],showDownloadsCard:'boolean',showBookmarksWidget:'boolean',showRecentWidget:'boolean',showSleepingWidget:'boolean',widgetOrder:'widgetorder',widgetSize:['compact','medium','large'],widgetPosition:['bottom','left','right']};
  const WIDGET_IDS=['downloads','bookmarks','recent','sleeping'];
+ const OPEN_IN=['new-tab','new-tab-active','new-window','private-window','copy-link'];
  const validWidgetOrder=s=>{if(typeof s!=='string')return false;const parts=s.split(',');return parts.length===WIDGET_IDS.length&&WIDGET_IDS.every(k=>parts.includes(k));};
  const hexColor=s=>typeof s==='string'&&/^#[0-9a-fA-F]{6}$/.test(s);
  const themeId=s=>typeof s==='string'&&/^[a-z0-9-]{1,48}$/.test(s);
@@ -77,8 +78,16 @@ const DngNewTab=(()=>{
     const browser=tab.browser,wg=browser.browsingContext.currentWindowGlobal;
     for(const [key,value] of operations)if(value.tab===tab){value.cancelled=true;operations.delete(key);}
     invalidate(tab);const oldBinding=documents.get(tab.id);if(oldBinding)restore={binding:oldBinding,epoch:oldBinding.epoch};const op={tab};operations.set(msg.requestId,op);
-    let markup;try{
+    let markup,preservedUi=null;try{
      markup=await readBundle(msg.bundleId);const available=await Promise.race([wg.getActor('DaliNiraNewTab').sendQuery('NewTab:Availability',{}),sleep(3000).then(()=>null)]);if(available?.available!==true)throw Error('actor-unavailable');
+     if(wg?.documentURI?.spec===URI&&available?.ui?.open===true){
+      const panels=['main','themes','background','search','topsites','clock','cards'];
+      const wpTabs=['','dalinira','abstract','space','nature','photography','gradient','colors','minimal','my-images'];
+      const panel=panels.includes(available.ui.panel)?available.ui.panel:'main';
+      const wpTab=wpTabs.includes(available.ui.wpTab)?available.ui.wpTab:'';
+      const scrollTop=Number.isSafeInteger(available.ui.scrollTop)&&available.ui.scrollTop>=0?Math.min(20000,available.ui.scrollTop):0;
+      preservedUi={open:true,panel,wpTab,scrollTop};
+     }
      if(DngTabs.tabs.get(tab.id)!==tab||tab.browser!==browser||browser.browsingContext.currentWindowGlobal!==wg||op.cancelled)throw Error('stale-document');
      const unloadBinding=documents.get(tab.id),unloadEpoch=unloadBinding?.epoch;
      if(!(await DngCore.permitUnload(tab)))throw Error('beforeunload-navigation-blocked');
@@ -86,7 +95,7 @@ const DngNewTab=(()=>{
     }finally{if(operations.get(msg.requestId)===op)operations.delete(msg.requestId);else throw Error('cancelled');}
     const old=documents.get(tab.id);const bytes=new TextEncoder().encode(markup).length;
 
-    documents.set(tab.id,{tab,markup,bytes,state:msg.state,epoch:++epoch,allowReady:true,ready:false,actions:new Map(),oldWG:wg,retired:false});
+    documents.set(tab.id,{tab,markup,bytes,state:msg.state,epoch:++epoch,allowReady:true,ready:false,actions:new Map(),oldWG:wg,retired:false,ui:preservedUi});
     // The New Tab shown again with new markup (a new background) keeps one history entry.
     const options=systemLoadOptions();if(wg?.documentURI?.spec===URI)options.loadFlags=(options.loadFlags||0)|Ci.nsIWebNavigation.LOAD_FLAGS_REPLACE_HISTORY;
     browser.loadURI(Services.io.newURI(URI),options);
@@ -106,13 +115,13 @@ const DngNewTab=(()=>{
      response.instance=msg.instance;response.actionId=msg.actionId;response.revision=msg.revision;
      const action=p.actions.get(msg.actionId);p.actions.delete(msg.actionId);
      if(!p.authority||!action||msg.revision!==p.state.revision||!DngTabs.isActive(tab)||Date.now()-action.time>3000)throw Error('stale-action');
-      if(exact(msg.effect,['kind','url'])&&msg.effect.kind==='navigate'&&['search','speed-dial','suggestion','widget-open'].includes(action.data.kind)){
+      if(exact(msg.effect,['kind','url'])&&msg.effect.kind==='navigate'&&!action.data.openIn&&['search','speed-dial','suggestion','widget-open'].includes(action.data.kind)){
        const u=Services.io.newURI(msg.effect.url);if(!['http','https'].includes(u.scheme)||u.userPass)throw Error('url-rejected');
        const unloadEpoch=p.epoch;
        if(!(await DngCore.permitUnload(tab)))throw Error('beforeunload-navigation-blocked');
        if(current(tab)!==p||p.epoch!==unloadEpoch||!p.authority||!DngTabs.isActive(tab)||msg.revision!==p.state.revision)throw Error('stale-action');
        invalidate(tab);tab.lastUrl=u.spec;tab.browser.loadURI(u,systemLoadOptions());
-      }else if(!(exact(msg.effect,['kind'])&&msg.effect.kind==='preference'&&['visual','provider','source','shortcut-add','shortcut-edit','shortcut-remove','shortcut-pin','shortcut-reorder','suggestions','suggestion-remove','site-remove','sites-restore','background','reset-defaults','open-home-settings','recent-clear','theme-select','custom-theme-save','custom-theme-delete'].includes(action.data.kind)))throw Error('invalid-effect');
+      }else if(!(exact(msg.effect,['kind'])&&msg.effect.kind==='preference'&&(['visual','provider','source','shortcut-add','shortcut-edit','shortcut-remove','shortcut-pin','shortcut-reorder','suggestions','suggestion-remove','site-remove','sites-restore','background','reset-defaults','open-home-settings','recent-clear','theme-select','custom-theme-save','custom-theme-delete'].includes(action.data.kind)||(['speed-dial','widget-open'].includes(action.data.kind)&&OPEN_IN.includes(action.data.openIn)))))throw Error('invalid-effect');
     }
    }
    DngIpc.send('ack',response);
@@ -126,7 +135,8 @@ const DngNewTab=(()=>{
    const priv=!!tab.display?.private;if(priv!==!!bc.usePrivateBrowsing)return {ok:false};
    const expected=Services.scriptSecurityManager.createContentPrincipal(Services.io.newURI(URI),{privateBrowsingId:priv?1:0});if(!wg.documentPrincipal.equals(expected))return {ok:false};
    p.allowReady=false;p.allowPresent=true;p.lastProposal=0;p.wg=wg;p.principal=wg.documentPrincipal;p.instance=Services.uuid.generateUUID().toString().replace(/[{}-]/g,'');p.actions.clear();
-   return {ok:true,markup:p.markup,state:p.state,instance:p.instance,draft:p.draft||'',activation:p.activation||0};
+   const ui=p.ui||null;p.ui=null;
+   return {ok:true,markup:p.markup,state:p.state,instance:p.instance,draft:p.draft||'',activation:p.activation||0,ui};
   }
   if(!bound(p,wg))return {ok:false};
   if(msg.name==='NewTab:Draft'&&p.ready&&p.authority&&DngTabs.isActive(tab)&&exact(msg.data,['draft'])&&text(msg.data.draft,4096)){p.draft=msg.data.draft;return {ok:true};}
@@ -144,7 +154,7 @@ const DngNewTab=(()=>{
   if(msg.name!=='NewTab:Action'||!p.ready||!p.authority||!DngTabs.isActive(tab)||!exact(msg.data,['instance','revision','action','activation','sequence'])||msg.data.instance!==p.instance||msg.data.activation!==(p.activation||0)||msg.data.revision!==p.state.revision||!Number.isSafeInteger(msg.data.sequence)||msg.data.sequence<=p.lastProposal||Date.now()-(p.lastAction||0)<80)return {ok:false};
   const a=msg.data.action;let valid=false;
   if(exact(a,['kind','query'])&&a.kind==='search')valid=text(a.query,4096)&&!!a.query.trim();
-  if(exact(a,['kind','itemId'])&&a.kind==='speed-dial')valid=id(a.itemId)&&p.state.items.some(i=>i.id===a.itemId);
+  if((exact(a,['kind','itemId'])||(exact(a,['kind','itemId','openIn'])&&OPEN_IN.includes(a.openIn)))&&a.kind==='speed-dial')valid=id(a.itemId)&&p.state.items.some(i=>i.id===a.itemId);
   if(exact(a,['kind','value'])&&a.kind==='provider')valid=p.state.providers.some(i=>i.id===a.value);
   if(exact(a,['kind','key','value'])&&a.kind==='visual')valid=a.key!=='resolvedAppTheme'&&a.key!=='activeThemeId'&&validVisual(a.key,a.value);
   if(exact(a,['kind','themeId'])&&a.kind==='theme-select')valid=themeId(a.themeId);
@@ -159,7 +169,7 @@ const DngNewTab=(()=>{
   if(exact(a,['kind','itemId'])&&a.kind==='shortcut-remove')valid=p.state.source==='custom'&&p.state.items.some(i=>i.id===a.itemId);
   if(exact(a,['kind','itemId'])&&a.kind==='shortcut-pin')valid=p.state.items.some(i=>i.id===a.itemId);
   if(exact(a,['kind','fromIndex','toIndex'])&&a.kind==='shortcut-reorder')valid=Number.isInteger(a.fromIndex)&&Number.isInteger(a.toIndex)&&a.fromIndex>=0&&a.toIndex>=0&&a.fromIndex<p.state.items.length&&a.toIndex<p.state.items.length&&a.fromIndex!==a.toIndex;
-  if(exact(a,['kind','widget','itemId'])&&a.kind==='widget-open'&&['bookmarks','recent'].includes(a.widget)&&p.state.widgets)valid=p.state.widgets[a.widget].some(i=>i.id===a.itemId);
+  if((exact(a,['kind','widget','itemId'])||(exact(a,['kind','widget','itemId','openIn'])&&OPEN_IN.includes(a.openIn)))&&a.kind==='widget-open'&&['bookmarks','recent'].includes(a.widget)&&p.state.widgets)valid=p.state.widgets[a.widget].some(i=>i.id===a.itemId);
   if(exact(a,['kind'])&&(a.kind==='reset-defaults'||a.kind==='open-home-settings'||a.kind==='recent-clear'))valid=true;
   // A frequent site is hidden, a bookmarks-bar card is removed from the bar: never a custom shortcut.
   if(exact(a,['kind','itemId'])&&a.kind==='site-remove')valid=['frequent','bookmarks'].includes(p.state.source)&&p.state.items.some(i=>i.id===a.itemId);
@@ -183,13 +193,13 @@ const DngNewTab=(()=>{
  function install(){
   ChromeUtils.importESModule('chrome://dng/content/NewTabAbout.sys.mjs').installNewTabAbout();
   Services.ppmm.loadProcessScript('chrome://dng/content/newtab-bootstrap.js',true);
-  ChromeUtils.registerWindowActor('DaliNiraNewTab',{safeForUntrustedWebProcess:true,remoteTypes:['web'],allFrames:false,includeChrome:false,messageManagerGroups:['browsers'],parent:{esModuleURI:'chrome://dng/content/DaliNiraNewTabParent.sys.mjs'},child:{esModuleURI:'chrome://dng/content/DaliNiraNewTabChild.sys.mjs',events:{DOMContentLoaded:{capture:true},pageshow:{capture:true},click:{capture:true},keydown:{capture:true},input:{capture:true},change:{capture:true},pointerdown:{capture:true},pointermove:{capture:true},pointerup:{capture:true},pointercancel:{capture:true}}}});
+  ChromeUtils.registerWindowActor('DaliNiraNewTab',{safeForUntrustedWebProcess:true,remoteTypes:['web'],allFrames:false,includeChrome:false,messageManagerGroups:['browsers'],parent:{esModuleURI:'chrome://dng/content/DaliNiraNewTabParent.sys.mjs'},child:{esModuleURI:'chrome://dng/content/DaliNiraNewTabChild.sys.mjs',events:{DOMContentLoaded:{capture:true},pageshow:{capture:true},click:{capture:true},auxclick:{capture:true},contextmenu:{capture:true},keydown:{capture:true},input:{capture:true},change:{capture:true},pointerdown:{capture:true},pointermove:{capture:true},pointerup:{capture:true},pointercancel:{capture:true}}}});
  }
  // An internal-page operation of the tab is in flight (a tab move waits for it).
  function busy(tab){for(const op of operations.values())if(op.tab===tab)return true;return false;}
  return {install,receive,command,report,stateValid,busy,feature:FEATURE,
   async testOperation(tab,operation){
-   const p=current(tab);if(Services.env.get('DNG_TEST_INPUT')!=='1'||!p||!['inspect','inspect-layout','inspect-clock-matrix','render','security','focus-search','focus-first-site','focus-theme','focus-customize','focus-close-customize','focus-add','focus-shortcut-name','focus-shortcut-url','focus-shortcut-cancel','focus-last-more','focus-shortcut-edit','focus-shortcut-remove','inspect-parity','focus-suggestions-category','focus-suggestions-toggle','focus-first-suggestion-remove','forge-suggest','forge-suggestion-index','forge-toggle-string','forge-toggle-on','inspect-customize','focus-provider-Google','focus-provider-DuckDuckGo','focus-provider-Startpage','focus-provider-Mojeek','focus-cards-category','focus-topsites-category','focus-background-category','focus-blocked-card-toggle','focus-blocked-mode','focus-icon-slider','focus-bookmarks-source','focus-frequent-source','focus-downloads-card-toggle','focus-panel-slider','focus-first-more','focus-background-upload','focus-restore-sites'].includes(operation))throw Error('invalid-test-operation');
+   const p=current(tab);if(Services.env.get('DNG_TEST_INPUT')!=='1'||!p||!['inspect','inspect-layout','inspect-clock-matrix','render','security','focus-search','focus-first-site','ctrl-click-first-site','contextmenu-first-site','focus-shortcut-copy-link','focus-theme','focus-customize','focus-close-customize','focus-add','focus-shortcut-name','focus-shortcut-url','focus-shortcut-cancel','focus-last-more','focus-shortcut-edit','focus-shortcut-remove','inspect-parity','focus-suggestions-category','focus-suggestions-toggle','focus-first-suggestion-remove','forge-suggest','forge-suggestion-index','forge-toggle-string','forge-toggle-on','inspect-customize','focus-provider-Google','focus-provider-DuckDuckGo','focus-provider-Startpage','focus-provider-Mojeek','focus-cards-category','focus-topsites-category','focus-background-category','focus-blocked-card-toggle','focus-blocked-mode','focus-icon-slider','focus-bookmarks-source','focus-frequent-source','focus-downloads-card-toggle','focus-panel-slider','focus-first-more','focus-background-upload','focus-restore-sites'].includes(operation))throw Error('invalid-test-operation');
    if(operation==='security')return {runtime:await runtimeFacts(),graphics:gfxFacts()};
    if(operation==='render'){
     const bitmap=await p.wg.drawSnapshot(null,1,'white');const canvas=document.createElementNS(XHTML_NS,'canvas');canvas.width=bitmap.width;canvas.height=bitmap.height;canvas.getContext('2d').drawImage(bitmap,0,0);const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));await IOUtils.write(PathUtils.join(Services.env.get('DNG_NEW_TAB_ROOT'),'newtab-render.png'),new Uint8Array(await blob.arrayBuffer()));return {width:bitmap.width,height:bitmap.height};

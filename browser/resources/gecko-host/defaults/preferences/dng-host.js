@@ -174,6 +174,11 @@ sticky_pref("media.gmp-gmpopenh264.autoupdate", false);
 pref("full-screen-api.ignore-widgets", true);
 pref("full-screen-api.transition-duration.enter", "0 0");
 pref("full-screen-api.transition-duration.leave", "0 0");
-// DIAGNOSTIC 2026-11-21 (remove after the uBO start-up hang is found): page
-// and extension console messages (uBlock Origin background) in host-output.log.
-pref("devtools.console.stdout.content", true);
+// DaliNira owns Linux MPRIS2 integration natively on the Qt side
+// (DngMediaControl -> MprisService). Keep Gecko's built-in MPRIS handler off
+// so it never competes on D-Bus or clears artwork/CanSeek on YouTube.
+pref("media.hardwaremediakeys.enabled", false);
+
+// Content JS console output stays off in normal runs to avoid per-page stdout
+// I/O overhead (e.g. YouTube web app).
+pref("devtools.console.stdout.content", false);

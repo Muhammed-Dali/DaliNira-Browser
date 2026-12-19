@@ -186,13 +186,45 @@ int main(int argc, char **argv) {
   // Every supported locale is complete: no locale silently falls back to a
   // different catalog for browser chrome.
   const auto expectedKeys = lm.currentCatalog().keys();
+  const QStringList quickAccessKeys{
+      QStringLiteral("webapp.quick.style"),
+      QStringLiteral("webapp.quick.style_arc"),
+      QStringLiteral("webapp.quick.style_vertical"),
+      QStringLiteral("webapp.quick.style_radial"),
+      QStringLiteral("webapp.quick.style_grid"),
+      QStringLiteral("webapp.quick.auto_include_apps"),
+      QStringLiteral("webapp.quick.stay_on_top"),
+      QStringLiteral("webapp.quick.stay_on_top_description"),
+      QStringLiteral("webapp.quick.stay_on_top_on"),
+      QStringLiteral("webapp.quick.stay_on_top_off"),
+      QStringLiteral("webapp.quick.translate"),
+      QStringLiteral("webapp.quick.translate_description"),
+      QStringLiteral("webapp.quick.screenshot"),
+      QStringLiteral("webapp.quick.screenshot_description"),
+      QStringLiteral("webapp.quick.copy_link"),
+      QStringLiteral("webapp.quick.copy_link_description"),
+      QStringLiteral("webapp.quick.link_copied"),
+      QStringLiteral("webapp.quick.find_in_page"),
+      QStringLiteral("webapp.quick.find_in_page_description"),
+      QStringLiteral("webapp.quick.open_in_browser"),
+      QStringLiteral("webapp.quick.open_in_browser_description"),
+  };
   for (const QString &code : {QStringLiteral("tr"), QStringLiteral("en"), QStringLiteral("ar"), QStringLiteral("fr")}) {
     lm.setLanguagePreference(code);
     const auto catalog = lm.currentCatalog();
     assert(catalog.size() == expectedKeys.size());
     for (const QString &key : expectedKeys) assert(catalog.contains(key) && !catalog.value(key).isEmpty());
+    for (const QString &key : quickAccessKeys) {
+      assert(catalog.contains(key) && !catalog.value(key).isEmpty());
+      assert(I18n::text(key) == catalog.value(key));
+    }
     assert(app.layoutDirection() == Qt::LeftToRight);
   }
+  // Verify distinct localized values across all 4 languages for new Quick Access UI.
+  assert(lm.translateIn(QStringLiteral("tr"), QStringLiteral("webapp.quick.style")) == QStringLiteral("Widget stili"));
+  assert(lm.translateIn(QStringLiteral("en"), QStringLiteral("webapp.quick.style")) == QStringLiteral("Widget style"));
+  assert(lm.translateIn(QStringLiteral("fr"), QStringLiteral("webapp.quick.style")) == QStringLiteral("Style du widget"));
+  assert(lm.translateIn(QStringLiteral("ar"), QStringLiteral("webapp.quick.style")) == QStringLiteral("نمط الأداة"));
 
   // -------------------------------------------------------------
   // Test Case 6: Fallback resolution chain (Missing in lang -> English -> Key)

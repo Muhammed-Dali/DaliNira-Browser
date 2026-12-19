@@ -77,6 +77,7 @@ bool TorJailedGeckoHost::startSession(TorGeckoController &controller,
   dalinira::engine::GeckoSession::Config cfg = baseConfig;
   cfg.loginCapture = false;
   cfg.drm = false;
+  cfg.mediaSession = false;
   cfg.audioSinkName.clear();
   cfg.microphoneName.clear();
   cfg.cursorTheme.clear();

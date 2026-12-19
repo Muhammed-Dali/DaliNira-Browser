@@ -222,7 +222,11 @@ void testFanLayout() {
       visible.append(item.id);
       CHECK(page->rect().contains(button->geometry()));
       CHECK(!button->mask().contains(QPoint(0, 0)));
-      CHECK(host.childAt(button->geometry().topLeft()) == page);
+      // A round button's corner belongs to what lies behind it: the page, or
+      // the open launcher's arc (which keeps the pointer off the page).
+      const QWidget *behindCorner = host.childAt(button->geometry().topLeft());
+      CHECK(behindCorner == page ||
+            (behindCorner && behindCorner->objectName() == QLatin1String("webAppQuickLauncherArc")));
       for (const QRect &rect : occupied) CHECK(!rect.intersects(button->geometry()));
       occupied.push_back(button->geometry());
     }
@@ -278,6 +282,25 @@ void testFanLayout() {
   checkVisible({QStringLiteral("0")});
   CHECK(previous->isVisible() && next->isVisible());
 
+  // Hover: a platform item grows around its centre (still inside the arc's
+  // band) and shrinks back when the pointer leaves.
+  if (QWidget *hoverItem = launcher.itemButton(QStringLiteral("0"));
+      hoverItem && hoverItem->isVisible() && launcher.state() == WebAppQuickLauncher::State::Expanded) {
+    const QRect rest = hoverItem->geometry();
+    const QPointF middle(rest.width() / 2.0, rest.height() / 2.0);
+    QEnterEvent enter(middle, hoverItem->mapTo(&host, middle), hoverItem->mapToGlobal(middle));
+    QCoreApplication::sendEvent(hoverItem, &enter);
+    wait(260);
+    CHECK(hoverItem->width() == rest.width() + WebAppQuickLauncher::kHoverGrowth);
+    // Inside the arc band's 46 px navy middle, clear of its coloured edges.
+    CHECK(hoverItem->width() <= 44);
+    CHECK(hoverItem->geometry().center() == rest.center());
+    QEvent leave(QEvent::Leave);
+    QCoreApplication::sendEvent(hoverItem, &leave);
+    wait(260);
+    CHECK(hoverItem->geometry() == rest);
+  }
+
   // Non-Wayland (X11/XWayland/offscreen) overlays must stay opaque native
   // children clipped by setMask() instead of requesting an ARGB child visual
   // via WA_TranslucentBackground (which corrupts XCB backing-store blits).
@@ -286,6 +309,18 @@ void testFanLayout() {
     CHECK(arc && arc->isVisible());
     CHECK(arc && !arc->testAttribute(Qt::WA_TranslucentBackground));
     CHECK(arc && !arc->mask().isEmpty());
+    // The open launcher takes the pointer over its arc: the page below must
+    // not get hover (or clicks) through it, and a click on the arc keeps it open.
+    CHECK(arc && !arc->testAttribute(Qt::WA_TransparentForMouseEvents));
+    CHECK(arc && !(arc->windowFlags() & Qt::WindowTransparentForInput));
+    if (arc && launcher.state() == WebAppQuickLauncher::State::Expanded) {
+      const QPoint onArc = arc->mask().boundingRect().center();
+      const QPoint inside = arc->mask().contains(onArc) ? onArc : arc->mask().begin()->center();
+      QMouseEvent press(QEvent::MouseButtonPress, QPointF(inside), arc->mapToGlobal(QPointF(inside)),
+                        Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+      QCoreApplication::sendEvent(arc, &press);
+      CHECK(launcher.state() == WebAppQuickLauncher::State::Expanded);
+    }
     CHECK(!launcher.orb()->testAttribute(Qt::WA_TranslucentBackground));
     CHECK(!launcher.orb()->mask().isEmpty());
     QWidget *item0 = launcher.itemButton(QStringLiteral("0"));
@@ -327,12 +362,160 @@ void testFanLayout() {
   CHECK(floatingImage.pixelColor(floatingImage.rect().center()).alpha() == 255);
 }
 
+void testWaylandSubsurfaceLocalCoordinates() {
+  // On Qt6 Wayland, native child subsurfaces receive accurate widget-local
+  // coordinates while globalPosition() / QCursor::pos() can be offset or (0,0).
+  // Clicking the orb, clicking fanned items, and dragging must work purely from
+  // widget-local / host-local geometry.
+  QWidget host;
+  host.resize(800, 600);
+  auto *layout = new QVBoxLayout(&host);
+  layout->setContentsMargins(0, 40, 0, 0);
+  auto *page = new QWidget(&host);
+  layout->addWidget(page);
+  host.show();
+  wait(40);
+
+  WebAppQuickLauncher launcher(&host, page);
+  launcher.setItems({
+      {QStringLiteral("downloads"), QIcon(), QStringLiteral("Downloads")},
+      {QStringLiteral("song_recognition"), QIcon(), QStringLiteral("Song recognition")},
+      {QStringLiteral("sound_effects"), QIcon(), QStringLiteral("Sound effects")},
+  });
+  const QRect pageRect(page->mapTo(&host, QPoint(0, 0)), page->size());
+  launcher.updatePointer(host.mapToGlobal(QPoint(pageRect.right() - 10, 300)));
+  wait(250);
+
+  QWidget *orb = launcher.orb();
+  CHECK(orb && orb->isVisible());
+  const QPointF orbCenter(orb->width() / 2.0, orb->height() / 2.0);
+  // Deliberately bogus global coordinates (Wayland subsurface mismatch).
+  const QPointF bogusGlobal(0.0, 0.0);
+
+  QMouseEvent pressOrb(QEvent::MouseButtonPress, orbCenter, bogusGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent releaseOrb(QEvent::MouseButtonRelease, orbCenter, bogusGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(orb, &pressOrb);
+  QApplication::sendEvent(orb, &releaseOrb);
+  wait(250);
+  CHECK(launcher.state() == WebAppQuickLauncher::State::Expanded);
+
+  // Clicking a fanned item with bogus global coordinates must trigger it without collapsing on press.
+  QString triggered;
+  QObject::connect(&launcher, &WebAppQuickLauncher::itemTriggered, [&](const QString &id) { triggered = id; });
+  QWidget *downloadsBtn = launcher.itemButton(QStringLiteral("downloads"));
+  CHECK(downloadsBtn && downloadsBtn->isVisible());
+  const QPointF itemCenter(downloadsBtn->width() / 2.0, downloadsBtn->height() / 2.0);
+  QMouseEvent pressItem(QEvent::MouseButtonPress, itemCenter, QPointF(999.0, 999.0), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent releaseItem(QEvent::MouseButtonRelease, itemCenter, QPointF(999.0, 999.0), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(downloadsBtn, &pressItem);
+  CHECK(launcher.state() == WebAppQuickLauncher::State::Expanded);
+  QApplication::sendEvent(downloadsBtn, &releaseItem);
+  wait(50);
+  CHECK(triggered == QLatin1String("downloads"));
+  CHECK(launcher.state() != WebAppQuickLauncher::State::Expanded);
+
+  // Dragging the orb with bogus global coordinates must move it using host-local coordinates.
+  launcher.updatePointer(host.mapToGlobal(QPoint(pageRect.right() - 10, 300)));
+  wait(250);
+  const QPoint startPos = orb->pos();
+  QMouseEvent dragPress(QEvent::MouseButtonPress, orbCenter, bogusGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent dragMove(QEvent::MouseMove, orbCenter + QPointF(-40.0, -50.0), bogusGlobal, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+  QMouseEvent dragRelease(QEvent::MouseButtonRelease, orbCenter + QPointF(-40.0, -50.0), bogusGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(orb, &dragPress);
+  QApplication::sendEvent(orb, &dragMove);
+  QApplication::sendEvent(orb, &dragRelease);
+  wait(50);
+  CHECK(orb->pos() != startPos);
+  CHECK(launcher.state() != WebAppQuickLauncher::State::Expanded);
+}
+
+void testStyles() {
+  QWidget host;
+  host.resize(900, 650);
+  auto *layout = new QVBoxLayout(&host);
+  layout->setContentsMargins(0, 40, 0, 0);
+  auto *page = new QWidget(&host);
+  layout->addWidget(page);
+  host.show();
+  wait(30);
+
+  WebAppQuickLauncher launcher(&host, page);
+  launcher.setItems({
+      {QStringLiteral("downloads"), QIcon(), QStringLiteral("Downloads"), true, false},
+      {QStringLiteral("song_recognition"), QIcon(), QStringLiteral("Song"), true, false},
+      {QStringLiteral("sound_effects"), QIcon(), QStringLiteral("Sound"), true, false},
+      {QStringLiteral("stay_on_top"), QIcon(), QStringLiteral("Stay on top"), true, true},
+      {QStringLiteral("translate"), QIcon(), QStringLiteral("Translate"), true, false},
+      {QStringLiteral("copy_link"), QIcon(), QStringLiteral("Copy link"), true, false},
+      {QStringLiteral("app:0000000000000001"), QIcon(), QStringLiteral("YouTube"), false, false},
+      {QStringLiteral("app:0000000000000002"), QIcon(), QStringLiteral("Facebook"), false, true},
+      {QStringLiteral("app:0000000000000003"), QIcon(), QStringLiteral("GitHub"), false, false},
+      {QStringLiteral("app:0000000000000004"), QIcon(), QStringLiteral("Reddit"), false, false},
+      {QStringLiteral("app:0000000000000005"), QIcon(), QStringLiteral("X"), false, false},
+      {QStringLiteral("settings"), QIcon(), QStringLiteral("Settings"), true, false},
+  });
+  const QRect pageRect(page->mapTo(&host, QPoint(0, 0)), page->size());
+
+  for (const auto style : {WebAppQuickLauncherSettings::Style::Arc,
+                           WebAppQuickLauncherSettings::Style::Vertical,
+                           WebAppQuickLauncherSettings::Style::Radial,
+                           WebAppQuickLauncherSettings::Style::Grid}) {
+    auto behavior = WebAppQuickLauncherSettings::Behavior{};
+    behavior.style = style;
+    behavior.autoHide = false;
+    launcher.setBehavior(behavior, false);
+    // Simulate a real mouse click with slight (7px) jitter on the orb: must expand, not drag.
+    QWidget *orb = launcher.orb();
+    const QPointF center(orb->width() / 2.0, orb->height() / 2.0);
+    QMouseEvent press(QEvent::MouseButtonPress, center, orb->mapToGlobal(center), Qt::LeftButton, Qt::LeftButton,
+                      Qt::NoModifier);
+    QMouseEvent jitter(QEvent::MouseMove, center + QPointF(1.0, 7.0), orb->mapToGlobal(center + QPointF(1.0, 7.0)),
+                       Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, center + QPointF(1.0, 7.0),
+                        orb->mapToGlobal(center + QPointF(1.0, 7.0)), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(orb, &press);
+    QApplication::sendEvent(orb, &jitter);
+    QApplication::sendEvent(orb, &release);
+    wait(180);
+    CHECK(launcher.state() == WebAppQuickLauncher::State::Expanded);
+    const QRect firstItem = launcher.itemRect(0);
+    const QRect secondItem = launcher.itemRect(1);
+    CHECK(firstItem.isValid() && secondItem.isValid());
+    CHECK(pageRect.contains(firstItem) && pageRect.contains(secondItem));
+    if (style == WebAppQuickLauncherSettings::Style::Vertical) {
+      CHECK(firstItem.center().x() == secondItem.center().x());
+      CHECK(secondItem.center().y() > firstItem.center().y());
+    } else if (style == WebAppQuickLauncherSettings::Style::Grid) {
+      CHECK(secondItem.center().y() == firstItem.center().y());
+      CHECK(secondItem.center().x() > firstItem.center().x());
+    }
+    launcher.collapse();
+    wait(40);
+  }
+}
+
 void testSettings() {
   auto &settings = WebAppQuickLauncherSettings::instance();
   settings.resetToDefaults();
   CHECK(settings.enabled());
-  CHECK(settings.items() == WebAppQuickLauncherSettings::knownItems());
+  CHECK(settings.items() == WebAppQuickLauncherSettings::defaultItems());
   CHECK(settings.order() == WebAppQuickLauncherSettings::knownItems());
+  CHECK(settings.behavior().style == WebAppQuickLauncherSettings::Style::Arc);
+  CHECK(settings.behavior().autoIncludeApps);
+
+  auto b = settings.behavior();
+  b.style = WebAppQuickLauncherSettings::Style::Radial;
+  b.autoIncludeApps = false;
+  settings.setBehavior(b);
+  CHECK(settings.behavior().style == WebAppQuickLauncherSettings::Style::Radial);
+  CHECK(!settings.behavior().autoIncludeApps);
+
+  settings.setLastActiveAppId(QStringLiteral("0123456789abcdef"));
+  CHECK(settings.lastActiveAppId() == QLatin1String("0123456789abcdef"));
+  settings.setLastActiveAppId(QStringLiteral("not-valid"));
+  CHECK(settings.lastActiveAppId() == QLatin1String("0123456789abcdef"));
+  settings.setLastActiveAppId(QString());
+  CHECK(settings.lastActiveAppId().isEmpty());
 
   int changes = 0;
   QObject::connect(&settings, &WebAppQuickLauncherSettings::changed, [&changes] { ++changes; });
@@ -346,7 +529,7 @@ void testSettings() {
   // Hiding an item keeps its place in the order.
   settings.setItems({QStringLiteral("downloads"), QStringLiteral("sound_effects")});
   CHECK(settings.items() == QStringList({QStringLiteral("downloads"), QStringLiteral("sound_effects")}));
-  CHECK(settings.order().size() == 3);
+  CHECK(settings.order().size() == WebAppQuickLauncherSettings::knownItems().size());
 
   // Reordering moves the shown items with it.
   settings.setOrder({QStringLiteral("sound_effects"), QStringLiteral("song_recognition"), QStringLiteral("downloads")});
@@ -363,8 +546,11 @@ void testSettings() {
   CHECK(settings.items() == QStringList({QStringLiteral("song_recognition")}));
 
   settings.resetToDefaults();
-  CHECK(settings.items() == WebAppQuickLauncherSettings::knownItems());
+  CHECK(settings.items() == WebAppQuickLauncherSettings::defaultItems());
+  CHECK(settings.behavior().style == WebAppQuickLauncherSettings::Style::Arc);
   CHECK(WebAppQuickLauncherSettings::itemTitleKey(QStringLiteral("downloads")) == QStringLiteral("webapp.quick.downloads"));
+  CHECK(WebAppQuickLauncherSettings::itemTitleKey(QStringLiteral("stay_on_top")) == QStringLiteral("webapp.quick.stay_on_top"));
+  CHECK(WebAppQuickLauncherSettings::itemTitleKey(QStringLiteral("translate")) == QStringLiteral("webapp.quick.translate"));
 }
 }  // namespace
 
@@ -374,6 +560,8 @@ int main(int argc, char **argv) {
   QCoreApplication::setApplicationName(QStringLiteral("dalinira-quick-launcher-test"));
   testLauncher();
   testFanLayout();
+  testWaylandSubsurfaceLocalCoordinates();
+  testStyles();
   testSettings();
   if (failures) {
     std::cerr << failures << " check(s) failed" << std::endl;

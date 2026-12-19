@@ -2,6 +2,7 @@
 #include "gecko_wayland_subsurface_stacking.h"
 
 #include <QGuiApplication>
+#include <QIcon>
 #include <QVariant>
 #include <QWindow>
 
@@ -19,14 +20,17 @@ QtWaylandClient::QWaylandWindow *waylandWindow(QWindow *window) {
 
 constexpr auto kDesktopAppIdProperty = "daliniraDesktopAppId";
 
-void applyShellAppId(QtWaylandClient::QWaylandWindow *native) {
-  if (auto *shell = native->shellSurface())
-    shell->setAppId(native->QObject::property(kDesktopAppIdProperty).toString());
+void applyShellAppId(QtWaylandClient::QWaylandWindow *native, QWindow *window) {
+  if (auto *shell = native->shellSurface()) {
+    const QString appId = native->QObject::property(kDesktopAppIdProperty).toString();
+    if (!appId.isEmpty()) shell->setAppId(appId);
+    if (window && !window->icon().isNull()) shell->setIcon(window->icon());
+  }
 }
 
 template <typename NativeWindow>
 void watchShellRole(NativeWindow *native, QWindow *window) {
-  const auto apply = [native] { applyShellAppId(native); };
+  const auto apply = [native, window] { applyShellAppId(native, window); };
   // Apply after Qt assigns its default ID and before the initial surface
   // commit. Older Qt builds can apply after safely completing the remap.
   if constexpr (requires { &NativeWindow::surfaceRoleCreated; }) {
@@ -49,7 +53,16 @@ void setTopLevelAppId(QWindow *window, const QString &appId) {
   if (previous.toString() == appId) return;
   native->QObject::setProperty(kDesktopAppIdProperty, appId);
   if (!previous.isValid()) watchShellRole(native, window);
-  applyShellAppId(native);
+  applyShellAppId(native, window);
+}
+
+void setTopLevelIcon(QWindow *window, const QIcon &icon) {
+  if (QGuiApplication::platformName() != QLatin1String("wayland") || !window || !window->isTopLevel() ||
+      icon.isNull()) return;
+  window->setIcon(icon);
+  if (auto *native = waylandWindow(window)) {
+    if (auto *shell = native->shellSurface()) shell->setIcon(icon);
+  }
 }
 
 namespace {

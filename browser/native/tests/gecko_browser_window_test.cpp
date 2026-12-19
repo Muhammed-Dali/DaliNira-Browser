@@ -112,6 +112,7 @@
 #include "audio/microphone_level_probe.h"
 #include "core/media_permission_prompt_bubble.h"
 #include "media/camera_preview_source.h"
+#include "webapp/web_app_quick_launcher_settings.h"
 
 #include <QKeyEvent>
 
@@ -4918,10 +4919,44 @@ int runWebAppNavigation(BrowserProfileService &profile, GeckoSession *session, c
     const auto *hostView = view ? session->view(view->hostTabId()) : nullptr;
     return hostView && hostView->url() == start && !hostView->documentId().isEmpty();
   }));
+  // Regression 1: Non-maximized Web App window on Wayland where a native child
+  // subsurface reports bogus (0, 0) globalPosition() must NOT have its Quick
+  // Access orb clicks swallowed by BrowserWindow's frameless edge-resize filter.
+  appWindow->showNormal();
+  appWindow->resize(960, 680);
+  QCoreApplication::processEvents();
+  auto *orb = appWindow->findChild<QAbstractButton *>(QStringLiteral("webAppQuickLauncherOrb"));
+  auto *arc = appWindow->findChild<QWidget *>(QStringLiteral("webAppQuickLauncherArc"));
+  CHECK(orb && arc);
+  CHECK(waitUntil([&] { return orb->isVisible(); }));
+  {
+    const QPointF center(orb->width() / 2.0, orb->height() / 2.0);
+    QMouseEvent press(QEvent::MouseButtonPress, center, QPointF(0, 0), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, center, QPointF(0, 0), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(orb, &press);
+    QCoreApplication::sendEvent(orb, &release);
+  }
+  CHECK(waitUntil([&] { return arc->isVisible(); }));
+
+  // Regression 2: Switching to a second platform inside the Quick Access window
+  // and closing both windows must preserve the switched platform as lastActiveAppId
+  // (never reverting to the window's initial app or main browser's active tab).
+  const QUrl startB(QStringLiteral("https://second.fake.test/home"));
+  const InstalledWebApp installedB{WebAppInstaller::appIdFor(startB), QStringLiteral("Second app"), startB,
+                                   QUrl(QStringLiteral("https://second.fake.test/")), {}};
+  CHECK(BrowserWindow::openWebAppWindow(services, installedB) == appWindow);
+  CHECK(waitUntil([&] {
+    auto *view = qobject_cast<GeckoEngineView *>(appWindow->currentEngineView());
+    const auto *hostView = view ? session->view(view->hostTabId()) : nullptr;
+    return hostView && hostView->url() == startB && !hostView->documentId().isEmpty();
+  }));
+  CHECK(dalinira::webapp::WebAppQuickLauncherSettings::instance().lastActiveAppId() == installedB.id);
   appWindow->close();
   CHECK(waitUntil([&] { return !appWindow; }));
+  CHECK(dalinira::webapp::WebAppQuickLauncherSettings::instance().lastActiveAppId() == installedB.id);
   browser.close();
   CHECK(waitUntil([&] { return !session->hostIsRunning(); }));
+  CHECK(dalinira::webapp::WebAppQuickLauncherSettings::instance().lastActiveAppId() == installedB.id);
   EngineBackend::shutdown();
   std::cout << "PASS web app same-tab routing, new tabs, content popups, session and reopen (fake Gecko host)" << std::endl;
   return 0;
@@ -7097,6 +7132,66 @@ int main(int argc, char *argv[]) {
                 .isEmpty());
       std::cout << "PASS native shortcut add/edit/remove persists only Gecko "
                    "UI data and preserves the empty search draft"
+                << std::endl;
+
+      // Ctrl+Click on a shortcut opens a background tab while staying on New Tab.
+      CHECK(waitUntil([&] {
+        return operation(QStringLiteral("inspect")).value("actionReady").toBool();
+      }));
+      const int tabsBeforeCtrl = window->tabCount();
+      CHECK(operation(QStringLiteral("ctrl-click-first-site"))
+                .value("clicked")
+                .toBool());
+      CHECK(waitUntil([&] {
+        return window->tabCount() == tabsBeforeCtrl + 1 &&
+               window->tabStrip()->currentIndex() == 0 &&
+               session->view(tab)->snapshot().value("internalPage") ==
+                   QLatin1String("newtab");
+      }));
+      const QUrl expectedShortcutUrl = window->tabInfo(tabsBeforeCtrl).url;
+      CHECK(expectedShortcutUrl.isValid() && !expectedShortcutUrl.isEmpty());
+
+      // Right-click on a shortcut opens the context menu with link actions:
+      // "Open link in new tab" opens another background tab, "Copy link address" copies URL.
+      CHECK(waitUntil([&] {
+        return operation(QStringLiteral("inspect")).value("actionReady").toBool();
+      }));
+      const QJsonObject ctxOpen =
+          operation(QStringLiteral("contextmenu-first-site"));
+      CHECK(ctxOpen.value("opened").toBool() &&
+            ctxOpen.value("focusedId").toString() ==
+                QLatin1String("shortcut-menu-open-tab"));
+      key(QStringLiteral("Enter"), QStringLiteral("Enter"));
+      CHECK(waitUntil([&] {
+        return window->tabCount() == tabsBeforeCtrl + 2 &&
+               window->tabStrip()->currentIndex() == 0;
+      }));
+
+      CHECK(waitUntil([&] {
+        return operation(QStringLiteral("inspect")).value("actionReady").toBool();
+      }));
+      QGuiApplication::clipboard()->clear();
+      CHECK(operation(QStringLiteral("contextmenu-first-site"))
+                .value("opened")
+                .toBool());
+      CHECK(operation(QStringLiteral("focus-shortcut-copy-link"))
+                .value("focused")
+                .toBool());
+      key(QStringLiteral("Enter"), QStringLiteral("Enter"));
+      CHECK(waitUntil([&] {
+        return QUrl(QGuiApplication::clipboard()->text()) == expectedShortcutUrl;
+      }));
+
+      while (window->tabCount() > tabsBeforeCtrl)
+        window->closeTab(window->tabCount() - 1);
+      CHECK(waitUntil([&] {
+        return window->tabCount() == tabsBeforeCtrl &&
+               window->tabStrip()->currentIndex() == 0 &&
+               session->view(tab)->snapshot().value("internalPage") ==
+                   QLatin1String("newtab");
+      }));
+      std::cout << "PASS New Tab shortcut Ctrl+Click opens background tab and "
+                   "right-click context menu opens tab / copies link"
                 << std::endl;
     }
     CHECK(operation(QStringLiteral("focus-search")).value("focused").toBool());

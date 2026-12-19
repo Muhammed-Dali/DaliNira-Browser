@@ -5,6 +5,7 @@
 #include <QPair>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QUrl>
 #include "core/browser_profile_data_provider.h"
 class BrowserWindow;
@@ -50,6 +51,7 @@ private:
   // ("remove", "remove-gallery") user New Tab backgrounds.
   void changeBackground(const QString &op, const QString &imageId = {});
   void finishBackgroundChange(bool ok, const QString &selectedSource, const QString &message);
+  void openExternalUrl(const QUrl &url, const QString &openIn);
   bool backgroundPickerOpen_ = false;
   void setBackgroundStatus(const QString &message);
   void requestSuggestions(int requestId, const QString &query);
@@ -74,4 +76,5 @@ private:
   QHash<QString, QPair<qint64, QString>> iconMemo_;
   QString backgroundStatus_;  // the last upload/remove result, shown for a few seconds
   QString lastCustomBackgroundKey_;
+  QSet<QString> embeddedGalleryFullIds_;
 };

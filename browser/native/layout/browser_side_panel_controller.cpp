@@ -164,8 +164,8 @@ void BrowserSidePanelController::updateBackdrop() {
     backdrop.overlay = cssColor(css.value(QStringLiteral("overlay")).toString());
     if (backdrop.cssImage.contains(QLatin1String("managed-background")) && self->backgroundPath_)
       backdrop.imagePath = self->backgroundPath_();
-    else if (backdrop.cssImage.contains(QLatin1String("dalinira-flow-blue")))
-      backdrop.imagePath = QStringLiteral(":/new-tab/dalinira-flow-blue.png");
+    else if (backdrop.cssImage.contains(QLatin1String("dalinira-dn-aurora")))
+      backdrop.imagePath = QStringLiteral(":/new-tab/dalinira/dalinira-dn-aurora.jpg");
     self->panel_->setNewTabBackdrop(backdrop);
   });
 }

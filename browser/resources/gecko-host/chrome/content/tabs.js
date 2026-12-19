@@ -108,9 +108,11 @@ const DngTabs = (() => {
       // browser actions) reads a native tab's browser as linkedBrowser.
       get linkedBrowser() { return this.browser; },
       progress: { phase: "stop", value: 1, ok: true, status: "0x0" },
-      progressObjects: new Set(), listener: null, recovering: false, crashed: false };
+      progressObjects: new Set(), listener: null, recovering: false, crashed: false, pendingWebLoad: false };
     t.browser = createBrowser(url, { ...options, display });
     tabs.set(id, t);
+    DaliNiraHostRegistry.notifyTabCreated(t);
+    DngMediaControl.observeTab(t);
     if (options.audioBootstrap) DngPageOperations.configureAudio(t, options.audioBootstrap);
     notify("tab-created", { ...summary(t), source: options.source || "embedder",
       ...((options.source === "extension" || options.source === "content")
@@ -125,7 +127,10 @@ const DngTabs = (() => {
       t.browser.docShellIsActive = false;
       t.browser.removeAttribute("primary");
     }
-    if (!options.skipLoad) t.browser.fixupAndLoadURIString(url, systemLoadOptions());
+    if (!options.skipLoad) {
+      t.pendingWebLoad = /^https?:\/\//i.test(url);
+      t.browser.fixupAndLoadURIString(url, systemLoadOptions());
+    }
     return t;
   }
   function detach(t) {
@@ -166,6 +171,7 @@ const DngTabs = (() => {
     DngNewTab.retire(t);
     DngCore.retire(t);
     DngDrm.retire(t);
+    DngMediaControl.retire(t);
     DngNetwork.retire(t);
     tabs.delete(t.id); // Cancels polling/recovery before destroying the frame.
   }
@@ -448,7 +454,9 @@ const DngTabs = (() => {
             set_muted: ["tabId", "muted"], set_inactive_media: ["tabId", "suspended"],
             set_cookie_policy: ["policy"], set_preferences: ["prefs"] } : {}),
           ...(DngLogin.enabled ? { fill_login: ["tabId", "documentId", "origin", "username", "password"] } : {}),
-          ...(DngDrm.enabled ? { drm_status: [], drm_install_widevine: [], drm_check_updates: ["install"], drm_remove_widevine: [] } : {}),          ...(DngCore.enabled ? { set_zoom: ["tabId", "zoom"], find: ["tabId", "text", "backwards", "caseSensitive", "again", "findSequence"],
+          ...(DngDrm.enabled ? { drm_status: [], drm_install_widevine: [], drm_check_updates: ["install"], drm_remove_widevine: [] } : {}),
+          ...(DngMediaControl.enabled ? { media_control_action: ["tabId", "action", "offset", "position"] } : {}),
+          ...(DngCore.enabled ? { set_zoom: ["tabId", "zoom"], find: ["tabId", "text", "backwards", "caseSensitive", "again", "findSequence"],
             find_clear: ["tabId"], permission_response: ["tabId", "permissionId", "grant", "remember", "camera", "microphone"],
             stop_capture: ["tabId"] } : {}),
           ...(DngKeys.testInput ? { test_key: ["tabId", "key", "code", "modifiers"], test_newtab: ["tabId", "operation"], test_windows: [],
@@ -745,6 +753,7 @@ const DngTabs = (() => {
           break;
         case "load_url": {
           const uri = navigationURI; t.lastUrl = uri.spec;
+          t.pendingWebLoad = uri.schemeIs("http") || uri.schemeIs("https");
           if (t.id === activeId) gLastUrl = uri.spec;
           t.browser.loadURI(uri, systemLoadOptions()); break;
         }
@@ -752,7 +761,7 @@ const DngTabs = (() => {
           if (!historyStep(msg.type === "forward", t.browser)) { DngNewTab.resume(t); throw new Error("no-history"); }
           break;
         case "reload": t.browser.reload(); break;
-        case "stop": t.browser.stop(); finishSettleNow(t); DngNewTab.resume(t); break;
+        case "stop": t.pendingWebLoad = false; t.browser.stop(); finishSettleNow(t); DngNewTab.resume(t); break;
         // <dng-test-hooks>
         case "test_key": DngKeys.testKey(t, msg); break;
         case "test_newtab": response.data = await DngNewTab.testOperation(t,msg.operation); break;
@@ -804,6 +813,7 @@ const DngTabs = (() => {
         case "snapshot": response.data = await DngPageTools.snapshot(t, msg); break;
         case "set_muted": response.data = DngPageTools.setMuted(t, msg); break;
         case "set_inactive_media": response.data = DngPageTools.setInactiveMedia(t, msg); break;
+        case "media_control_action": response.data = DngMediaControl.action(msg); break;
         case "fill_login": response.data = await DngLogin.fill(t, msg); break;
         case "set_zoom": response.zoom = DngCore.setZoom(t, msg.zoom); break;
         case "find": DngCore.find(t, msg); break;
@@ -909,6 +919,7 @@ const DngTabs = (() => {
         if (DngIpc.connected && (DngIpc.protocol >= 2 || t.id === activeId)) ipcReportState(state, t);
         attachProgressListener(t.browser, t);
         DngCore.poll(t);
+        DngMediaControl.poll(t);
         DngLifecycle.poll(t);
       } catch (e) {
         dump(`DNG-POLL ${t.id}: ${e}\n`);

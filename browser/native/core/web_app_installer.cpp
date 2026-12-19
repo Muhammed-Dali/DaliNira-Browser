@@ -6,10 +6,14 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QImageReader>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLockFile>
+#include <QPainter>
+#include <QPainterPath>
+#include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
@@ -261,6 +265,100 @@ QString WebAppInstaller::desktopId(const QString &id) {
   return isValidAppId(id) ? QStringLiteral("dalinira-app-") + id : QString();
 }
 
+QString WebAppInstaller::hubAppId() {
+  return QStringLiteral("hub");
+}
+
+QString WebAppInstaller::hubDesktopId() {
+  return QStringLiteral("dalinira-webapp-hub");
+}
+
+QImage WebAppInstaller::renderHubIcon(int size) {
+  const int dim = std::clamp(size, 32, 512);
+  QImage image(dim, dim, QImage::Format_ARGB32_Premultiplied);
+  image.fill(Qt::transparent);
+  QPainter painter(&image);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+
+  const qreal pad = dim * 0.05;
+  const QRectF outer(pad, pad, dim - 2.0 * pad, dim - 2.0 * pad);
+  QLinearGradient ringGrad(outer.topLeft(), outer.bottomLeft());
+  ringGrad.setColorAt(0.0, QColor(0xff, 0xb9, 0x00));
+  ringGrad.setColorAt(0.24, QColor(0xff, 0x65, 0x00));
+  ringGrad.setColorAt(0.51, QColor(0xff, 0x00, 0x4e));
+  ringGrad.setColorAt(0.77, QColor(0xc6, 0x00, 0xed));
+  ringGrad.setColorAt(1.0, QColor(0x71, 0x00, 0xef));
+
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(ringGrad);
+  painter.drawEllipse(outer);
+
+  const qreal ringWidth = dim * 0.075;
+  const QRectF inner = outer.adjusted(ringWidth, ringWidth, -ringWidth, -ringWidth);
+  painter.setBrush(QColor(0x11, 0x1b, 0x32));
+  painter.drawEllipse(inner);
+
+  // Crisp 4-rounded-square Quick Access grid matching the floating launcher orb.
+  const qreal gridSpan = dim * 0.42;
+  const qreal gap = dim * 0.065;
+  const qreal cell = (gridSpan - gap) / 2.0;
+  const qreal startX = (dim - gridSpan) / 2.0;
+  const qreal startY = (dim - gridSpan) / 2.0;
+  const qreal corner = cell * 0.28;
+  const qreal stroke = std::max(2.0, dim * 0.038);
+  painter.setBrush(Qt::NoBrush);
+  painter.setPen(QPen(QColor(0xf6, 0xf8, 0xff), stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  for (int row = 0; row < 2; ++row) {
+    for (int col = 0; col < 2; ++col) {
+      const QRectF tile(startX + col * (cell + gap), startY + row * (cell + gap), cell, cell);
+      painter.drawRoundedRect(tile, corner, corner);
+    }
+  }
+  return image;
+}
+
+void notifyDesktopDatabaseChanged(const QString &applicationsDirectory) {
+  if (applicationsDirectory.isEmpty() ||
+      QGuiApplication::platformName() == QLatin1String("offscreen"))
+    return;
+  if (QDir::cleanPath(applicationsDirectory) !=
+      QDir::cleanPath(WebAppInstaller::defaultApplicationsDirectory()))
+    return;
+  const QString tool = QStandardPaths::findExecutable(QStringLiteral("kbuildsycoca6"));
+  if (!tool.isEmpty()) QProcess::startDetached(tool, {});
+}
+
+QString WebAppInstaller::hubDesktopEntry(const QString &iconPath, const QString &executable,
+                                         const QString &activeName) {
+  if (!plainPath(executable) || !plainPath(iconPath)) return {};
+  const QString cleanedActive = cleanName(activeName);
+  const auto escapeValue = [](QString text) { return text.replace(QLatin1Char('\\'), QLatin1String("\\\\")); };
+  QStringList lines{
+      QStringLiteral("[Desktop Entry]"),
+      QStringLiteral("Type=Application"),
+      QStringLiteral("Version=1.0"),
+  };
+  if (cleanedActive.isEmpty()) {
+    lines << QStringLiteral("Name=DaliNira Quick Access")
+          << QStringLiteral("Name[tr]=DaliNira Hızlı Erişim")
+          << QStringLiteral("Name[fr]=Accès rapide DaliNira")
+          << QStringLiteral("Name[ar]=الوصول السريع DaliNira");
+  } else {
+    lines << QStringLiteral("Name=") + escapeValue(cleanedActive);
+  }
+  lines << QStringLiteral("Comment=DaliNira Web Apps")
+        << QStringLiteral("Comment[tr]=DaliNira Web Uygulamaları")
+        << QStringLiteral("Comment[fr]=Applications web DaliNira")
+        << QStringLiteral("Comment[ar]=تطبيقات ويب DaliNira")
+        << QStringLiteral("Exec=") + executable + QStringLiteral(" --app-id=") + hubAppId()
+        << QStringLiteral("Icon=") + iconPath
+        << QStringLiteral("Terminal=false")
+        << QStringLiteral("Categories=Network;")
+        << QStringLiteral("StartupNotify=true")
+        << QStringLiteral("StartupWMClass=") + hubDesktopId();
+  return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
 bool WebAppInstaller::isInScope(const InstalledWebApp &app, const QUrl &url) {
   // The manifest's scope, else the start page's directory (as the Web App
   // Manifest specification defines the default).
@@ -332,6 +430,79 @@ QString WebAppInstaller::desktopFilePath(const QString &id) const {
   return stem.isEmpty() ? QString() : QDir(applicationsDirectory_).filePath(stem + QStringLiteral(".desktop"));
 }
 
+QString WebAppInstaller::hubIconPath() const {
+  return dataDirectory_.isEmpty() ? QString() : QDir(dataDirectory_).filePath(QStringLiteral("web-apps/hub-icon.png"));
+}
+
+QString WebAppInstaller::hubDesktopFilePath() const {
+  return applicationsDirectory_.isEmpty()
+             ? QString()
+             : QDir(applicationsDirectory_).filePath(hubDesktopId() + QStringLiteral(".desktop"));
+}
+
+bool WebAppInstaller::ensureHubLauncher() const {
+  if (dataDirectory_.isEmpty() || applicationsDirectory_.isEmpty() || executable_.isEmpty()) return false;
+  const QString icon = hubIconPath();
+  const QString entry = hubDesktopEntry(icon, executable_);
+  if (entry.isEmpty()) return false;
+  if (!makePrivateDirectory(QDir(dataDirectory_).filePath(QStringLiteral("web-apps")))) return false;
+  const ManagedDirectory applications(applicationsDirectory_, true);
+  if (applications.fd() < 0) return false;
+  if (!QFileInfo::exists(icon)) {
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    if (!renderHubIcon(256).save(&buffer, "PNG")) return false;
+    if (!writeFile(icon, png, true)) return false;
+  }
+  const bool ok = writeFile(hubDesktopFilePath(), entry.toUtf8(), false);
+  if (ok) notifyDesktopDatabaseChanged(applicationsDirectory_);
+  return ok;
+}
+
+bool WebAppInstaller::setHubActiveApp(const InstalledWebApp &app) const {
+  if (!isValidAppId(app.id) || dataDirectory_.isEmpty() || applicationsDirectory_.isEmpty() || executable_.isEmpty())
+    return false;
+  if (!makePrivateDirectory(QDir(dataDirectory_).filePath(QStringLiteral("web-apps")))) return false;
+  const ManagedDirectory applications(applicationsDirectory_, true);
+  if (applications.fd() < 0) return false;
+  const QString hubIcon = hubIconPath();
+  if (!QFileInfo::exists(hubIcon)) {
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    if (renderHubIcon(256).save(&buffer, "PNG")) writeFile(hubIcon, png, true);
+  }
+  const QString appIcon = iconPath(app.id);
+  const QString chosenIcon = QFileInfo::exists(appIcon) ? appIcon : hubIcon;
+  const QString entry = hubDesktopEntry(chosenIcon, executable_, app.name);
+  if (entry.isEmpty()) return false;
+  const bool ok = writeFile(hubDesktopFilePath(), entry.toUtf8(), false);
+  if (ok) notifyDesktopDatabaseChanged(applicationsDirectory_);
+  return ok;
+}
+
+bool WebAppInstaller::removeHubLauncher() const {
+  bool changed = false;
+  if (!applicationsDirectory_.isEmpty()) {
+    const ManagedDirectory applications(applicationsDirectory_);
+    if (applications.fd() >= 0) {
+      const QByteArray name = QFile::encodeName(QFileInfo(hubDesktopFilePath()).fileName());
+      const auto file = readManagedFile(applications, name, kMaxRecordBytes, false);
+      if (file.state == ManagedFile::Present && removeManagedFile(applications, name, file)) changed = true;
+    }
+  }
+  if (!dataDirectory_.isEmpty()) {
+    const ManagedDirectory root(QDir(dataDirectory_).filePath(QStringLiteral("web-apps")));
+    if (root.fd() >= 0) {
+      const auto icon = readManagedFile(root, "hub-icon.png", kMaxIconBytes * 4, true);
+      if (icon.state == ManagedFile::Present && removeManagedFile(root, "hub-icon.png", icon)) changed = true;
+    }
+  }
+  if (changed) notifyDesktopDatabaseChanged(applicationsDirectory_);
+  return true;
+}
+
 std::optional<InstalledWebApp> WebAppInstaller::install(const dalinira::engine::WebAppManifest &manifest,
                                                         const QImage &icon, QString *error) const {
   const auto fail = [error](const char *why) {
@@ -397,6 +568,7 @@ std::optional<InstalledWebApp> WebAppInstaller::install(const dalinira::engine::
     }
     return fail("cannot write the app record");
   }
+  ensureHubLauncher();
   return app;
 }
 
@@ -506,9 +678,22 @@ bool WebAppInstaller::uninstall(const InstalledWebApp &app) const {
       (icon.state == ManagedFile::Present && decodeManagedIcon(icon, *current).isNull())) return false;
   if (launcher.state == ManagedFile::Present && !matchesLauncher(launcher, *current, iconPath(app.id))) return false;
 
-  return removeManagedFile(applications, name, launcher) &&
-         removeManagedFile(directory, "icon.png", icon) &&
-         removeManagedFile(directory, "app.json", record);
+  const bool removed = removeManagedFile(applications, name, launcher) &&
+                       removeManagedFile(directory, "icon.png", icon) &&
+                       removeManagedFile(directory, "app.json", record);
+  if (!removed) return false;
+  if (installedApps().isEmpty()) {
+    removeHubLauncher();
+  } else {
+    const QByteArray hubName = QFile::encodeName(QFileInfo(hubDesktopFilePath()).fileName());
+    const auto hubFile = readManagedFile(applications, hubName, kMaxRecordBytes, false);
+    if (hubFile.state == ManagedFile::Present && hubFile.data.contains(iconPath(app.id).toUtf8())) {
+      ensureHubLauncher();
+    } else {
+      notifyDesktopDatabaseChanged(applicationsDirectory_);
+    }
+  }
+  return true;
 }
 
 }  // namespace dalinira::core

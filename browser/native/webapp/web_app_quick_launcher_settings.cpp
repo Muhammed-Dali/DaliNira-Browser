@@ -13,6 +13,7 @@ const QString kItemsKey = QStringLiteral("webApps/quickLauncher/items");
 const QString kOrderKey = QStringLiteral("webApps/quickLauncher/order");
 const QString kBehaviorGroup = QStringLiteral("webApps/quickLauncher/behavior");
 const QString kHiddenAppsKey = QStringLiteral("webApps/quickLauncher/hiddenApps");
+const QString kLastActiveAppKey = QStringLiteral("webApps/lastActiveAppId");
 const auto kAppPrefix = QLatin1String("app:");
 
 int readNumber(const QSettings &settings, const QString &key, int fallback, int min, int max) {
@@ -42,6 +43,9 @@ WebAppQuickLauncherSettings::Behavior WebAppQuickLauncherSettings::behavior() co
                                 kMinWakeWidth, kMaxWakeWidth);
   result.wakeHeightPercent = readNumber(settings, QStringLiteral("wakeHeightPercent"), result.wakeHeightPercent,
                                         kMinWakeHeightPercent, kMaxWakeHeightPercent);
+  result.style = static_cast<Style>(readNumber(settings, QStringLiteral("style"), 0, 0, 3));
+  const QString autoApps = settings.value(QStringLiteral("autoIncludeApps"), true).toString();
+  result.autoIncludeApps = autoApps != QLatin1String("false") && autoApps != QLatin1String("0");
   return result;
 }
 
@@ -53,6 +57,7 @@ void WebAppQuickLauncherSettings::setBehavior(const Behavior &value) {
   next.idleSeconds = std::clamp(next.idleSeconds, kMinIdleSeconds, kMaxIdleSeconds);
   next.wakeWidth = std::clamp(next.wakeWidth, kMinWakeWidth, kMaxWakeWidth);
   next.wakeHeightPercent = std::clamp(next.wakeHeightPercent, kMinWakeHeightPercent, kMaxWakeHeightPercent);
+  next.style = static_cast<Style>(std::clamp(static_cast<int>(next.style), 0, 3));
   if (next == behavior()) return;
   QSettings settings;
   settings.beginGroup(kBehaviorGroup);
@@ -63,6 +68,8 @@ void WebAppQuickLauncherSettings::setBehavior(const Behavior &value) {
   settings.setValue(QStringLiteral("idleSeconds"), next.idleSeconds);
   settings.setValue(QStringLiteral("wakeWidth"), next.wakeWidth);
   settings.setValue(QStringLiteral("wakeHeightPercent"), next.wakeHeightPercent);
+  settings.setValue(QStringLiteral("style"), static_cast<int>(next.style));
+  settings.setValue(QStringLiteral("autoIncludeApps"), next.autoIncludeApps);
   emit behaviorChanged();
 }
 
@@ -83,19 +90,54 @@ void WebAppQuickLauncherSettings::setAppHidden(const QString &appId, bool hidden
 }
 
 QStringList WebAppQuickLauncherSettings::knownItems() {
-  return {QStringLiteral("downloads"), QStringLiteral("song_recognition"), QStringLiteral("sound_effects")};
+  return {QStringLiteral("downloads"),     QStringLiteral("song_recognition"), QStringLiteral("sound_effects"),
+          QStringLiteral("stay_on_top"),   QStringLiteral("translate"),        QStringLiteral("screenshot"),
+          QStringLiteral("copy_link"),     QStringLiteral("find_in_page"),     QStringLiteral("open_in_browser")};
+}
+
+QStringList WebAppQuickLauncherSettings::defaultItems() {
+  return {QStringLiteral("downloads"), QStringLiteral("song_recognition"), QStringLiteral("sound_effects"),
+          QStringLiteral("stay_on_top"), QStringLiteral("translate")};
+}
+
+QString WebAppQuickLauncherSettings::lastActiveAppId() const {
+  QSettings settings;
+  settings.sync();
+  const QString id = settings.value(kLastActiveAppKey).toString();
+  return appIdFromShortcut(appShortcutId(id));
+}
+
+void WebAppQuickLauncherSettings::setLastActiveAppId(const QString &appId) {
+  const QString clean = appId.isEmpty() ? QString() : appIdFromShortcut(appShortcutId(appId));
+  if (!appId.isEmpty() && clean.isEmpty()) return;
+  QSettings settings;
+  if (clean.isEmpty()) settings.remove(kLastActiveAppKey);
+  else settings.setValue(kLastActiveAppKey, clean);
+  settings.sync();
 }
 
 // Literal keys: the localization audit finds every key in the code.
 QString WebAppQuickLauncherSettings::itemTitleKey(const QString &id) {
   if (id == QLatin1String("downloads")) return QStringLiteral("webapp.quick.downloads");
   if (id == QLatin1String("song_recognition")) return QStringLiteral("webapp.quick.song_recognition");
+  if (id == QLatin1String("stay_on_top")) return QStringLiteral("webapp.quick.stay_on_top");
+  if (id == QLatin1String("translate")) return QStringLiteral("webapp.quick.translate");
+  if (id == QLatin1String("screenshot")) return QStringLiteral("webapp.quick.screenshot");
+  if (id == QLatin1String("copy_link")) return QStringLiteral("webapp.quick.copy_link");
+  if (id == QLatin1String("find_in_page")) return QStringLiteral("webapp.quick.find_in_page");
+  if (id == QLatin1String("open_in_browser")) return QStringLiteral("webapp.quick.open_in_browser");
   return QStringLiteral("webapp.quick.sound_effects");
 }
 
 QString WebAppQuickLauncherSettings::itemDescriptionKey(const QString &id) {
   if (id == QLatin1String("downloads")) return QStringLiteral("webapp.quick.downloads_description");
   if (id == QLatin1String("song_recognition")) return QStringLiteral("webapp.quick.song_recognition_description");
+  if (id == QLatin1String("stay_on_top")) return QStringLiteral("webapp.quick.stay_on_top_description");
+  if (id == QLatin1String("translate")) return QStringLiteral("webapp.quick.translate_description");
+  if (id == QLatin1String("screenshot")) return QStringLiteral("webapp.quick.screenshot_description");
+  if (id == QLatin1String("copy_link")) return QStringLiteral("webapp.quick.copy_link_description");
+  if (id == QLatin1String("find_in_page")) return QStringLiteral("webapp.quick.find_in_page_description");
+  if (id == QLatin1String("open_in_browser")) return QStringLiteral("webapp.quick.open_in_browser_description");
   return QStringLiteral("webapp.quick.sound_effects_description");
 }
 
@@ -190,6 +232,7 @@ void WebAppQuickLauncherSettings::removeAppShortcut(const QString &appId) {
   QStringList selected = items();
   if (selected.removeAll(shortcut)) setItems(selected);
   setAppHidden(appId, false);
+  if (lastActiveAppId() == appId) setLastActiveAppId({});
 }
 
 void WebAppQuickLauncherSettings::resetToDefaults() {

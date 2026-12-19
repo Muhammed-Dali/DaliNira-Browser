@@ -163,6 +163,7 @@ set(DALI_POLICY_GENERATOR ${CMAKE_CURRENT_SOURCE_DIR}/browser/scripts/generate-b
 set(DALI_POLICY_JSON ${CMAKE_CURRENT_BINARY_DIR}/browser_policy.json)
 
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/assets/new-tab)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/assets/new-tab/dalinira)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/assets/new-tab/icons)
 # configure_file (unlike file(COPY)) re-copies a catalog whenever it changes,
 # so tests that read build/i18n never see stale translations.
@@ -172,7 +173,34 @@ foreach(I18N_FILE languages.json translations/tr.json translations/en.json
                  ${CMAKE_CURRENT_BINARY_DIR}/i18n/${I18N_FILE} COPYONLY)
 endforeach()
 
-foreach(NTP_ASSET dalinira-flow-blue.png google.ico duckduckgo.ico startpage.ico mojeek.ico)
+set(DALINIRA_NTP_WALLPAPERS
+  dalinira-dn-aurora
+  dalinira-dn-eclipse
+  dalinira-bee-cyber
+  dalinira-bee-honeycomb
+  dalinira-dn-circuit
+  dalinira-hive-amber
+  dalinira-hive-neon
+  dalinira-flow-lines
+  dalinira-classic-dawn
+  dalinira-classic-dusk
+  dalinira-classic-ocean
+  dalinira-tech-network
+  dalinira-classic-night
+)
+foreach(NTP_WP ${DALINIRA_NTP_WALLPAPERS})
+  configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/browser/assets/new-tab/dalinira/${NTP_WP}.jpg
+    ${CMAKE_CURRENT_BINARY_DIR}/assets/new-tab/dalinira/${NTP_WP}.jpg
+    COPYONLY
+  )
+  configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/browser/assets/new-tab/dalinira/${NTP_WP}-thumb.jpg
+    ${CMAKE_CURRENT_BINARY_DIR}/assets/new-tab/dalinira/${NTP_WP}-thumb.jpg
+    COPYONLY
+  )
+endforeach()
+foreach(NTP_ASSET google.ico duckduckgo.ico startpage.ico mojeek.ico)
   configure_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/browser/assets/new-tab/${NTP_ASSET}
     ${CMAKE_CURRENT_BINARY_DIR}/assets/new-tab/${NTP_ASSET}
@@ -444,6 +472,8 @@ add_compile_definitions(DALINIRA_BUILD_GECKO=1)
     browser/native/engine/gecko/gecko_presentation_surface.h
     browser/native/engine/gecko/gecko_shortcut_router.cpp
     browser/native/engine/gecko/gecko_shortcut_router.h
+    browser/native/media/mpris_service.cpp
+    browser/native/media/mpris_service.h
     browser/native/engine/x11_top_level_geometry.cpp
     browser/native/engine/x11_top_level_geometry.h)
   pkg_check_modules(DALINIRA_GECKO_XCB REQUIRED IMPORTED_TARGET xcb xcb-res)
@@ -955,7 +985,32 @@ qt_add_resources(dalinira-browser "new_tab_asset_fallbacks"
   PREFIX "/new-tab"
   BASE browser/assets/new-tab
   FILES
-    browser/assets/new-tab/dalinira-flow-blue.png
+    browser/assets/new-tab/dalinira/dalinira-dn-aurora.jpg
+    browser/assets/new-tab/dalinira/dalinira-dn-eclipse.jpg
+    browser/assets/new-tab/dalinira/dalinira-bee-cyber.jpg
+    browser/assets/new-tab/dalinira/dalinira-bee-honeycomb.jpg
+    browser/assets/new-tab/dalinira/dalinira-dn-aurora-thumb.jpg
+    browser/assets/new-tab/dalinira/dalinira-dn-eclipse-thumb.jpg
+    browser/assets/new-tab/dalinira/dalinira-bee-cyber-thumb.jpg
+    browser/assets/new-tab/dalinira/dalinira-bee-honeycomb-thumb.jpg
+    browser/assets/new-tab/dalinira/dalinira-dn-circuit.jpg
+    browser/assets/new-tab/dalinira/dalinira-dn-circuit-thumb.jpg
+    browser/assets/new-tab/dalinira/dalinira-hive-amber.jpg
+    browser/assets/new-tab/dalinira/dalinira-hive-amber-thumb.jpg
+    browser/assets/new-tab/dalinira/dalinira-hive-neon.jpg
+    browser/assets/new-tab/dalinira/dalinira-hive-neon-thumb.jpg
+    browser/assets/new-tab/dalinira/dalinira-flow-lines.jpg
+    browser/assets/new-tab/dalinira/dalinira-flow-lines-thumb.jpg
+    browser/assets/new-tab/dalinira/dalinira-classic-dawn.jpg
+    browser/assets/new-tab/dalinira/dalinira-classic-dawn-thumb.jpg
+    browser/assets/new-tab/dalinira/dalinira-classic-dusk.jpg
+    browser/assets/new-tab/dalinira/dalinira-classic-dusk-thumb.jpg
+    browser/assets/new-tab/dalinira/dalinira-classic-ocean.jpg
+    browser/assets/new-tab/dalinira/dalinira-classic-ocean-thumb.jpg
+    browser/assets/new-tab/dalinira/dalinira-tech-network.jpg
+    browser/assets/new-tab/dalinira/dalinira-tech-network-thumb.jpg
+    browser/assets/new-tab/dalinira/dalinira-classic-night.jpg
+    browser/assets/new-tab/dalinira/dalinira-classic-night-thumb.jpg
 )
 
 qt_add_resources(dalinira-browser "translate_scripts"
@@ -1054,8 +1109,17 @@ target_link_libraries(dalinira-browser PRIVATE
   dalinira-tor-ui
 )
 if(TARGET PkgConfig::DALINIRA_GECKO_XCB)
-  set_source_files_properties(browser/native/webapp/web_app_quick_launcher.cpp
-    PROPERTIES COMPILE_DEFINITIONS DALINIRA_QUICK_LAUNCHER_XCB=1)
+  # xcb-shape (optional) gives the floating quick launcher arc an input-only
+  # shape; without it the arc falls back to an aliased bounding mask.
+  pkg_check_modules(DALINIRA_QUICK_LAUNCHER_XCB_SHAPE QUIET IMPORTED_TARGET xcb-shape)
+  if(TARGET PkgConfig::DALINIRA_QUICK_LAUNCHER_XCB_SHAPE)
+    set_source_files_properties(browser/native/webapp/web_app_quick_launcher.cpp
+      PROPERTIES COMPILE_DEFINITIONS "DALINIRA_QUICK_LAUNCHER_XCB=1;DALINIRA_QUICK_LAUNCHER_XCB_SHAPE=1")
+    target_link_libraries(dalinira-browser PRIVATE PkgConfig::DALINIRA_QUICK_LAUNCHER_XCB_SHAPE)
+  else()
+    set_source_files_properties(browser/native/webapp/web_app_quick_launcher.cpp
+      PROPERTIES COMPILE_DEFINITIONS DALINIRA_QUICK_LAUNCHER_XCB=1)
+  endif()
 endif()
 
 target_compile_definitions(dalinira-browser PRIVATE
@@ -2649,9 +2713,21 @@ target_link_libraries(dalinira-browser-web-app-quick-launcher-test PRIVATE Qt6::
 if(TARGET PkgConfig::DALINIRA_GECKO_XCB)
   target_link_libraries(dalinira-browser-web-app-quick-launcher-test PRIVATE PkgConfig::DALINIRA_GECKO_XCB)
   target_compile_definitions(dalinira-browser-web-app-quick-launcher-test PRIVATE DALINIRA_QUICK_LAUNCHER_XCB=1)
+  if(TARGET PkgConfig::DALINIRA_QUICK_LAUNCHER_XCB_SHAPE)
+    target_link_libraries(dalinira-browser-web-app-quick-launcher-test PRIVATE PkgConfig::DALINIRA_QUICK_LAUNCHER_XCB_SHAPE)
+  endif()
 endif()
 add_test(NAME browser-web-app-quick-launcher COMMAND dalinira-browser-web-app-quick-launcher-test)
 set_tests_properties(browser-web-app-quick-launcher PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+
+# Native Linux MPRIS2 media-session service (headless, without touching session D-Bus).
+add_executable(dalinira-browser-mpris-service-test
+  browser/native/tests/mpris_service_test.cpp
+  browser/native/media/mpris_service.cpp
+  browser/native/media/mpris_service.h)
+target_link_libraries(dalinira-browser-mpris-service-test PRIVATE Qt6::Core Qt6::Gui Qt6::DBus)
+add_test(NAME browser-mpris-service COMMAND dalinira-browser-mpris-service-test)
+set_tests_properties(browser-mpris-service PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
 # The web app window's feature panel (navigation stack over the page area,
 # the page never hidden), without a web engine.

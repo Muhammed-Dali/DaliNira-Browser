@@ -283,6 +283,8 @@ class GeckoSession : public QObject {
     bool loginCapture = true;
     // Disabled in Tor sessions so DRM/Widevine never activates in Tor mode.
     bool drm = true;
+    // Disabled in Tor sessions so Linux MPRIS2 never activates in Tor mode.
+    bool mediaSession = true;
     bool testInput = false;  // GeckoHostProcess::Config::testInput (tests only)
     QString testExtensionXpi;  // GeckoHostProcess::Config::testExtensionXpi (tests only)
     QString standardFontsRoot;  // GeckoHostProcess::Config::standardFontsRoot
@@ -327,6 +329,7 @@ class GeckoSession : public QObject {
   bool supportsPageTools() const;
   bool supportsLoginFill() const;
   bool supportsDrm() const;
+  bool supportsMediaSession() const;
   bool supportsPrivateWindows() const;
   bool supportsLifecycleFreeze() const;
   bool supportsLifecycleDiscard() const;
@@ -431,7 +434,11 @@ class GeckoSession : public QObject {
   }
   GeckoRequest *removeWidevine() {
     return submit(QStringLiteral("drm_remove_widevine"), {}, 30000);
-  }  QString publishNewTab(const QByteArray &markup, QString *error);
+  }
+  // Native Linux MPRIS2 media control action (media-session-v1; disabled in Tor).
+  GeckoRequest *sendMediaControlAction(const QString &tabId, const QString &action,
+                                       double offsetSec = 0.0, double positionSec = 0.0);
+  QString publishNewTab(const QByteArray &markup, QString *error);
 
   // multi-window-v1: the host's display windows, by the ids DaliNira issued
   // (GeckoIpcServer). The first window exists from the start; createWindow()
@@ -528,6 +535,8 @@ class GeckoSession : public QObject {
   void trackerBlocked(const QString &tabId, const QString &site, const QString &category, int count);
   // Widevine / DRM host status update (drm-v1, normal sessions only).
   void drmStatusChanged(const QJsonObject &status);
+  // Active media-session snapshot for Linux MPRIS2 (media-session-v1, normal sessions only).
+  void mediaSessionChanged(const QJsonObject &state);
 
  private:
   std::shared_ptr<GeckoNativeDisplayTransport> nativeDisplay_;

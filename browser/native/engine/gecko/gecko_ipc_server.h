@@ -121,6 +121,9 @@ class GeckoIpcServer : public QObject {
   // Opt-in DRM / Widevine CDM control & EME event reporting (drm-v1).
   void setDrmEnabled(bool enabled) { if (!authenticated_) drmRequested_ = enabled; }
   bool supportsDrm() const { return authenticated_ && drm_; }
+  // Native Linux MPRIS2 media-session bridge (media-session-v1; disabled in Tor).
+  void setMediaSessionEnabled(bool enabled) { if (!authenticated_) mediaSessionRequested_ = enabled; }
+  bool supportsMediaSession() const { return authenticated_ && mediaSession_; }
   // Private display windows (private-windows-v1, with multi-window-v1).
   bool supportsPrivateWindows() const { return authenticated_ && privateWindows_; }
   bool supportsLifecycleFreeze() const { return lifecycleFreeze_; }
@@ -229,6 +232,8 @@ class GeckoIpcServer : public QObject {
   // drm-v1: validated Widevine/EME status and per-tab EME request events.
   static bool isValidDrmStatusEvent(const QJsonObject &message);
   static bool isValidDrmEvent(const QJsonObject &message);
+  // media-session-v1: validated active media-session snapshot for MPRIS2.
+  static bool isValidMediaSessionEvent(const QJsonObject &message);
 
   // Sends one command to the authenticated host; false if that is not possible.
   bool send(const QJsonObject &message);
@@ -312,6 +317,8 @@ class GeckoIpcServer : public QObject {
   bool loginCaptureRequested_ = true;
   bool drm_ = false;
   bool drmRequested_ = true;
+  bool mediaSession_ = false;
+  bool mediaSessionRequested_ = true;
   bool privateWindows_ = false;
   bool lifecycleFreeze_ = false;
   bool lifecycleDiscard_ = false;

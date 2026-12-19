@@ -82,6 +82,26 @@ void checkManagement() {
   const QByteArray launcherBytes = read(launcher).toUtf8();
   const QByteArray recordBytes = read(record).toUtf8();
 
+  // Active platform updates Hub desktop icon/name while keeping --app-id=hub,
+  // and closing reverts Hub back to the Quick Access icon.
+  CHECK(installer.setHubActiveApp(*youtubeApp));
+  const QString activeYtHub = read(installer.hubDesktopFilePath());
+  CHECK(activeYtHub.contains(QStringLiteral("\nName=YouTube\n")) &&
+        activeYtHub.contains(QStringLiteral("\nIcon=") + installer.iconPath(youtubeApp->id) + QLatin1Char('\n')) &&
+        activeYtHub.contains(QStringLiteral(" --app-id=hub\n")) &&
+        activeYtHub.contains(QStringLiteral("\nStartupWMClass=dalinira-webapp-hub\n")));
+  CHECK(installer.setHubActiveApp(*githubApp));
+  const QString activeGhHub = read(installer.hubDesktopFilePath());
+  CHECK(activeGhHub.contains(QStringLiteral("\nName=GitHub\n")) &&
+        activeGhHub.contains(QStringLiteral("\nIcon=") + installer.iconPath(githubApp->id) + QLatin1Char('\n')));
+  CHECK(installer.ensureHubLauncher());
+  const QString idleHub = read(installer.hubDesktopFilePath());
+  CHECK(idleHub.contains(QStringLiteral("\nIcon=") + installer.hubIconPath() + QLatin1Char('\n')) &&
+        idleHub.contains(QStringLiteral("\nName[tr]=DaliNira Hızlı Erişim\n")));
+  // Point Hub at YouTube before uninstalling YouTube; uninstall must keep Hub
+  // alive (GitHub remains) and reset its icon away from the deleted YouTube icon.
+  CHECK(installer.setHubActiveApp(*youtubeApp));
+
   auto unsafe = *youtubeApp;
   unsafe.id = QStringLiteral("../") + githubApp->id;
   CHECK(!installer.uninstall(unsafe) && installer.iconPath(unsafe.id).isEmpty());
@@ -139,6 +159,11 @@ void checkManagement() {
   CHECK(installer.find(githubApp->id) && QFileInfo::exists(installer.iconPath(githubApp->id)) &&
         QFileInfo::exists(installer.desktopFilePath(githubApp->id)));
 
+  // After YouTube is uninstalled while GitHub remains, Hub stays present and
+  // its icon is reset away from YouTube's deleted icon.
+  CHECK(QFileInfo::exists(installer.hubDesktopFilePath()));
+  CHECK(read(installer.hubDesktopFilePath()).contains(QStringLiteral("\nIcon=") + installer.hubIconPath() + QLatin1Char('\n')));
+
   // Older records still list and uninstall, without an invented date.
   const QString legacy = QDir(QFileInfo(installer.iconPath(githubApp->id)).absolutePath()).filePath(QStringLiteral("app.json"));
   auto fields = QJsonDocument::fromJson(read(legacy).toUtf8()).object();
@@ -148,6 +173,8 @@ void checkManagement() {
   const auto legacyApp = installer.find(githubApp->id);
   CHECK(legacyApp && !legacyApp->installedAt.isValid() && installer.uninstall(*legacyApp));
   CHECK(installer.installedApps().isEmpty());
+  CHECK(!QFileInfo::exists(installer.hubDesktopFilePath()));
+  CHECK(!QFileInfo::exists(installer.hubIconPath()));
 }
 
 void checkPageIdentity() {
@@ -305,6 +332,15 @@ int main(int argc, char **argv) {
   CHECK(launcher.contains(QStringLiteral("\nStartupWMClass=dalinira-app-") + id + QLatin1Char('\n')));
   CHECK(launcher.contains(QStringLiteral("\nComment=www.youtube.com\n")));
   CHECK(launcher.count(QLatin1Char('\n')) == 12 && launcher.count(QStringLiteral("Exec=")) == 1);
+
+  // Unified Quick Access hub launcher and icon are also written automatically.
+  const QString hubLauncher = read(installer.hubDesktopFilePath());
+  CHECK(installer.hubDesktopFilePath() == QDir(applications).filePath(QStringLiteral("dalinira-webapp-hub.desktop")));
+  CHECK(hubLauncher.contains(QStringLiteral("\nExec=/usr/bin/dalinira-browser --app-id=hub\n")));
+  CHECK(hubLauncher.contains(QStringLiteral("\nStartupWMClass=dalinira-webapp-hub\n")));
+  CHECK(hubLauncher.contains(QStringLiteral("\nIcon=") + installer.hubIconPath() + QLatin1Char('\n')));
+  const QImage hubIcon(installer.hubIconPath());
+  CHECK(!hubIcon.isNull() && hubIcon.size() == QSize(256, 256));
 
   // Find: the record round-trips; unknown or invalid ids find nothing.
   const auto found = installer.find(id);

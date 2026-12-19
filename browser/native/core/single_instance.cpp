@@ -29,6 +29,7 @@ bool allowedUrl(const QUrl &url) {
 }
 
 bool validAppId(const QString &id) {
+  if (id == QLatin1String("hub")) return true;
   static const QRegularExpression pattern(QStringLiteral("^[0-9a-f]{16}$"));
   return pattern.match(id).hasMatch();
 }

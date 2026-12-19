@@ -15,6 +15,7 @@
 #include <QtEndian>
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 
 #include <QScopeGuard>
@@ -64,6 +65,7 @@ const QSet<QString> &hostMessageTypes() {
       QStringLiteral("extensions-list"), QStringLiteral("tracker-blocked"),
       QStringLiteral("extension-install"), QStringLiteral("extension-sidebar"),
       QStringLiteral("drm-status"), QStringLiteral("drm-event"),
+      QStringLiteral("media-session"),
   };
   return types;
 }
@@ -551,6 +553,85 @@ bool GeckoIpcServer::isValidThemeList(const QJsonValue &themes) {
           !color.match(it.value().toString()).hasMatch())
         return false;
   }
+  return true;
+}
+
+bool GeckoIpcServer::isValidMediaSessionEvent(const QJsonObject &msg) {
+  const QJsonValue activeVal = msg.value(QStringLiteral("active"));
+  if (!activeVal.isBool()) return false;
+  if (!activeVal.toBool()) {
+    static const QSet<QString> inactiveKeys{
+        QStringLiteral("type"), QStringLiteral("sessionId"), QStringLiteral("sequence"), QStringLiteral("active")};
+    if (msg.size() != inactiveKeys.size()) return false;
+    for (auto it = msg.begin(); it != msg.end(); ++it) {
+      if (!inactiveKeys.contains(it.key())) return false;
+    }
+    return true;
+  }
+
+  static const QSet<QString> activeKeys{
+      QStringLiteral("type"),          QStringLiteral("sessionId"),     QStringLiteral("sequence"),
+      QStringLiteral("active"),        QStringLiteral("tabId"),         QStringLiteral("playbackState"),
+      QStringLiteral("title"),         QStringLiteral("artist"),        QStringLiteral("album"),
+      QStringLiteral("url"),           QStringLiteral("artToken"),      QStringLiteral("supportedKeys"),
+      QStringLiteral("hasPosition"),   QStringLiteral("duration"),      QStringLiteral("position"),
+      QStringLiteral("playbackRate"),
+  };
+  if (msg.size() != activeKeys.size()) return false;
+  for (auto it = msg.begin(); it != msg.end(); ++it) {
+    if (!activeKeys.contains(it.key())) return false;
+  }
+
+  static const QRegularExpression tabIdPattern(QStringLiteral("^tab-[0-9a-f]{32}$"));
+  if (!msg.value(QStringLiteral("tabId")).isString() ||
+      !tabIdPattern.match(msg.value(QStringLiteral("tabId")).toString()).hasMatch()) {
+    return false;
+  }
+  const QString pb = msg.value(QStringLiteral("playbackState")).toString();
+  if (!msg.value(QStringLiteral("playbackState")).isString() ||
+      (pb != QLatin1String("none") && pb != QLatin1String("paused") && pb != QLatin1String("playing"))) {
+    return false;
+  }
+  const auto textOk = [&](const char *key, qsizetype limit) {
+    const QJsonValue v = msg.value(QLatin1String(key));
+    return v.isString() && v.toString().size() <= limit;
+  };
+  if (!textOk("title", 512) || !textOk("artist", 512) || !textOk("album", 512)) return false;
+
+  const QJsonValue urlVal = msg.value(QStringLiteral("url"));
+  if (!urlVal.isString()) return false;
+  const QString url = urlVal.toString();
+  if (!url.isEmpty() && (url.size() > 2048 || !isGeckoWebUrlShape(url))) return false;
+
+  const QJsonValue artVal = msg.value(QStringLiteral("artToken"));
+  if (!artVal.isString()) return false;
+  const QString artToken = artVal.toString();
+  static const QRegularExpression hex32(QStringLiteral("^[0-9a-f]{32}$"));
+  if (!artToken.isEmpty() && !hex32.match(artToken).hasMatch()) return false;
+
+  const QJsonValue keysVal = msg.value(QStringLiteral("supportedKeys"));
+  if (!keysVal.isArray() || keysVal.toArray().size() > 16) return false;
+  static const QSet<QString> allowedKeys{
+      QStringLiteral("focus"),        QStringLiteral("play"),          QStringLiteral("pause"),
+      QStringLiteral("playpause"),    QStringLiteral("stop"),          QStringLiteral("previoustrack"),
+      QStringLiteral("nexttrack"),    QStringLiteral("seekbackward"),  QStringLiteral("seekforward"),
+      QStringLiteral("seekto"),
+  };
+  for (const QJsonValue &kv : keysVal.toArray()) {
+    if (!kv.isString() || !allowedKeys.contains(kv.toString())) return false;
+  }
+
+  if (!msg.value(QStringLiteral("hasPosition")).isBool()) return false;
+  const QJsonValue durVal = msg.value(QStringLiteral("duration"));
+  const QJsonValue posVal = msg.value(QStringLiteral("position"));
+  const QJsonValue rateVal = msg.value(QStringLiteral("playbackRate"));
+  if (!durVal.isDouble() || !posVal.isDouble() || !rateVal.isDouble()) return false;
+  const double dur = durVal.toDouble();
+  const double pos = posVal.toDouble();
+  const double rate = rateVal.toDouble();
+  if (!std::isfinite(dur) || dur < 0.0 || dur > 86400.0 * 30.0) return false;
+  if (!std::isfinite(pos) || pos < 0.0 || pos > 86400.0 * 30.0) return false;
+  if (!std::isfinite(rate) || rate <= 0.0 || rate > 16.0) return false;
   return true;
 }
 
@@ -1048,6 +1129,7 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     loginFill_ = features.contains(QStringLiteral("login-fill-v1"));
     loginCapture_ = loginCaptureRequested_ && features.contains(QStringLiteral("login-capture-v1"));
     drm_ = drmRequested_ && features.contains(QStringLiteral("drm-v1"));
+    mediaSession_ = mediaSessionRequested_ && features.contains(QStringLiteral("media-session-v1"));
     lifecycleFreeze_ = pageOperations_ && features.contains(QStringLiteral("lifecycle-freeze-v1"));
     lifecycleDiscard_ = lifecycleFreeze_ && features.contains(QStringLiteral("lifecycle-discard-v1"));
     networkFilter_ = networkFilterRequested_ && features.contains(QStringLiteral("network-filter-v1"));
@@ -1077,6 +1159,7 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     if (loginFill_) accepted.append(QStringLiteral("login-fill-v1"));
     if (loginCapture_) accepted.append(QStringLiteral("login-capture-v1"));
     if (drm_) accepted.append(QStringLiteral("drm-v1"));
+    if (mediaSession_) accepted.append(QStringLiteral("media-session-v1"));
     if (lifecycleFreeze_) accepted.append(QStringLiteral("lifecycle-freeze-v1"));
     if (lifecycleDiscard_) accepted.append(QStringLiteral("lifecycle-discard-v1"));
     if (networkFilter_) accepted.append(QStringLiteral("network-filter-v1"));
@@ -1464,6 +1547,8 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     valid = valid && drm_ && isValidDrmStatusEvent(msg);
   } else if (type == QLatin1String("drm-event")) {
     valid = valid && drm_ && isValidDrmEvent(msg);
+  } else if (type == QLatin1String("media-session")) {
+    valid = valid && mediaSession_ && isValidMediaSessionEvent(msg);
   } else if (type == QLatin1String("ack") || type == QLatin1String("error")) {
     valid = msg.value(QStringLiteral("command")).isString();
     if (msg.contains(QStringLiteral("tabId"))) valid = valid && validTabId(msg.value(QStringLiteral("tabId")));

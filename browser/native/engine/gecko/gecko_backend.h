@@ -17,6 +17,10 @@
 class SiteProtectionService;
 class TrackerStatsStore;
 
+namespace dalinira::media {
+class MprisService;
+}
+
 namespace dalinira::engine {
 
 class GeckoEngineView;
@@ -186,6 +190,8 @@ class GeckoBackend : public EngineBackend {
   void hostWindowReady(QWidget *window);
   void hostWindowFailed(QWidget *window, const QString &reason);
   void drmStatusChanged(const QJsonObject &status);
+  // MPRIS2 Raise() requested focusing the tab currently playing media.
+  void mediaRaiseRequested(QWidget *view);
 
  protected:
   bool eventFilter(QObject *watched, QEvent *event) override;
@@ -234,6 +240,7 @@ class GeckoBackend : public EngineBackend {
   GeckoSession *session_ = nullptr;
   GeckoPresentationSurface *surface_ = nullptr;
   GeckoShortcutRouter *shortcutRouter_ = nullptr;
+  dalinira::media::MprisService *mpris_ = nullptr;
   std::unique_ptr<EngineProfile> profile_;
   QString cookiePolicy_;
   void applyCookiePolicy();

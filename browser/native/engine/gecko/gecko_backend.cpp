@@ -31,6 +31,7 @@
 #include "engine/gecko/gecko_session.h"
 #include "engine/gecko/gecko_shortcut_router.h"
 #include "i18n/i18n.h"
+#include "media/mpris_service.h"
 
 Q_LOGGING_CATEGORY(lcGeckoBackend, "dalinira.gecko.backend")
 
@@ -78,6 +79,61 @@ GeckoBackend::GeckoBackend(Config config, QObject *parent)
     lastDrmStatus_ = status;
     emit drmStatusChanged(status);
   });
+  if (!config_.isolated) {
+    const bool connectDBus = QGuiApplication::platformName() != QLatin1String("offscreen") &&
+                             qEnvironmentVariableIntValue("DALINIRA_DISABLE_MPRIS") == 0;
+    mpris_ = new dalinira::media::MprisService(this, connectDBus);
+    connect(session_, &GeckoSession::ready, this, [this] {
+      if (mpris_ && session_ && !session_->runDirectory().isEmpty()) {
+        mpris_->setExportsDirectory(session_->runDirectory() + QStringLiteral("/exports"));
+      }
+    });
+    connect(session_, &GeckoSession::mediaSessionChanged, this, [this](const QJsonObject &msg) {
+      if (!mpris_) return;
+      dalinira::media::MediaSessionSnapshot snap;
+      snap.active = msg.value(QStringLiteral("active")).toBool();
+      if (snap.active) {
+        snap.tabId = msg.value(QStringLiteral("tabId")).toString();
+        snap.playbackState = msg.value(QStringLiteral("playbackState")).toString();
+        snap.title = msg.value(QStringLiteral("title")).toString();
+        snap.artist = msg.value(QStringLiteral("artist")).toString();
+        snap.album = msg.value(QStringLiteral("album")).toString();
+        snap.url = msg.value(QStringLiteral("url")).toString();
+        snap.artToken = msg.value(QStringLiteral("artToken")).toString();
+        for (const QJsonValue &keyVal : msg.value(QStringLiteral("supportedKeys")).toArray()) {
+          if (keyVal.isString()) snap.supportedKeys.append(keyVal.toString());
+        }
+        snap.hasPosition = msg.value(QStringLiteral("hasPosition")).toBool();
+        snap.durationSec = msg.value(QStringLiteral("duration")).toDouble(0.0);
+        snap.positionSec = msg.value(QStringLiteral("position")).toDouble(0.0);
+        snap.playbackRate = msg.value(QStringLiteral("playbackRate")).toDouble(1.0);
+      }
+      mpris_->applySnapshot(snap);
+    });
+    connect(session_, &GeckoSession::disconnected, this, [this](const QString &) {
+      if (mpris_) mpris_->clear();
+    });
+    connect(session_, &GeckoSession::hostExited, this, [this](int, QProcess::ExitStatus) {
+      if (mpris_) mpris_->clear();
+    });
+    connect(mpris_, &dalinira::media::MprisService::actionRequested, this,
+            [this](const QString &tabId, const QString &action, double offsetSec, double positionSec) {
+              if (!session_ || session_->state() != GeckoSession::State::Ready || !session_->supportsMediaSession()) {
+                return;
+              }
+              session_->sendMediaControlAction(tabId, action, offsetSec, positionSec);
+            });
+    connect(mpris_, &dalinira::media::MprisService::raiseRequested, this, [this](const QString &tabId) {
+      GeckoEngineView *view = viewShowing(tabId);
+      if (!view) return;
+      emit mediaRaiseRequested(view);
+      if (QWidget *win = view->window()) {
+        if (win->isMinimized()) win->showNormal();
+        win->raise();
+        win->activateWindow();
+      }
+    });
+  }
   connect(session_, &GeckoSession::workerNetworkRequested, this, [this](const QJsonObject &request) {
     const auto decision = siteProtection_ ? siteProtection_->decideRequest(
         QUrl(request.value(QStringLiteral("url")).toString()),
@@ -529,10 +585,14 @@ bool GeckoBackend::initialize(const EngineStorageManager &storage) {
   session.cursorTheme = config_.isolated ? QString() : config_.cursorTheme;
   session.cursorSize = config_.isolated ? 0 : config_.cursorSize;
   session.drm = !config_.isolated;
+  session.mediaSession = !config_.isolated;
   if (!session_->start(session, &error)) {
     lastError_ = error;
     qCWarning(lcGeckoBackend) << "the Gecko host did not start:" << error;
     return false;
+  }
+  if (mpris_ && !session_->runDirectory().isEmpty()) {
+    mpris_->setExportsDirectory(session_->runDirectory() + QStringLiteral("/exports"));
   }
   return true;
 }

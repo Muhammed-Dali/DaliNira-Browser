@@ -623,6 +623,13 @@ void testThemeGalleryHexagonsAndWallpaperStore(const QString &profileDir) {
     check(html.contains(QStringLiteral("data-wp-tab=\"") + cat + QLatin1Char('"')),
           "wallpaper category tab present in wallpaper subpanel");
   }
+  check(html.contains(QStringLiteral("id=\"shortcut-menu-open-tab\"")) &&
+            html.contains(QStringLiteral("id=\"shortcut-menu-open-window\"")) &&
+            html.contains(QStringLiteral("id=\"shortcut-menu-open-incognito\"")) &&
+            html.contains(QStringLiteral("id=\"shortcut-menu-copy-link\"")) &&
+            html.contains(QStringLiteral("id=\"shortcut-menu-sep\"")) &&
+            !html.contains(QStringLiteral("{{i18n:")),
+        "shortcut context menu link actions present and fully localized in New Tab HTML");
 
   // 6. NewTabBackgroundStore multi-image gallery import, replace, remove & corrupt fallback
   NewTabBackgroundStore store(profileDir);

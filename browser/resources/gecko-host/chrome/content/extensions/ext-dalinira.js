@@ -95,6 +95,10 @@ class DngWindowProgress {
     const stack = dngStack(window);
     this.observer = stack ? new window.MutationObserver(() => this.sync()) : null;
     this.observer?.observe(stack, { childList: true });
+    this.onTabCreated = record => {
+      if (record?.display?.window === this.window) this.sync();
+    };
+    DaliNiraHostRegistry.tabCreatedListeners.add(this.onTabCreated);
     this.sync();
   }
   sync() {
@@ -150,6 +154,7 @@ class DngWindowProgress {
     } catch (e) {}
   }
   destroy() {
+    DaliNiraHostRegistry.tabCreatedListeners.delete(this.onTabCreated);
     this.observer?.disconnect();
     for (const browser of [...this.browsers.keys()]) {
       this.detach(browser);
@@ -219,24 +224,40 @@ class DngTabTracker extends TabTrackerBase {
       return;
     }
     this.initialized = true;
-    windowTracker.addOpenListener(window => this.dngWatch(window));
+    DaliNiraHostRegistry.tabCreatedListeners.add(record => this.dngNotifyCreated(record));
+    windowTracker.addOpenListener(window => this.dngWatch(window, false));
     windowTracker.addCloseListener(window => this.dngUnwatch(window));
     for (const window of windowTracker.browserWindows()) {
-      this.dngWatch(window);
+      this.dngWatch(window, true);
     }
   }
 
-  dngWatch(window) {
+  dngNotifyCreated(record) {
+    if (!record?.browser || !record.display?.window) return;
+    if (!this.dngObservers.has(record.display.window)) this.dngWatch(record.display.window, false);
+    this.dngKnown.set(record.browser, record);
+    if (!this.dngSeen.has(record)) {
+      this.dngSeen.add(record);
+      this.emit("tab-created", { nativeTab: record });
+    }
+  }
+
+  dngWatch(window, initial = true) {
     const stack = dngStack(window);
     if (!stack || this.dngObservers.has(window)) {
       return;
     }
-    // Tabs present before the first listener are not reported as created.
+    // Tabs already open before the tracker initializes are not reported as
+    // created; tabs belonging to newly opened windows (such as Web App windows)
+    // must be emitted so extensions like uBlock Origin track them immediately.
     for (const browser of dngTabBrowsers(window)) {
       const record = dngTabsOrNull()?.tabForBrowser(browser);
       if (record) {
         this.dngKnown.set(browser, record);
-        this.dngSeen.add(record);
+        if (!this.dngSeen.has(record)) {
+          this.dngSeen.add(record);
+          if (!initial) this.emit("tab-created", { nativeTab: record });
+        }
       }
     }
     const active = this.dngActiveRecord(window);
@@ -399,8 +420,9 @@ class Tab extends TabBase {
   // commits. See DaliNiraTabUrl.sys.mjs.
   get _url() {
     const current = this.browser.currentURI;
-    const url = effectiveTabUrl(current?.spec ?? "about:blank", this.nativeTab.lastUrl,
-      !!this.browser.webProgress?.isLoadingDocument);
+    const loading = !!(this.browser.browsingContext?.webProgress?.isLoadingDocument ||
+      this.browser.webProgress?.isLoadingDocument || this.nativeTab.pendingWebLoad);
+    const url = effectiveTabUrl(current?.spec ?? "about:blank", this.nativeTab.lastUrl, loading);
     return url;
   }
   get _uri() {
@@ -471,7 +493,8 @@ class Tab extends TabBase {
     return this.active;
   }
   get status() {
-    return this.browser.webProgress?.isLoadingDocument ? "loading" : "complete";
+    return (this.browser.browsingContext?.webProgress?.isLoadingDocument ||
+      this.browser.webProgress?.isLoadingDocument || this.nativeTab.pendingWebLoad) ? "loading" : "complete";
   }
   get successorTabId() {
     return -1;

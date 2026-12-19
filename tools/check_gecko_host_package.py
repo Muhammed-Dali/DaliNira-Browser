@@ -31,6 +31,15 @@ with zipfile.ZipFile(omni) as archive:
         for hook in HOOK_NAMES:
             if hook in data:
                 failures.append('test hook in %s: %s' % (name, hook.decode()))
+    # The GRE's WebNavigation.sys.mjs imports this browser-app module when the
+    # first webNavigation listener is added; without it no extension gets
+    # webNavigation events (uBO's site scriptlets never register).
+    shim = 'actors/ClickHandlerParent.sys.mjs'
+    if shim not in names:
+        failures.append('missing %s (webNavigation listeners would throw)' % shim)
+    elif not all(name in archive.read(shim) for name in
+                 (b'export class ClickHandlerParent', b'addContentClickListener', b'removeContentClickListener')):
+        failures.append('%s lacks the ClickHandlerParent listener API' % shim)
     if b'netprobe.js' in archive.read('chrome/content/host.xhtml'):
         failures.append('host.xhtml still loads netprobe.js')
     for name, pattern in NO_TEST_COMMANDS.items():

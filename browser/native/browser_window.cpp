@@ -805,6 +805,22 @@ BrowserWindow::BrowserWindow(const BrowserServices &services, bool isCaptureShel
   if (qApp) {
     qApp->installEventFilter(this);
   }
+  if (auto *gecko = qobject_cast<dalinira::engine::GeckoBackend *>(
+          dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko))) {
+    connect(gecko, &dalinira::engine::GeckoBackend::mediaRaiseRequested, this,
+            [this](QWidget *view) {
+              if (!view) return;
+              for (int i = 0; i < tabs_.size(); ++i) {
+                if (tabs_[i].engineView == view) {
+                  if (tabStrip_ && tabStrip_->currentIndex() != i) switchTab(i);
+                  if (isMinimized()) showNormal();
+                  raise();
+                  activateWindow();
+                  break;
+                }
+              }
+            });
+  }
 }
 
 BrowserWindow::~BrowserWindow() {
@@ -2828,7 +2844,13 @@ void BrowserWindow::switchTab(int index) {
       updateNavButtons();
       updateReloadStopButton(info.engineView->isLoading());
       setWindowTitle(windowTitleForPage(info.title));
-      if (webApp_) applyWebAppTaskbarIdentity();
+      if (webApp_) {
+        if (const auto *active = activeWebAppTab()) {
+          lastActiveWebAppId_ = active->webApp->id;
+          dalinira::webapp::WebAppQuickLauncherSettings::instance().setLastActiveAppId(lastActiveWebAppId_);
+        }
+        applyWebAppTaskbarIdentity();
+      }
       updateWebAppTitleBar();
       applyWebAppQuickLauncherBehavior();
       info.engineView->setFocus();
@@ -6010,7 +6032,7 @@ void BrowserWindow::reopenTabInWebApp(const dalinira::core::InstalledWebApp &app
       return;
     }
     if (!original || original != owner->currentEngineView() || original->url() != url ||
-        original->documentId() != document || original->isLoading()) return;
+        original->documentId() != document) return;
     original->requestCloseForDocument(document, [owner, tabId, original, notify](bool allowed) {
       if (!owner) return;
       if (!allowed) {
@@ -6052,19 +6074,30 @@ void BrowserWindow::reopenTabInWebApp(const dalinira::core::InstalledWebApp &app
       finish(false);
       return;
     }
-    if (!loadResult->has_value()) return;
+    if (loadResult->has_value() && !loadResult->value()) {
+      finish(false);
+      return;
+    }
     const auto *hostView = backend->session()->view(opened->hostTabId());
-    if (!hostView || hostView->isLoading() || hostView->documentId().isEmpty()) return;
-    // Gecko's progress event can precede its periodic document snapshot.
-    // Confirm the loaded document itself (certificate/error pages may keep the
-    // requested address in the normal location field).
+    if (!hostView || hostView->documentId().isEmpty()) return;
+    // Gecko's STATE_STOP updates state.progress immediately while settleThenSendStop
+    // may hold loadFinished/loading for up to 8 s on media-heavy apps like YouTube.
+    // Confirm the loaded document directly once STATE_STOP reports ok, while keeping
+    // the full loadResult fallback for hosts whose state omits progress.
     const auto state = hostView->snapshot();
     const auto progress = state.value(QStringLiteral("progress")).toObject();
-    if (!progress.isEmpty() && progress.value(QStringLiteral("phase")) != QLatin1String("stop")) return;
+    const bool progressStopped = !progress.isEmpty() && progress.value(QStringLiteral("phase")) == QLatin1String("stop");
+    if (progressStopped) {
+      if (!progress.value(QStringLiteral("ok")).toBool()) {
+        finish(false);
+        return;
+      }
+    } else if (!loadResult->has_value() || hostView->isLoading() || !progress.isEmpty()) {
+      return;
+    }
     const QUrl loaded(state.value(QStringLiteral("documentURI")).toString(), QUrl::StrictMode);
     if (loaded.isEmpty() || loaded == QUrl(QStringLiteral("about:blank"))) return;
-    if (loaded != url || !loadResult->value() ||
-        (!progress.isEmpty() && !progress.value(QStringLiteral("ok")).toBool())) {
+    if (loaded != url) {
       finish(false);
       return;
     }
@@ -6295,8 +6328,41 @@ void BrowserWindow::closeEvent(QCloseEvent *event) {
   if (!isCaptureShell_ && !isMinimized()) {
     QSettings settings;
     // A web app window keeps its own size; the browser window's stays.
-    if (webApp_) settings.setValue(webAppGeometryKey(), saveGeometry());
-    else saveWindowGeometry(settings);
+    if (webApp_) {
+      settings.setValue(webAppGeometryKey(), saveGeometry());
+    } else saveWindowGeometry(settings);
+  }
+  if (webApp_) {
+    const auto *active = activeWebAppTab();
+    const QString closingAppId = active ? active->webApp->id : lastActiveWebAppId_;
+    if (!closingAppId.isEmpty()) {
+      dalinira::webapp::WebAppQuickLauncherSettings::instance().setLastActiveAppId(closingAppId);
+    }
+    if (QGuiApplication::platformName() != QLatin1String("offscreen")) {
+      BrowserWindow *otherWebApp = nullptr;
+      for (QWidget *w : QApplication::topLevelWidgets()) {
+        auto *bw = qobject_cast<BrowserWindow *>(w);
+        if (bw && bw != this && bw->isWebAppWindow() && bw->isVisible()) {
+          otherWebApp = bw;
+          break;
+        }
+      }
+      if (!otherWebApp) {
+        const QString dataDir = services_.profileService
+                                    ? services_.profileService->profilePath()
+                                    : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        const dalinira::core::WebAppInstaller installer(
+            dataDir, dalinira::core::WebAppInstaller::defaultApplicationsDirectory(),
+            dalinira::core::WebAppInstaller::defaultExecutable());
+        // Reset cached hub state so next launch re-applies its live platform icon.
+        qApp->setProperty("daliniraHubActiveAppId", QString());
+        if (installer.installedApps().isEmpty()) {
+          installer.removeHubLauncher();
+        } else {
+          installer.ensureHubLauncher();
+        }
+      }
+    }
   }
   dalinira::desktop_tabs::TabWindowRegistry::instance().unregisterWindow(this);
   QMainWindow::closeEvent(event);
@@ -6423,14 +6489,35 @@ void BrowserWindow::applyWebAppTaskbarIdentity() {
   const auto *tab = activeWebAppTab();
   const auto &app = tab ? *tab->webApp : *webApp_;
   const QIcon &icon = tab ? tab->webAppIcon : webAppLaunchIcon_;
-  const QString id = dalinira::core::WebAppInstaller::desktopId(app.id);
+  // Bind all web app windows to the unified Quick Access hub desktop entry
+  // (`dalinira-webapp-hub.desktop`) so pinning stays anchored to one entry.
+  // While running, both the live window icon and the hub desktop entry show
+  // the active platform (YouTube, GitHub, ...); on close, closeEvent() reverts
+  // the hub desktop entry back to the Quick Access icon.
+  const QString id = dalinira::core::WebAppInstaller::hubDesktopId();
   if (id.isEmpty()) return;
   if (windowTitle() != app.name) setWindowTitle(app.name);
-  if (!icon.isNull() && windowIcon().cacheKey() != icon.cacheKey()) setWindowIcon(icon);
+  if (!icon.isNull()) {
+    if (windowIcon().cacheKey() != icon.cacheKey()) setWindowIcon(icon);
+    if (QWindow *wh = windowHandle()) wh->setIcon(icon);
+  }
+  if (QGuiApplication::platformName() != QLatin1String("offscreen") &&
+      qApp->property("daliniraHubActiveAppId").toString() != app.id) {
+    const QString dataDir = services_.profileService
+                                ? services_.profileService->profilePath()
+                                : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    const dalinira::core::WebAppInstaller installer(
+        dataDir, dalinira::core::WebAppInstaller::defaultApplicationsDirectory(),
+        dalinira::core::WebAppInstaller::defaultExecutable());
+    if (installer.setHubActiveApp(app)) {
+      qApp->setProperty("daliniraHubActiveAppId", app.id);
+    }
+  }
   if (!internalWinId()) return;
 #ifdef DALINIRA_NATIVE_WAYLAND_PREVIEW
   if (QGuiApplication::platformName() == QLatin1String("wayland")) {
     dalinira::engine::wayland::setTopLevelAppId(windowHandle(), id);
+    if (!icon.isNull()) dalinira::engine::wayland::setTopLevelIcon(windowHandle(), icon);
     return;
   }
 #endif
@@ -8013,7 +8100,14 @@ bool BrowserWindow::eventFilter(QObject *watched, QEvent *event) {
       !dalinira::desktop_tabs::TabDragController::instance().isActive() &&
       !isMaximized() && !isFullScreen() && !(windowState() & (Qt::WindowMaximized | Qt::WindowFullScreen))) {
     auto *widget = qobject_cast<QWidget *>(watched);
-    if (widget && (widget == this || this->isAncestorOf(widget)) && (!widget->isWindow() || widget == this)) {
+    const bool isQuickLauncherOverlay =
+        widget && widget->objectName().startsWith(QLatin1String("webAppQuickLauncher"));
+    if (isQuickLauncherOverlay && !resizing_) {
+      if (hasOverrideCursor_) {
+        QGuiApplication::restoreOverrideCursor();
+        hasOverrideCursor_ = false;
+      }
+    } else if (widget && (widget == this || this->isAncestorOf(widget)) && (!widget->isWindow() || widget == this)) {
       if (event->type() == QEvent::MouseMove) {
         auto *mouseEvent = static_cast<QMouseEvent *>(event);
         const QPoint globalPos = mouseEvent->globalPosition().toPoint();
@@ -8021,7 +8115,9 @@ bool BrowserWindow::eventFilter(QObject *watched, QEvent *event) {
           handleManualResize(globalPos);
           return true;
         }
-        const QPoint localPos = mapFromGlobal(globalPos);
+        const QPoint localPos = widget == this
+                                    ? mouseEvent->position().toPoint()
+                                    : widget->mapTo(this, mouseEvent->position().toPoint());
         if (rect().contains(localPos)) {
           updateCursorShape(localPos);
         } else if (hasOverrideCursor_) {
@@ -8032,7 +8128,9 @@ bool BrowserWindow::eventFilter(QObject *watched, QEvent *event) {
         auto *mouseEvent = static_cast<QMouseEvent *>(event);
         if (mouseEvent->button() == Qt::LeftButton) {
           const QPoint globalPos = mouseEvent->globalPosition().toPoint();
-          const QPoint localPos = mapFromGlobal(globalPos);
+          const QPoint localPos = widget == this
+                                      ? mouseEvent->position().toPoint()
+                                      : widget->mapTo(this, mouseEvent->position().toPoint());
           if (rect().contains(localPos)) {
             const Qt::Edges edges = calculateEdges(localPos);
             if (edges != 0) {
@@ -9439,16 +9537,31 @@ BrowserWindow *BrowserWindow::openWebAppWindow(const BrowserServices &services,
   using Installer = dalinira::core::WebAppInstaller;
   if (!page.isEmpty() && Installer::navigationAction(app, page, QStringLiteral("document"), QStringLiteral("GET"), true) !=
       Installer::NavigationAction::Allow) return nullptr;
+  BrowserWindow *existingHub = nullptr;
   for (QWidget *widget : QApplication::topLevelWidgets()) {
     auto *window = qobject_cast<BrowserWindow *>(widget);
     if (window && window->services_.profileService == services.profileService &&
-        window->webApp_ && window->webApp_->id == app.id && window->isVisible() &&
+        window->webApp_ && window->isVisible() &&
         !window->property("daliniraTabClosing").toBool()) {
-      const auto *active = window->activeWebAppTab();
-      if (!active || active->webApp->id != app.id) window->activateWebAppPlatform(app);
-      bringToFront(window);
-      return window;
+      existingHub = window;
+      if (window->webApp_->id == app.id) break;
     }
+  }
+  if (existingHub) {
+    bool alreadyHasPlatform = false;
+    for (const auto &tab : existingHub->tabs_) {
+      if (tab.webApp && tab.webApp->id == app.id && tab.engineView) {
+        alreadyHasPlatform = true;
+        break;
+      }
+    }
+    const auto *active = existingHub->activeWebAppTab();
+    if (!active || active->webApp->id != app.id || (!page.isEmpty() && !alreadyHasPlatform)) {
+      existingHub->activateWebAppPlatform(app, page);
+    }
+    if (created && !alreadyHasPlatform) *created = true;
+    bringToFront(existingHub);
+    return existingHub;
   }
   BrowserServices appServices = services;
   appServices.sessionStore = nullptr;  // never part of the browser's saved session
@@ -9502,10 +9615,13 @@ void BrowserWindow::enterWebAppMode(const dalinira::core::InstalledWebApp &app) 
   restrictBrowserActionsForWebApp();
   setupWebAppQuickLauncher();
 
-  // The app's name and icon for the window (and its taskbar entry).
-  const dalinira::core::WebAppInstaller installer(
-      services_.profileService ? services_.profileService->profilePath()
-                               : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation), {}, {});
+  // The app's name and icon for the window (and its unified Quick Access taskbar entry).
+  const QString dataDir = services_.profileService
+                              ? services_.profileService->profilePath()
+                              : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+  const dalinira::core::WebAppInstaller installer(dataDir, QString(), QString());
+  lastActiveWebAppId_ = app.id;
+  dalinira::webapp::WebAppQuickLauncherSettings::instance().setLastActiveAppId(app.id);
   const QImage storedIcon = installer.installedIcon(app);
   webAppLaunchIcon_ = storedIcon.isNull() ? BrowserIcons::appIcon() : QIcon(QPixmap::fromImage(storedIcon));
   applyWebAppTaskbarIdentity();

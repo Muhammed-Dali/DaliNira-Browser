@@ -10,6 +10,11 @@
     "reason": "Built-in fallback native language names (endonyms) are intentionally not translated."
   },
   {
+    "file": "browser/native/core/web_app_installer.cpp",
+    "pattern": "^(Name|Comment)\\[tr\\]=",
+    "reason": "Localized keys of the Quick Access hub .desktop file: the desktop menu reads them per locale (freedesktop Desktop Entry format), they are not DaliNira UI text."
+  },
+  {
     "file": "browser/native/desktop_tabs/tab_appearance.cpp",
     "pattern": "^standart$",
     "reason": "Legacy persisted tab-style preference value accepted for migration."

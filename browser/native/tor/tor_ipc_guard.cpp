@@ -58,6 +58,9 @@ TorIpcDecision evaluateGeckoIpcMessageForSession(bool isTorSession, const QJsonO
   if (type == QLatin1String("drm-status") || type == QLatin1String("drm-event")) {
     return {false, QStringLiteral("Tor IPC blocked %1 (DRM/Widevine is strictly disabled in Tor sessions)").arg(type)};
   }
+  if (type == QLatin1String("media-session")) {
+    return {false, QStringLiteral("Tor IPC blocked media-session (MPRIS2/D-Bus desktop integration is strictly disabled in Tor sessions)")};
+  }
   if (type == QLatin1String("new-tab-suggestions-request") || type == QLatin1String("translation-request") ||
       type == QLatin1String("open-external-uri")) {
     return {false, QStringLiteral("Tor IPC blocked indirect host network trigger: %1").arg(type)};
@@ -113,7 +116,11 @@ TorIpcDecision evaluateQtToGeckoCommandForSession(bool isTorSession, const QJson
   if (type == QLatin1String("drm_status") || type == QLatin1String("drm_install_widevine") ||
       type == QLatin1String("drm_check_updates") || type == QLatin1String("drm_remove_widevine")) {
     return {false, QStringLiteral("Tor IPC blocked DRM/Widevine command in Tor session: %1").arg(type)};
-  }  return {true, {}};
+  }
+  if (type == QLatin1String("media_control_action")) {
+    return {false, QStringLiteral("Tor IPC blocked media_control_action (MPRIS2 is disabled in Tor sessions)")};
+  }
+  return {true, {}};
 }
 
 }  // namespace dalinira::tor

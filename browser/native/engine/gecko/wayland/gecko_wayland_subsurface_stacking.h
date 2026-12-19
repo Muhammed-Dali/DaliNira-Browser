@@ -2,6 +2,7 @@
 
 class QWindow;
 class QString;
+class QIcon;
 
 namespace dalinira::engine::wayland {
 
@@ -23,5 +24,8 @@ bool placeNativeChildBelow(QWindow *window, QWindow *above, QWindow *topLevel);
 
 // Update this top-level shell role's launcher ID and use it on future remaps.
 void setTopLevelAppId(QWindow *window, const QString &appId);
+
+// Push a live per-window icon via xdg_toplevel_icon_v1 on Wayland.
+void setTopLevelIcon(QWindow *window, const QIcon &icon);
 
 }  // namespace dalinira::engine::wayland

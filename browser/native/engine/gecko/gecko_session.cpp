@@ -363,6 +363,19 @@ bool GeckoSession::supportsAudioEffects() const { return ipc_ && ipc_->supportsA
 bool GeckoSession::supportsPageTools() const { return ipc_ && ipc_->supportsPageTools(); }
 bool GeckoSession::supportsLoginFill() const { return ipc_ && ipc_->supportsLoginFill(); }
 bool GeckoSession::supportsDrm() const { return ipc_ && ipc_->supportsDrm(); }
+bool GeckoSession::supportsMediaSession() const { return ipc_ && ipc_->supportsMediaSession(); }
+
+GeckoRequest *GeckoSession::sendMediaControlAction(const QString &tabId, const QString &action,
+                                                   double offsetSec, double positionSec) {
+  QJsonObject fields{{QStringLiteral("tabId"), tabId}, {QStringLiteral("action"), action}};
+  if (action == QLatin1String("seek")) {
+    fields.insert(QStringLiteral("offset"), offsetSec);
+  } else if (action == QLatin1String("set_position")) {
+    fields.insert(QStringLiteral("position"), positionSec);
+  }
+  if (!supportsMediaSession()) return submit(QStringLiteral("invalid_media_control_action"), fields, 2000);
+  return submit(QStringLiteral("media_control_action"), fields, 5000);
+}
 bool GeckoSession::supportsPrivateWindows() const { return ipc_ && ipc_->supportsPrivateWindows(); }
 bool GeckoSession::supportsLifecycleFreeze() const { return ipc_ && ipc_->supportsLifecycleFreeze(); }
 bool GeckoSession::supportsLifecycleDiscard() const { return ipc_ && ipc_->supportsLifecycleDiscard(); }
@@ -502,6 +515,7 @@ bool GeckoSession::start(const Config &config, QString *error) {
   ipc_->setTabMoveEnabled(config.tabMove);
   ipc_->setLoginCaptureEnabled(config.loginCapture);
   ipc_->setDrmEnabled(config.drm);
+  ipc_->setMediaSessionEnabled(config.mediaSession);
   const quint64 generation = generation_;
   connect(ipc_, &GeckoIpcServer::messageReceived, this,
           [this, generation](const QJsonObject &message) { receive(generation, message); });
@@ -1102,6 +1116,8 @@ void GeckoSession::receive(quint64 generation, const QJsonObject &message) {
     if (auto *item = view(id)) emit item->fullScreenChanged(message.value(QStringLiteral("fullscreen")).toBool());
   } else if (type == QLatin1String("drm-status")) {
     emit drmStatusChanged(message);
+  } else if (type == QLatin1String("media-session")) {
+    emit mediaSessionChanged(message);
   } else if (type == QLatin1String("drm-event")) {
     if (auto *item = view(id)) {
       const QString originSpec = message.value(QStringLiteral("origin")).toString();
@@ -1275,6 +1291,7 @@ void GeckoSession::loseSession(quint64 generation, const QString &reason, bool k
   if (generation != generation_ || state_ == State::Disconnected || state_ == State::Stopped) return;
   state_ = State::Disconnected;
   extensionRegistry_->clear();
+  emit mediaSessionChanged(QJsonObject{{QStringLiteral("active"), false}});
   if (nativeDisplay_ && !keepDisplayUntilHostStops && reason != QLatin1String("adapter-destroyed") &&
       !(stopping_ && host_ && host_->isRunning()))
     nativeDisplay_->stop();

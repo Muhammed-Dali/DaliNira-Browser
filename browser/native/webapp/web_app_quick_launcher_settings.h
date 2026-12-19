@@ -17,6 +17,7 @@ class WebAppQuickLauncherSettings final : public QObject {
   enum class Gesture { Click, Hover, Drag };
   enum class Edge { Right, Left };
   enum class Fullscreen { Hidden, Handle };
+  enum class Style { Arc, Vertical, Radial, Grid };
   struct Behavior {
     Gesture gesture = Gesture::Click;
     Edge edge = Edge::Right;
@@ -25,6 +26,8 @@ class WebAppQuickLauncherSettings final : public QObject {
     int idleSeconds = 3;
     int wakeWidth = 56;
     int wakeHeightPercent = 30;
+    Style style = Style::Arc;
+    bool autoIncludeApps = true;
     bool operator==(const Behavior &) const = default;
   };
   static constexpr int kMinIdleSeconds = 1;
@@ -39,9 +42,12 @@ class WebAppQuickLauncherSettings final : public QObject {
   bool appHidden(const QString &appId) const;
   void setAppHidden(const QString &appId, bool hidden);
 
-  // Built-in shortcuts in their default order. Installed apps are opt-in.
+  // Built-in shortcuts in their canonical order.
   static QStringList knownItems();
-  static QStringList defaultItems() { return knownItems(); }
+  static QStringList defaultItems();
+  // Last active/closed web app platform id for the unified Quick Access hub launcher.
+  QString lastActiveAppId() const;
+  void setLastActiveAppId(const QString &appId);
   // The i18n key of an item's name.
   static QString itemTitleKey(const QString &id);
   static QString itemDescriptionKey(const QString &id);

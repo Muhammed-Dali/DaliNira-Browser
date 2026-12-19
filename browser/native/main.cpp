@@ -41,6 +41,7 @@
 #include "core/single_instance.h"
 #include "i18n/i18n.h"
 #include "core/web_app_installer.h"
+#include "webapp/web_app_quick_launcher_settings.h"
 #include "desktop_tabs/tab_drag_controller.h"
 #include "desktop_tabs/tab_strip_widget.h"
 #include "engine/engine_backend.h"
@@ -824,10 +825,34 @@ int main(int argc, char *argv[]) {
   BrowserWindow::setBrowserWindowOpener([openBrowserWindow](const QList<QUrl> &urls) {
     return openBrowserWindow(urls, true);
   });
-  const dalinira::core::WebAppInstaller installedApps(dataDir, QString(), QString());
+  const dalinira::core::WebAppInstaller installedApps(
+      dataDir,
+      QGuiApplication::platformName() == QLatin1String("offscreen")
+          ? QString()
+          : dalinira::core::WebAppInstaller::defaultApplicationsDirectory(),
+      dalinira::core::WebAppInstaller::defaultExecutable());
+  if (launchAppId.isEmpty() && QGuiApplication::platformName() != QLatin1String("offscreen")) {
+    if (installedApps.installedApps().isEmpty()) {
+      installedApps.removeHubLauncher();
+    } else if (QFileInfo::exists(installedApps.hubDesktopFilePath())) {
+      installedApps.ensureHubLauncher();
+    }
+  }
+  const auto resolveLaunchApp = [&installedApps](const QString &requestedId) -> std::optional<dalinira::core::InstalledWebApp> {
+    if (requestedId == dalinira::core::WebAppInstaller::hubAppId()) {
+      const QString lastId = dalinira::webapp::WebAppQuickLauncherSettings::instance().lastActiveAppId();
+      if (!lastId.isEmpty()) {
+        if (const auto last = installedApps.find(lastId)) return last;
+      }
+      const auto all = installedApps.installedApps();
+      if (!all.isEmpty()) return all.first();
+      return std::nullopt;
+    }
+    return installedApps.find(requestedId);
+  };
   std::optional<dalinira::core::InstalledWebApp> launchApp;
   if (!launchAppId.isEmpty()) {
-    launchApp = installedApps.find(launchAppId);
+    launchApp = resolveLaunchApp(launchAppId);
     if (!launchApp) qWarning().noquote() << "No installed web app" << launchAppId;
   }
 
@@ -1275,7 +1300,7 @@ int main(int argc, char *argv[]) {
   // windows are open). An app launch opens or raises the app's window.
   // During first-run setup only the setup window comes to the front.
   QObject::connect(&singleInstance, &dalinira::core::SingleInstance::requestReceived, &app,
-                   [services, installedApps, openBrowserWindow](const dalinira::core::SingleInstance::Request &request) {
+                   [services, resolveLaunchApp, openBrowserWindow](const dalinira::core::SingleInstance::Request &request) {
     QWidget *setupWindow = nullptr;
     bool browserShown = false;
     for (QWidget *widget : QApplication::topLevelWidgets()) {
@@ -1293,7 +1318,17 @@ int main(int argc, char *argv[]) {
       return;
     }
     if (!request.appId.isEmpty()) {
-      if (const auto webApp = installedApps.find(request.appId)) {
+      if (request.appId == dalinira::core::WebAppInstaller::hubAppId()) {
+        for (QWidget *widget : QApplication::topLevelWidgets()) {
+          auto *bw = qobject_cast<BrowserWindow *>(widget);
+          if (bw && bw->isWebAppWindow() && bw->isVisible() && !bw->property("daliniraTabClosing").toBool()) {
+            bringToFront(bw);
+            if (request.urls.isEmpty()) return;
+            break;
+          }
+        }
+      }
+      if (const auto webApp = resolveLaunchApp(request.appId)) {
         BrowserWindow::openWebAppWindow(services, *webApp);
         if (request.urls.isEmpty()) return;
       } else {

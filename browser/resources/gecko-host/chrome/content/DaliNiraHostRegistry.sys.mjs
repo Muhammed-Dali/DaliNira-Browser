@@ -52,6 +52,15 @@ export const DaliNiraHostRegistry = {
   // The menus API (ext-menus.js): every extension's context menu items and
   // the click of one, once that module is loaded.
   menus: null,
+  // Synchronous listeners called when DngTabs creates a tab, before its first
+  // loadURI runs (so WebExtension tab/progress trackers attach before the
+  // earliest document navigation of a new tab or web app window).
+  tabCreatedListeners: new Set(),
+  notifyTabCreated(record) {
+    for (const listener of this.tabCreatedListeners) {
+      try { listener(record); } catch (e) { Cu.reportError(e); }
+    }
+  },
   // Re-publishes every action's state (icon, badge, title) for `target`
   // (a tab or a display window; every active tab when omitted).
   updateBrowserActions(target) {

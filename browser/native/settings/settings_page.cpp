@@ -2970,51 +2970,77 @@ QWidget *SettingsPage::createWebAppQuickLauncherCard(QWidget *parent) {
   behaviorTitle->setObjectName(QStringLiteral("settings-card-title"));
   dalinira::i18n::bindText(behaviorTitle, QStringLiteral("webapp.quick.behavior"));
   cardLayout(behaviorCard)->addWidget(behaviorTitle);
-  const auto addBehaviorRow = [behaviorCard](const QString &key, QWidget *control) {
-    auto *row = settingRow(behaviorCard, I18n::text(key), {}, control);
+  // One row per setting, on the card it belongs to; returns the row so a row
+  // that only matters for some choices can be shown and hidden.
+  const auto addSettingRow = [](QFrame *target, const QString &key, QWidget *control) {
+    auto *row = settingRow(target, I18n::text(key), {}, control);
     auto *label = row->findChild<QLabel *>(QStringLiteral("settings-row-title"));
     dalinira::i18n::bindText(label, key);
     const auto accessibleName = [control, key] { control->setAccessibleName(I18n::text(key)); };
     connect(&dalinira::i18n::LanguageManager::instance(), &dalinira::i18n::LanguageManager::languageChanged,
             control, accessibleName);
     accessibleName();
-    addRow(behaviorCard, row);
+    addRow(target, row);
+    return row;
   };
-  const auto makeBehaviorCombo = [behaviorCard, addBehaviorRow](const QString &key, const QStringList &choices) {
-    auto *combo = new QComboBox(behaviorCard);
+  // Hides a row together with the separator line above it.
+  const auto showRow = [](QWidget *row, bool shown) {
+    if (auto *rows = row->parentWidget() ? qobject_cast<QVBoxLayout *>(row->parentWidget()->layout()) : nullptr) {
+      const int index = rows->indexOf(row);
+      QWidget *above = index > 0 ? rows->itemAt(index - 1)->widget() : nullptr;
+      if (above && above->objectName() == QLatin1String("settings-row-separator")) above->setVisible(shown);
+    }
+    row->setVisible(shown);
+  };
+  const auto makeCombo = [addSettingRow](QFrame *target, const QString &key, const QStringList &choices) {
+    auto *combo = new QComboBox(target);
     for (const QString &choice : choices) combo->addItem(I18n::text(choice));
     connect(&dalinira::i18n::LanguageManager::instance(), &dalinira::i18n::LanguageManager::languageChanged,
             combo, [combo, choices] {
       for (int i = 0; i < choices.size(); ++i) combo->setItemText(i, I18n::text(choices[i]));
     });
-    addBehaviorRow(key, combo);
+    addSettingRow(target, key, combo);
     return combo;
   };
-  auto *gesture = makeBehaviorCombo(QStringLiteral("webapp.quick.gesture"), {
+  // Look: what the widget looks like and where it sits, next to its switch.
+  auto *styleCombo = makeCombo(general, QStringLiteral("webapp.quick.style"), {
+      QStringLiteral("webapp.quick.style_arc"), QStringLiteral("webapp.quick.style_vertical"),
+      QStringLiteral("webapp.quick.style_radial"), QStringLiteral("webapp.quick.style_grid")});
+  styleCombo->setObjectName(QStringLiteral("settings-web-app-quick-style"));
+  auto *edge = makeCombo(general, QStringLiteral("webapp.quick.edge"), {
+      QStringLiteral("webapp.quick.edge_right"), QStringLiteral("webapp.quick.edge_left")});
+  // Behavior: how it opens and hides. Fine-tuning rows appear only when
+  // they have an effect.
+  auto *gesture = makeCombo(behaviorCard, QStringLiteral("webapp.quick.gesture"), {
       QStringLiteral("webapp.quick.gesture_click"), QStringLiteral("webapp.quick.gesture_hover"),
       QStringLiteral("webapp.quick.gesture_drag")});
-  auto *edge = makeBehaviorCombo(QStringLiteral("webapp.quick.edge"), {
-      QStringLiteral("webapp.quick.edge_right"), QStringLiteral("webapp.quick.edge_left")});
-  auto *fullscreen = makeBehaviorCombo(QStringLiteral("media_player.fullscreen"), {
+  auto *fullscreen = makeCombo(behaviorCard, QStringLiteral("media_player.fullscreen"), {
       QStringLiteral("webapp.quick.fullscreen_hidden"), QStringLiteral("webapp.quick.fullscreen_handle")});
   auto *autoHide = new GlowToggleSwitch(behaviorCard);
-  addBehaviorRow(QStringLiteral("webapp.quick.auto_hide"), autoHide);
-  const auto makeBehaviorSpin = [behaviorCard, addBehaviorRow](const QString &key, int min, int max,
-                                                              const QString &suffix = {}) {
+  addSettingRow(behaviorCard, QStringLiteral("webapp.quick.auto_hide"), autoHide);
+  // Shown on the items card (created below).
+  auto *autoIncludeApps = new GlowToggleSwitch(group);
+  autoIncludeApps->setObjectName(QStringLiteral("settings-web-app-quick-auto-apps"));
+  QWidget *idleRow = nullptr;
+  QWidget *wakeWidthRow = nullptr;
+  QWidget *wakeHeightRow = nullptr;
+  const auto makeSpin = [behaviorCard, addSettingRow](const QString &key, int min, int max, QWidget **row,
+                                                      const QString &suffix = {}) {
     auto *spin = new QSpinBox(behaviorCard);
     spin->setRange(min, max);
     spin->setKeyboardTracking(false);
     spin->setSuffix(suffix);
-    addBehaviorRow(key, spin);
+    *row = addSettingRow(behaviorCard, key, spin);
     return spin;
   };
-  auto *idle = makeBehaviorSpin(QStringLiteral("webapp.quick.idle_seconds"),
-                                Preferences::kMinIdleSeconds, Preferences::kMaxIdleSeconds);
-  auto *wakeWidth = makeBehaviorSpin(QStringLiteral("webapp.quick.wake_width"),
-                                     Preferences::kMinWakeWidth, Preferences::kMaxWakeWidth, QStringLiteral(" px"));
-  auto *wakeHeight = makeBehaviorSpin(QStringLiteral("webapp.quick.wake_height"),
-                                      Preferences::kMinWakeHeightPercent, Preferences::kMaxWakeHeightPercent,
-                                      QStringLiteral(" %"));
+  auto *idle = makeSpin(QStringLiteral("webapp.quick.idle_seconds"),
+                        Preferences::kMinIdleSeconds, Preferences::kMaxIdleSeconds, &idleRow);
+  auto *wakeWidth = makeSpin(QStringLiteral("webapp.quick.wake_width"),
+                             Preferences::kMinWakeWidth, Preferences::kMaxWakeWidth, &wakeWidthRow,
+                             QStringLiteral(" px"));
+  auto *wakeHeight = makeSpin(QStringLiteral("webapp.quick.wake_height"),
+                              Preferences::kMinWakeHeightPercent, Preferences::kMaxWakeHeightPercent,
+                              &wakeHeightRow, QStringLiteral(" %"));
   auto *appHideRow = new QWidget(behaviorCard);
   auto *appHideLayout = new QHBoxLayout(appHideRow);
   appHideLayout->setContentsMargins(0, 0, 0, 0);
@@ -3024,20 +3050,23 @@ QWidget *SettingsPage::createWebAppQuickLauncherCard(QWidget *parent) {
   auto *appHidden = new GlowToggleSwitch(appHideRow);
   appHideLayout->addWidget(hideApp, 1);
   appHideLayout->addWidget(appHidden);
-  addBehaviorRow(QStringLiteral("webapp.quick.hide_for_app"), appHideRow);
+  addSettingRow(behaviorCard, QStringLiteral("webapp.quick.hide_for_app"), appHideRow);
   hideApp->setAccessibleName(I18n::text(QStringLiteral("webapp.manage.title")));
   appHidden->setAccessibleName(I18n::text(QStringLiteral("webapp.quick.hide_for_app")));
-  const auto saveBehavior = [&settings, gesture, edge, fullscreen, autoHide, idle, wakeWidth, wakeHeight] {
+  const auto saveBehavior = [&settings, styleCombo, gesture, edge, fullscreen, autoHide, autoIncludeApps, idle,
+                             wakeWidth, wakeHeight] {
     settings.setBehavior({static_cast<Preferences::Gesture>(gesture->currentIndex()),
         static_cast<Preferences::Edge>(edge->currentIndex()),
         static_cast<Preferences::Fullscreen>(fullscreen->currentIndex()), autoHide->isChecked(),
-        idle->value(), wakeWidth->value(), wakeHeight->value()});
+        idle->value(), wakeWidth->value(), wakeHeight->value(),
+        static_cast<Preferences::Style>(styleCombo->currentIndex()), autoIncludeApps->isChecked()});
   };
-  for (auto *combo : {gesture, edge, fullscreen})
+  for (auto *combo : {styleCombo, gesture, edge, fullscreen})
     connect(combo, &QComboBox::activated, group, saveBehavior);
   for (auto *spin : {idle, wakeWidth, wakeHeight})
     connect(spin, &QSpinBox::valueChanged, group, saveBehavior);
   connect(autoHide, &QCheckBox::toggled, group, saveBehavior);
+  connect(autoIncludeApps, &QCheckBox::toggled, group, saveBehavior);
   const auto refreshHidden = [&settings, hideApp, appHidden] {
     const QSignalBlocker blocker(appHidden);
     const QString id = hideApp->currentData().toString();
@@ -3047,18 +3076,28 @@ QWidget *SettingsPage::createWebAppQuickLauncherCard(QWidget *parent) {
     hideApp->setAccessibleName(I18n::text(QStringLiteral("webapp.manage.title")));
     appHidden->setAccessibleName(I18n::text(QStringLiteral("webapp.quick.hide_for_app")));
   };
-  const auto refreshBehavior = [&settings, gesture, edge, fullscreen, autoHide, idle, wakeWidth, wakeHeight,
+  const auto refreshBehavior = [&settings, styleCombo, gesture, edge, fullscreen, autoHide, autoIncludeApps, idle,
+                                wakeWidth, wakeHeight, idleRow, wakeWidthRow, wakeHeightRow, showRow,
                                 refreshHidden] {
     const auto value = settings.behavior();
-    const QSignalBlocker blockHide(autoHide), blockIdle(idle), blockWidth(wakeWidth), blockHeight(wakeHeight);
+    const QSignalBlocker blockStyle(styleCombo), blockHide(autoHide), blockAutoApps(autoIncludeApps),
+        blockIdle(idle), blockWidth(wakeWidth), blockHeight(wakeHeight);
+    styleCombo->setCurrentIndex(static_cast<int>(value.style));
     gesture->setCurrentIndex(static_cast<int>(value.gesture));
     edge->setCurrentIndex(static_cast<int>(value.edge));
     fullscreen->setCurrentIndex(static_cast<int>(value.fullscreen));
     autoHide->setChecked(value.autoHide);
+    autoIncludeApps->setChecked(value.autoIncludeApps);
     idle->setValue(value.idleSeconds);
     idle->setEnabled(value.autoHide);
     wakeWidth->setValue(value.wakeWidth);
     wakeHeight->setValue(value.wakeHeightPercent);
+    // The idle time needs auto-hide; the wake area is where the pointer wakes
+    // a hidden widget or opens it on hover.
+    const bool wakeArea = value.autoHide || value.gesture == Preferences::Gesture::Hover;
+    showRow(idleRow, value.autoHide);
+    showRow(wakeWidthRow, wakeArea);
+    showRow(wakeHeightRow, wakeArea);
     refreshHidden();
   };
   connect(hideApp, &QComboBox::currentIndexChanged, group, refreshHidden);
@@ -3144,7 +3183,9 @@ QWidget *SettingsPage::createWebAppQuickLauncherCard(QWidget *parent) {
     QPushButton *add;
     QLabel *label;
     QString titleKey;
+    QWidget *row;
   };
+  addSettingRow(card, QStringLiteral("webapp.quick.auto_include_apps"), autoIncludeApps);
   const auto makePicker = [card, installer, &settings](const QString &titleKey) {
     auto *controls = new QWidget(card);
     auto *controlsLayout = new QHBoxLayout(controls);
@@ -3168,10 +3209,17 @@ QWidget *SettingsPage::createWebAppQuickLauncherCard(QWidget *parent) {
       selected << id;
       settings.setItems(selected);
     });
-    return Picker{combo, add, row->findChild<QLabel *>(QStringLiteral("settings-row-title")), titleKey};
+    return Picker{combo, add, row->findChild<QLabel *>(QStringLiteral("settings-row-title")), titleKey, row};
   };
   const Picker features = makePicker(QStringLiteral("shortcuts.category.dalinira"));
   const Picker platforms = makePicker(QStringLiteral("webapp.manage.title"));
+  // Every installed platform is already in the widget while auto-include is
+  // on: adding one by hand would do nothing.
+  const auto refreshPlatformPicker = [&settings, platforms, showRow] {
+    showRow(platforms.row, !settings.behavior().autoIncludeApps);
+  };
+  connect(&settings, &WebAppQuickLauncherSettings::behaviorChanged, group, refreshPlatformPicker);
+  refreshPlatformPicker();
   const auto refresh = [group, toggleRow, shown, list, up, down, features, platforms, installer,
                         hideApp, refreshHidden, updateActions, &settings] {
     const bool rtl = dalinira::i18n::LanguageManager::instance().activeLanguage().isRtl();
@@ -3210,7 +3258,14 @@ QWidget *SettingsPage::createWebAppQuickLauncherCard(QWidget *parent) {
     };
     for (const QString &id : WebAppQuickLauncherSettings::knownItems()) {
       const BrowserIcon icon = id == QLatin1String("downloads") ? BrowserIcon::Download
-                             : id == QLatin1String("song_recognition") ? BrowserIcon::Pulse : BrowserIcon::Audio;
+                             : id == QLatin1String("song_recognition") ? BrowserIcon::Pulse
+                             : id == QLatin1String("stay_on_top") ? BrowserIcon::Pin
+                             : id == QLatin1String("translate") ? BrowserIcon::Translate
+                             : id == QLatin1String("screenshot") ? BrowserIcon::Camera
+                             : id == QLatin1String("copy_link") ? BrowserIcon::Clipboard
+                             : id == QLatin1String("find_in_page") ? BrowserIcon::FindInPage
+                             : id == QLatin1String("open_in_browser") ? BrowserIcon::WebAppOpen
+                                                                      : BrowserIcon::Audio;
       addChoice(features, id, I18n::text(WebAppQuickLauncherSettings::itemTitleKey(id)), BrowserIcons::icon(icon));
     }
     for (const auto &app : installer.installedApps()) {

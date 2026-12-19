@@ -760,6 +760,7 @@ private:
   QString windowTitleForPage(const QString &pageTitle) const;
   QString webAppGeometryKey() const;
   std::optional<dalinira::core::InstalledWebApp> webApp_;
+  QString lastActiveWebAppId_;
   QIcon webAppLaunchIcon_;
   QWidget *webAppTitleBox_ = nullptr;
   QLabel *webAppIconLabel_ = nullptr;

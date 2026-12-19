@@ -283,11 +283,16 @@ function attachProgressListener(browser, tab = DngTabs.tabForBrowser(browser)) {
         cancelSettle(tab);  // a new load replaces the one still settling
         tab.progress = { phase: "start", value: 0 };
       } else if (flags & Ci.nsIWebProgressListener.STATE_STOP) {
+        tab.pendingWebLoad = false;
         // tab.progress is the document's own state (lifecycle and tab moves
         // read it); only the embedder's stop waits for the page to settle.
         tab.progress = { phase: "stop", value: 1, status: `0x${(status >>> 0).toString(16)}`,
           ok: Components.isSuccessCode(status) };
-        if (tab.progress.ok) { settleThenSendStop(tab, tab.progress); return; }
+        if (tab.progress.ok) {
+          settleThenSendStop(tab, tab.progress);
+          ipcReportState(pageState(browser), tab);
+          return;
+        }
         cancelSettle(tab);
       } else return;
       ipcTabSend(tab, "progress", tab.progress);

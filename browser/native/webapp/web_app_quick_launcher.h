@@ -3,6 +3,7 @@
 #include "webapp/web_app_quick_launcher_settings.h"
 
 #include <QAbstractButton>
+#include <QHash>
 #include <QIcon>
 #include <QObject>
 #include <QPointer>
@@ -14,6 +15,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 class QBackingStore;
 class QPainter;
@@ -32,15 +34,18 @@ class QuickLauncherOrb final : public QAbstractButton {
   explicit QuickLauncherOrb(QWidget *parent = nullptr, bool brandRing = false, bool floating = false);
   ~QuickLauncherOrb() override;
   void setSymbolicIcon(bool symbolic) { symbolicIcon_ = symbolic; }
+  void setHighlighted(bool highlighted);
+  bool isHighlighted() const { return highlighted_; }
   // Collapsed to the thin edge handle (a pill) instead of a circle.
   void setHandle(bool handle);
   bool isHandle() const { return handle_; }
   bool containsPoint(const QPoint &localPos) const;
 
  signals:
-  void pointerPressed(const QPoint &globalPos);
-  void pointerDragged(const QPoint &globalPos);
-  void pointerReleased(const QPoint &globalPos);
+  void hoverChanged(bool hovered);
+  void pointerPressed(const QPoint &localPos);
+  void pointerDragged(const QPoint &localPos);
+  void pointerReleased(const QPoint &localPos);
 
  protected:
   bool event(QEvent *event) override;
@@ -61,6 +66,7 @@ class QuickLauncherOrb final : public QAbstractButton {
   bool brandRing_ = false;
   bool floating_ = false;
   bool symbolicIcon_ = false;
+  bool highlighted_ = false;
   bool handle_ = false;
   bool hovered_ = false;
   bool pointerDown_ = false;
@@ -80,10 +86,15 @@ class WebAppQuickLauncher final : public QObject {
     QIcon icon;
     QString toolTip;
     bool symbolicIcon = false;
+    bool highlighted = false;
   };
 
   static constexpr int kOrbSize = 44;
   static constexpr int kItemSize = 40;
+  // A hovered item grows by this much (40 -> 44 px). The 50 px arc band's
+  // navy middle is 46 px (49 px stroke minus two 1.5 px outlines), so the
+  // grown item never reaches the band's coloured edges.
+  static constexpr int kHoverGrowth = 4;
   static constexpr int kHandleWidth = 8;
   static constexpr int kEdgeMargin = 8;
   static constexpr int kProximity = 56;   // pointer distance to the edge that wakes the button
@@ -144,6 +155,8 @@ class WebAppQuickLauncher final : public QObject {
     QRect previous;
     QRect next;
     QPainterPath arc;
+    QRect panel;
+    bool supportsWheel = true;
     QPoint wheelCenter;
     qreal radius = 0;
     qreal firstAngle = 0;
@@ -156,13 +169,21 @@ class WebAppQuickLauncher final : public QObject {
   void finishWheelStep();
   void resetWheel();
   int wrappedItem(int index) const;
-  bool pointerHitsButton(const QPoint &globalPos) const;
-  bool pointerOverButtons(const QPoint &globalPos) const;
+  void updatePointerHost(const QPoint &hostPos);
+  bool pointerNearEdgeHost(const QPoint &hostPos) const;
+  bool pointerHitsButtonHost(const QPoint &hostPos) const;
+  bool pointerOverButtonsHost(const QPoint &hostPos) const;
+  QPoint currentPointerHostPos() const;
+  QPoint widgetToHost(const QWidget *widget, const QPoint &localPos) const;
+  std::optional<QPoint> eventToHost(QObject *watched, const QPoint &localPos) const;
   bool belongsToHost(QObject *object) const;
   bool isLauncherWidget(const QWidget *widget) const;
   QPoint floatingOrigin() const;
   QRect widgetHostGeometry(const QWidget *widget) const;
+  // The layout's rect for a button (without its hover growth).
+  QRect homeHostGeometry(const QWidget *widget) const;
   void setWidgetHostGeometry(QWidget *widget, const QRect &hostRect) const;
+  void setItemHovered(QuickLauncherOrb *button, bool hovered);
   QRect areaRect() const;
   QRect rightOrbRect(State state) const;
   QRect fromRightEdge(const QRect &rect) const;
@@ -178,6 +199,9 @@ class WebAppQuickLauncher final : public QObject {
   QuickLauncherOrb *next_ = nullptr;
   QVector<Item> items_;
   QVector<QuickLauncherOrb *> itemButtons_;
+  // A hovered item grows (0..1 of kHoverGrowth) around its layout rect.
+  mutable QHash<const QWidget *, QRect> homeRects_;
+  QHash<const QWidget *, qreal> hoverGrowth_;
   QIcon openIcon_;
   QIcon closeIcon_;
   QString openToolTip_;
@@ -210,8 +234,10 @@ class WebAppQuickLauncher final : public QObject {
   bool pressActive_ = false;
   bool dragging_ = false;
   bool openedByDrag_ = false;
-  QPoint pressGlobal_;
+  QPoint pressHostPos_;
   double pressFraction_ = 0.5;
+  QPoint lastHostPos_;
+  bool hasLastHostPos_ = false;
 };
 
 }  // namespace dalinira::webapp

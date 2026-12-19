@@ -130,9 +130,11 @@ int main(int argc, char **argv) {
   CHECK(!SingleInstance::decode("{\"v\":1,\"urls\":[" + tooMany.join(QLatin1Char(',')).toUtf8() + "]}\n"));
   CHECK(!SingleInstance::decode(QByteArray(SingleInstance::kMaxMessageBytes + 1, ' ') + '\n'));
 
-  // An installed web app's launch: its id (16 lowercase hex digits) only.
+  // An installed web app's launch: its id (16 lowercase hex digits) or "hub".
   const QString appId = QStringLiteral("0123456789abcdef");
   CHECK(SingleInstance::appIdFromArguments({QStringLiteral("dalinira-browser"), QStringLiteral("--app-id=") + appId}) == appId);
+  CHECK(SingleInstance::appIdFromArguments({QStringLiteral("dalinira-browser"), QStringLiteral("--app-id=hub")}) ==
+        QLatin1String("hub"));
   CHECK(SingleInstance::appIdFromArguments({QStringLiteral("dalinira-browser"), QStringLiteral("--app-id=../../x")}).isEmpty());
   CHECK(SingleInstance::appIdFromArguments({QStringLiteral("dalinira-browser"), QStringLiteral("--app-id=0123456789ABCDEF")}).isEmpty());
   CHECK(SingleInstance::appIdFromArguments({QStringLiteral("--app-id=") + appId}).isEmpty());  // argv[0] is the program
@@ -140,6 +142,8 @@ int main(int argc, char **argv) {
   const SingleInstance::Request appRequest{{}, appId};
   const auto appDecoded = SingleInstance::decode(SingleInstance::encode(appRequest));
   CHECK(appDecoded && appDecoded->appId == appId && appDecoded->urls.isEmpty());
+  const auto hubDecoded = SingleInstance::decode(SingleInstance::encode({{}, QStringLiteral("hub")}));
+  CHECK(hubDecoded && hubDecoded->appId == QLatin1String("hub") && hubDecoded->urls.isEmpty());
   CHECK(decoded && decoded->appId.isEmpty());
   CHECK(!SingleInstance::encode(request).contains("\"app\""));
   for (const QByteArray &bad : {QByteArray("{\"v\":1,\"urls\":[],\"app\":\"0123\"}\n"),

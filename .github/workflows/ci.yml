@@ -49,7 +49,7 @@ jobs:
           for attempt in 1 2 3; do
             if sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
               apparmor apparmor-profiles build-essential bubblewrap ca-certificates cmake ffmpeg git ninja-build nodejs python3 \
-              libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
+              libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev libxcb-shape0-dev pkg-config \
               qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
               qt6-declarative-dev libglib2.0-dev libpipewire-0.3-dev dbus; then
               break
@@ -127,7 +127,7 @@ jobs:
           for attempt in 1 2 3; do
             if apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 \
               build-essential bubblewrap ca-certificates cmake ffmpeg git ninja-build nodejs python3 zstd \
-              libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev pkg-config \
+              libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev libxcb-res0-dev libxcb-shape0-dev pkg-config \
               qt6-base-dev qt6-image-formats-plugins qt6-svg-dev \
               qt6-declarative-dev libglib2.0-dev libpipewire-0.3-dev dbus; then
               break

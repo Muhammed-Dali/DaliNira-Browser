@@ -17,10 +17,14 @@
 #include "webapp/web_app_quick_launcher.h"
 #include "webapp/web_app_quick_launcher_settings.h"
 
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QSettings>
 #include <QPixmap>
+#include <QSet>
 #include <QStackedWidget>
 #include <QTimer>
+#include <QToolTip>
 
 #include <algorithm>
 #include <utility>
@@ -32,10 +36,17 @@ using dalinira::webapp::WebAppQuickLauncher;
 using dalinira::webapp::WebAppQuickLauncherSettings;
 
 namespace {
-QIcon quickItemIcon(const QString &id) {
+QIcon quickItemIcon(const QString &id, bool stayOnTop = false) {
   if (id == QLatin1String("downloads")) return BrowserIcons::icon(BrowserIcon::Download);
   if (id == QLatin1String("song_recognition")) return BrowserIcons::icon(BrowserIcon::Pulse);
   if (id == QLatin1String("sound_effects")) return BrowserIcons::icon(BrowserIcon::Audio);
+  if (id == QLatin1String("stay_on_top"))
+    return BrowserIcons::icon(stayOnTop ? BrowserIcon::PinFilled : BrowserIcon::Pin);
+  if (id == QLatin1String("translate")) return BrowserIcons::icon(BrowserIcon::Translate);
+  if (id == QLatin1String("screenshot")) return BrowserIcons::icon(BrowserIcon::Camera);
+  if (id == QLatin1String("copy_link")) return BrowserIcons::icon(BrowserIcon::Clipboard);
+  if (id == QLatin1String("find_in_page")) return BrowserIcons::icon(BrowserIcon::FindInPage);
+  if (id == QLatin1String("open_in_browser")) return BrowserIcons::icon(BrowserIcon::WebAppOpen);
   return {};
 }
 
@@ -113,7 +124,7 @@ void BrowserWindow::setupWebAppQuickLauncher() {
   connect(&WebAppQuickLauncherSettings::instance(), &WebAppQuickLauncherSettings::changed, this,
           &BrowserWindow::applyWebAppQuickLauncherSettings);
   connect(&WebAppQuickLauncherSettings::instance(), &WebAppQuickLauncherSettings::behaviorChanged, this,
-          &BrowserWindow::applyWebAppQuickLauncherBehavior);
+          &BrowserWindow::applyWebAppQuickLauncherSettings);
   connect(&WebAppQuickLauncherSettings::instance(), &WebAppQuickLauncherSettings::installedAppsChanged, this,
           [this](const QString &path) {
     if (services_.profileService && services_.profileService->profilePath() == path)
@@ -129,25 +140,43 @@ void BrowserWindow::applyWebAppQuickLauncherSettings() {
   auto &settings = WebAppQuickLauncherSettings::instance();
   const WebAppInstaller installer(services_.profileService ? services_.profileService->profilePath() : QString(),
                                   {}, {});
+  const auto behavior = settings.behavior();
+  const auto *activeTab = activeWebAppTab();
+  const QString activeAppId = activeTab ? activeTab->webApp->id : (webApp_ ? webApp_->id : QString());
+  const bool stayOnTop = windowFlags().testFlag(Qt::WindowStaysOnTopHint);
   QVector<WebAppQuickLauncher::Item> items;
+  QSet<QString> includedApps;
   for (const QString &id : settings.items()) {
     const QString appId = WebAppQuickLauncherSettings::appIdFromShortcut(id);
     if (appId.isEmpty()) {
-      items.push_back({id, quickItemIcon(id), I18n::text(WebAppQuickLauncherSettings::itemTitleKey(id)), true});
+      const bool highlighted = (id == QLatin1String("stay_on_top") && stayOnTop);
+      items.push_back({id, quickItemIcon(id, stayOnTop), I18n::text(WebAppQuickLauncherSettings::itemTitleKey(id)),
+                       true, highlighted});
       continue;
     }
     const auto app = installer.find(appId);
     if (!app) continue;
+    includedApps.insert(app->id);
     const QImage image = installer.installedIcon(*app);
     const QIcon icon = image.isNull() ? BrowserIcons::icon(BrowserIcon::Website) : QIcon(QPixmap::fromImage(image));
-    items.push_back({id, icon, app->name, image.isNull()});
+    items.push_back({id, icon, app->name, image.isNull(), app->id == activeAppId});
   }
-  // Settings: always the ring's last button, so the preferences stay
+  if (behavior.autoIncludeApps) {
+    for (const auto &app : installer.installedApps()) {
+      if (includedApps.contains(app.id)) continue;
+      includedApps.insert(app.id);
+      const QImage image = installer.installedIcon(app);
+      const QIcon icon = image.isNull() ? BrowserIcons::icon(BrowserIcon::Website) : QIcon(QPixmap::fromImage(image));
+      items.push_back({WebAppQuickLauncherSettings::appShortcutId(app.id), icon, app.name, image.isNull(),
+                       app.id == activeAppId});
+    }
+  }
+  // Settings: always the last button, so the preferences stay
   // reachable from the widget whatever items are chosen (not a
   // configurable item: it cannot be removed by mistake).
   if (!items.isEmpty())
     items.push_back({QStringLiteral("settings"), BrowserIcons::icon(BrowserIcon::Settings),
-                     I18n::text(QStringLiteral("webapp.quick.settings")), true});
+                     I18n::text(QStringLiteral("webapp.quick.settings")), true, false});
   webAppQuickLauncher_->setItems(items);
   webAppQuickLauncher_->setMainToolTips(I18n::text(QStringLiteral("webapp.quick.open")),
                                         I18n::text(QStringLiteral("webapp.quick.close")));
@@ -176,12 +205,44 @@ void BrowserWindow::applyWebAppQuickLauncherBehavior() {
                                     settings.appHidden(appId) || hiddenFullscreen);
 }
 
-void BrowserWindow::triggerWebAppQuickItem(const QString &id, QWidget *) {
+void BrowserWindow::triggerWebAppQuickItem(const QString &id, QWidget *anchor) {
   if (!webApp_) return;
   if (id == QLatin1String("downloads")) showMediaDownloads();
   else if (id == QLatin1String("song_recognition")) showSongFinder();
   else if (id == QLatin1String("sound_effects")) showAudioEffects();
-  else if (id == QLatin1String("settings")) showWebAppPanelPage(QStringLiteral("settings"));
+  else if (id == QLatin1String("stay_on_top")) {
+    const bool enable = !windowFlags().testFlag(Qt::WindowStaysOnTopHint);
+    const QRect savedGeometry = geometry();
+    setWindowFlag(Qt::WindowStaysOnTopHint, enable);
+    show();
+    if (!isMaximized() && !isFullScreen() && savedGeometry.isValid()) setGeometry(savedGeometry);
+    raise();
+    activateWindow();
+    applyWebAppQuickLauncherSettings();
+    if (QWidget *tipAnchor = webAppQuickLauncher_ ? static_cast<QWidget *>(webAppQuickLauncher_->orb()) : anchor) {
+      QToolTip::showText(tipAnchor->mapToGlobal(tipAnchor->rect().center()),
+                         I18n::text(enable ? QStringLiteral("webapp.quick.stay_on_top_on")
+                                           : QStringLiteral("webapp.quick.stay_on_top_off")),
+                         tipAnchor);
+    }
+  } else if (id == QLatin1String("translate")) {
+    showTranslatePopup();
+  } else if (id == QLatin1String("screenshot")) {
+    captureVisiblePage();
+  } else if (id == QLatin1String("copy_link")) {
+    if (auto *view = currentEngineView(); view && view->url().isValid() && !view->url().isEmpty()) {
+      QGuiApplication::clipboard()->setText(view->url().toString(QUrl::FullyEncoded));
+      if (QWidget *tipAnchor = webAppQuickLauncher_ ? static_cast<QWidget *>(webAppQuickLauncher_->orb()) : anchor) {
+        QToolTip::showText(tipAnchor->mapToGlobal(tipAnchor->rect().center()),
+                           I18n::text(QStringLiteral("webapp.quick.link_copied")), tipAnchor);
+      }
+    }
+  } else if (id == QLatin1String("find_in_page")) {
+    triggerBrowserAction(QStringLiteral("find.open"));
+  } else if (id == QLatin1String("open_in_browser")) {
+    if (auto *view = currentEngineView(); view && view->url().isValid() && !view->url().isEmpty())
+      openInBrowserWindow(view->url());
+  } else if (id == QLatin1String("settings")) showWebAppPanelPage(QStringLiteral("settings"));
   else if (services_.profileService) {
     const QString appId = WebAppQuickLauncherSettings::appIdFromShortcut(id);
     if (appId.isEmpty()) return;
@@ -224,16 +285,26 @@ bool BrowserWindow::activateWebAppPlatform(const dalinira::core::InstalledWebApp
       WebAppInstaller::NavigationAction::Allow) return false;
 
   if (webAppPanel_ && webAppPanel_->isOpen()) webAppPanel_->closePanel();
+  lastActiveWebAppId_ = app.id;
+  WebAppQuickLauncherSettings::instance().setLastActiveAppId(app.id);
   for (int index = 0; index < tabs_.size(); ++index) {
     const auto &tab = tabs_[index];
     if (tab.webApp && tab.webApp->id == app.id && tab.engineView) {
       switchTab(index);
+      if (!page.isEmpty() && tab.engineView->url() != page) tab.engineView->load(page);
+      applyWebAppTaskbarIdentity();
+      applyWebAppQuickLauncherSettings();
       return true;
     }
   }
   // A platform starts on first use. Existing views keep their own Gecko
   // history and participate in the normal tab lifecycle and memory policy.
-  return addPageTab(target, -1, false, app.name, true, &app) >= 0;
+  const bool ok = addPageTab(target, -1, false, app.name, true, &app) >= 0;
+  if (ok) {
+    applyWebAppTaskbarIdentity();
+    applyWebAppQuickLauncherSettings();
+  }
+  return ok;
 }
 
 bool BrowserWindow::webAppPanelBack() {

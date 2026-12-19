@@ -164,7 +164,7 @@ int testTorIpcGuard() {
 
   // Inbound Gecko -> Qt IPC filtering
   for (const char *blocked : {"download-request", "permission-request", "web-app", "extension-update",
-                              "drm-status", "drm-event", "media-capture",
+                              "drm-status", "drm-event", "media-capture", "media-session",
                               "login-submitted", "login-form-detected", "login-field-focus",
                               "new-tab-suggestions-request", "translation-request", "open-external-uri",
                               "unknown-future-event"}) {
@@ -181,7 +181,8 @@ int testTorIpcGuard() {
   // Outbound Qt -> Gecko IPC filtering
   for (const char *blockedCmd : {"fill_login", "manage_extension", "install_extension_update",
                                  "set_extension_state", "internal_suggestions",
-                                 "drm_status", "drm_install_widevine", "drm_check_updates", "drm_remove_widevine"}) {
+                                 "drm_status", "drm_install_widevine", "drm_check_updates", "drm_remove_widevine",
+                                 "media_control_action"}) {
     const QJsonObject cmd{{QStringLiteral("type"), QString::fromLatin1(blockedCmd)}};
     CHECK(!evaluateQtToGeckoCommandForSession(true, cmd).allowed);
     CHECK(evaluateQtToGeckoCommandForSession(false, cmd).allowed);
