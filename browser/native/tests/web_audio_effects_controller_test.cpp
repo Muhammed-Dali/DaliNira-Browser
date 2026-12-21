@@ -1679,5 +1679,149 @@ int main(int argc, char *argv[]) {
     page.pollMicrophoneLevelsForTest();
     if (tryButton->text() != QStringLiteral("Dene")) return fail("Dene reads plainly again");
   }
+  {
+    // Site profiles whitelist mode: default off (today's behaviour). When on,
+    // only a site of the existing Site Profiles list (a built-in site or the
+    // user's own) whose profile is not "off" gets effects, plus the DaliNira
+    // local player; every other site, and nothing audible, bypasses. There is
+    // no separate whitelist list.
+    const auto fail = [](const char *what) {
+      std::cerr << "FAIL site whitelist mode: " << what << '\n';
+      return 1;
+    };
+    QTemporaryDir wlDir;
+    if (!wlDir.isValid()) return fail("temp dir");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, wlDir.path());
+    QCoreApplication::setOrganizationName(QStringLiteral("DaliNiraTest"));
+    QCoreApplication::setApplicationName(QStringLiteral("WebAudioSiteWhitelist"));
+    // A stale list from an earlier build must disappear on the next save.
+    QSettings().setValue(QStringLiteral("audioEffects/web/siteWhitelist"), QStringList{QStringLiteral("example.org")});
+
+    const QUrl unlistedUrl(QStringLiteral("https://example.org/"));
+    const QUrl youtubeUrl(QStringLiteral("https://www.youtube.com/watch?v=wl"));
+    const QUrl customUrl(QStringLiteral("https://dizi.example/ep1"));
+    const QUrl localPlayerUrl(QStringLiteral("http://127.0.0.1:4000/0123456789abcdef0123456789abcdef/player"));
+    const auto enabledFor = [](const WebAudioEffectsController &controller, const QUrl &url) {
+      return controller.audioConfiguration(false, url).value(QStringLiteral("enabled")).toBool();
+    };
+
+    {
+      WebAudioEffectsController controller;
+      if (controller.siteWhitelistMode()) return fail("whitelist mode defaults to off");
+      controller.setEnabled(true);
+      controller.setNightEnabled(true);
+      if (!enabledFor(controller, unlistedUrl) || !enabledFor(controller, youtubeUrl))
+        return fail("with the mode off an unlisted site is processed as before");
+
+      AudioEffectsPage page(&controller);
+      // Taken after the page exists: it sets the active subpanel.
+      const QJsonObject youtubeBefore = controller.audioConfiguration(false, youtubeUrl);
+      auto *wlToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-site-whitelist-toggle"));
+      if (!wlToggle) return fail("the whitelist toggle exists");
+      if (wlToggle->isChecked()) return fail("the whitelist toggle starts unchecked");
+      if (page.findChild<QLineEdit *>(QStringLiteral("audio-effects-whitelist-input")))
+        return fail("there is no separate whitelist input");
+      if (page.findChild<QWidget *>(QStringLiteral("audio-effects-site-whitelist-body")))
+        return fail("there is no separate whitelist body");
+      wlToggle->click();
+      if (!controller.siteWhitelistMode() || !wlToggle->isChecked())
+        return fail("the toggle switches the controller's mode on");
+
+      // In-page (Web Audio) path, before native PipeWire is attached.
+      if (enabledFor(controller, unlistedUrl)) return fail("in-page: an unlisted site bypasses");
+      if (controller.audioConfiguration(false, youtubeUrl) != youtubeBefore)
+        return fail("in-page: a listed site is unchanged by the mode");
+
+      // Native PipeWire DSP path.
+      dalinira::audio::PipeWireAudioBridge bridge;
+      bridge.setActiveForTest(true);
+      controller.attachNativePipeWireBridge(&bridge);
+      if (controller.nativeDspParamsForTest().enabled) return fail("native: nothing audible bypasses");
+
+      FakeAudiblePage unlistedPage(unlistedUrl);
+      controller.registerEngineView(&unlistedPage, unlistedUrl);
+      unlistedPage.setAudible(true);
+      if (controller.nativeDspParamsForTest().enabled) return fail("native: an audible unlisted site bypasses");
+      unlistedPage.setAudible(false);
+      controller.unregisterEngineView(&unlistedPage);
+
+      FakeAudiblePage ytPage(youtubeUrl);
+      controller.registerEngineView(&ytPage, youtubeUrl);
+      ytPage.setAudible(true);
+      if (!controller.nativeDspParamsForTest().enabled) return fail("native: YouTube on General is processed");
+      controller.setSiteProfile(QStringLiteral("youtube"), QStringLiteral("off"));
+      if (controller.nativeDspParamsForTest().enabled) return fail("native: YouTube on Off bypasses");
+      controller.setSiteProfile(QStringLiteral("youtube"), QStringLiteral("film"));
+      auto ytParams = controller.nativeDspParamsForTest();
+      if (!ytParams.enabled || ytParams.levellingEnabled || !ytParams.dialogueEnabled || !ytParams.nightEnabled)
+        return fail("native: YouTube on Film gets the film overrides and night mode");
+      controller.setNightEnabled(false);
+      ytParams = controller.nativeDspParamsForTest();
+      if (!ytParams.enabled || ytParams.nightEnabled) return fail("native: night mode follows the general setting");
+      controller.setNightEnabled(true);
+      ytPage.setAudible(false);
+      if (controller.nativeDspParamsForTest().enabled) return fail("native: nothing audible again bypasses");
+      controller.unregisterEngineView(&ytPage);
+
+      FakeAudiblePage customPage(customUrl);
+      controller.registerEngineView(&customPage, customUrl);
+      customPage.setAudible(true);
+      if (controller.nativeDspParamsForTest().enabled) return fail("native: dizi.example bypasses before it is listed");
+      if (!controller.addCustomSite(QStringLiteral("dizi.example"))) return fail("dizi.example can be added");
+      if (!controller.nativeDspParamsForTest().enabled) return fail("native: a user-listed site is processed");
+      controller.removeCustomSite(QStringLiteral("dizi.example"));
+      if (controller.nativeDspParamsForTest().enabled) return fail("native: a removed user site bypasses again");
+      customPage.setAudible(false);
+      controller.unregisterEngineView(&customPage);
+
+      FakeAudiblePage playerPage(localPlayerUrl);
+      playerPage.setProperty("dalinira-trusted-local-media", true);
+      playerPage.setProperty("dalinira-local-media-url", localPlayerUrl);
+      controller.registerEngineView(&playerPage, localPlayerUrl);
+      playerPage.setAudible(true);
+      if (!controller.nativeDspParamsForTest().enabled) return fail("native: the local player keeps its effects");
+      playerPage.setAudible(false);
+      controller.unregisterEngineView(&playerPage);
+
+      // "Hepsini Genel yap" resets the profiles, not the mode.
+      controller.resetSiteProfiles();
+      if (!controller.siteWhitelistMode() || controller.siteProfile(QStringLiteral("youtube")) != QStringLiteral("general"))
+        return fail("resetSiteProfiles keeps the mode on");
+      bridge.shutdown();
+    }
+    {
+      WebAudioEffectsController restored;
+      if (!restored.siteWhitelistMode()) return fail("the mode survives a new controller");
+      if (QSettings().contains(QStringLiteral("audioEffects/web/siteWhitelist")))
+        return fail("a stale separate whitelist is removed from the settings");
+      AudioEffectsPage page(&restored);
+      auto *wlToggle = page.findChild<QCheckBox *>(QStringLiteral("audio-effects-site-whitelist-toggle"));
+      if (!wlToggle || !wlToggle->isChecked()) return fail("the restored toggle is checked");
+      restored.setEnabled(true);
+      // The local player keeps its effects in-page too.
+      FakeAudiblePage playerPage(localPlayerUrl);
+      playerPage.setProperty("dalinira-trusted-local-media", true);
+      playerPage.setProperty("dalinira-local-media-url", localPlayerUrl);
+      if (!restored.audioConfiguration(false, localPlayerUrl, &playerPage).value(QStringLiteral("enabled")).toBool())
+        return fail("in-page: the local player keeps its effects");
+      if (enabledFor(restored, localPlayerUrl)) return fail("in-page: an unmarked loopback page bypasses");
+      wlToggle->click();
+      if (restored.siteWhitelistMode()) return fail("the toggle switches the mode off");
+      if (!enabledFor(restored, unlistedUrl)) return fail("with the mode off again an unlisted site is processed");
+
+      dalinira::audio::PipeWireAudioBridge bridge;
+      bridge.setActiveForTest(true);
+      restored.attachNativePipeWireBridge(&bridge);
+      FakeAudiblePage unlistedPage(unlistedUrl);
+      restored.registerEngineView(&unlistedPage, unlistedUrl);
+      unlistedPage.setAudible(true);
+      if (!restored.nativeDspParamsForTest().enabled)
+        return fail("native: with the mode off an unlisted site is processed as before");
+      unlistedPage.setAudible(false);
+      restored.unregisterEngineView(&unlistedPage);
+      bridge.shutdown();
+    }
+  }
   return 0;
 }

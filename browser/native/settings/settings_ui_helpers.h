@@ -591,6 +591,9 @@ inline QString settingsStyleSheet() {
     #settings-page QPushButton#settings-shortcut-edit[flash="invalid"] { border:1px solid #f85149; }
     #settings-page QPushButton#settings-shortcut-reset { min-width:28px; max-width:28px; min-height:28px; max-height:28px; padding:0; background:transparent; border:1px solid transparent; border-radius:6px; }
     #settings-page QPushButton#settings-shortcut-reset:hover { background:rgba(255,255,255,0.08); }
+    #settings-page QPushButton#settings-shortcut-disclosure { min-height:32px; padding:4px 8px; background:rgba(255,255,255,0.03); color:rgba(232,238,246,0.86); border:1px solid rgba(255,255,255,0.10); border-radius:7px; text-align:left; font-size:13.5px; font-weight:500; }
+    #settings-page QPushButton#settings-shortcut-disclosure:hover { background:rgba(255,255,255,0.06); border-color:rgba(255,255,255,0.22); }
+    #settings-shortcut-disclosure-hint { color:rgba(232,238,246,0.48); font-size:12.5px; }
   )CSS");
 }
 

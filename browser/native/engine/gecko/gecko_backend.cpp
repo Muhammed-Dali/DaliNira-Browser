@@ -32,6 +32,7 @@
 #include "engine/gecko/gecko_shortcut_router.h"
 #include "i18n/i18n.h"
 #include "media/mpris_service.h"
+#include "media/mpris_settings.h"
 
 Q_LOGGING_CATEGORY(lcGeckoBackend, "dalinira.gecko.backend")
 
@@ -75,6 +76,13 @@ GeckoBackend::GeckoBackend(Config config, QObject *parent)
   connect(session_, &GeckoSession::ready, this, &GeckoBackend::applyCookiePolicy);
   connect(session_, &GeckoSession::ready, this, &GeckoBackend::applyLivePreferences);
   connect(session_, &GeckoSession::ready, this, &GeckoBackend::applyExtensionPolicy);
+  // Every new session (startup, recovery) fills the container list; a fresh
+  // profile gets the two default containers, named in the UI language.
+  connect(session_, &GeckoSession::ready, this, [this] {
+    if (session_ && session_->supportsContainers())
+      session_->syncContainers(I18n::text(QStringLiteral("containers.default.personal")),
+                               I18n::text(QStringLiteral("containers.default.work")));
+  });
   connect(session_, &GeckoSession::drmStatusChanged, this, [this](const QJsonObject &status) {
     lastDrmStatus_ = status;
     emit drmStatusChanged(status);
@@ -83,6 +91,11 @@ GeckoBackend::GeckoBackend(Config config, QObject *parent)
     const bool connectDBus = QGuiApplication::platformName() != QLatin1String("offscreen") &&
                              qEnvironmentVariableIntValue("DALINIRA_DISABLE_MPRIS") == 0;
     mpris_ = new dalinira::media::MprisService(this, connectDBus);
+    // Settings › Features "Media controls" (applies at once).
+    auto &mprisSettings = dalinira::media::MprisSettings::instance();
+    mpris_->setEnabled(mprisSettings.enabled());
+    connect(&mprisSettings, &dalinira::media::MprisSettings::enabledChanged, mpris_,
+            &dalinira::media::MprisService::setEnabled);
     connect(session_, &GeckoSession::ready, this, [this] {
       if (mpris_ && session_ && !session_->runDirectory().isEmpty()) {
         mpris_->setExportsDirectory(session_->runDirectory() + QStringLiteral("/exports"));
@@ -703,7 +716,12 @@ GeckoSessionView *GeckoBackend::takeHostTab(GeckoEngineView *view, const QString
     if (!inWindow(id)) return nullptr;
     contentTabs_.removeAll(id);
   } else {
-    const auto spare = std::find_if(spareTabs_.begin(), spareTabs_.end(), inWindow);
+    // A spare tab (the window's first, container 0) serves only a view of the
+    // same container: a container tab never takes another cookie jar's tab.
+    const int container = view->containerId();
+    const auto spare = std::find_if(spareTabs_.begin(), spareTabs_.end(), [&](const QString &id) {
+      return inWindow(id) && session_->view(id)->userContextId() == container;
+    });
     if (spare != spareTabs_.end()) {
       id = *spare;
       spareTabs_.erase(spare);

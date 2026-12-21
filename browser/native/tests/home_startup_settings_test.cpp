@@ -25,10 +25,12 @@
 #include "i18n/language_manager.h"
 #include "browser_window.h"
 #include "layout/browser_layout.h"
+#include "layout/browser_layout_controller.h"
 #include "layout/theme_catalog.h"
 #include "newtab/gecko_new_tab_controller.h"
 #include "newtab/new_tab_background_store.h"
 #include "newtab/new_tab_html.h"
+#include "newtab/new_tab_shortcuts.h"
 #include "session/session_store.h"
 #include "settings/settings_page.h"
 
@@ -45,6 +47,71 @@ void check(bool condition, const char *msg) {
     std::cerr << "[FAIL] " << msg << std::endl;
     std::exit(1);
   }
+}
+
+// New Tab shortcuts and workspaces: untagged entries show everywhere; a
+// tagged one only in its workspaces.
+void testNewTabShortcutWorkspaces() {
+  namespace sc = dalinira::newtab::shortcuts;
+  const QUuid a = QUuid::createUuid(), b = QUuid::createUuid();
+  const auto entry = [](const QString &name, const QString &url) {
+    return QJsonObject{{QStringLiteral("name"), name}, {QStringLiteral("url"), url}};
+  };
+  const auto urlsOf = [](const QJsonArray &entries) {
+    QStringList urls;
+    for (const auto &value : entries) urls << value.toObject().value(QStringLiteral("url")).toString();
+    return urls;
+  };
+  QJsonArray entries{entry(QStringLiteral("Old"), QStringLiteral("https://old.example/"))};
+  check(sc::shownInWorkspace(entries[0].toObject(), a) && sc::shownInWorkspace(entries[0].toObject(), b),
+        "an untagged shortcut shows in every workspace");
+  check(sc::shownInWorkspace(entries[0].toObject(), QUuid()), "workspaces off: every shortcut shows");
+  QJsonObject mail = entry(QStringLiteral("Mail"), QStringLiteral("https://mail.example/"));
+  sc::tagForWorkspace(mail, a);
+  entries.append(mail);
+  check(urlsOf(sc::visibleIn(entries, a)) == QStringList({QStringLiteral("https://old.example/"), QStringLiteral("https://mail.example/")}),
+        "a shortcut added in A shows in A");
+  check(urlsOf(sc::visibleIn(entries, b)) == QStringList({QStringLiteral("https://old.example/")}),
+        "a shortcut added in A is not in B");
+  check(urlsOf(sc::visibleIn(entries, QUuid())).size() == 2, "off: both show");
+  QJsonObject untaggedCopy = entry(QStringLiteral("X"), QStringLiteral("https://x.example/"));
+  sc::tagForWorkspace(untaggedCopy, QUuid());
+  check(!untaggedCopy.contains(QStringLiteral("workspaces")), "added while off: no list");
+
+  // "Tüm alanlarda göster" / "Yalnızca bu alanda göster".
+  check(sc::setShownEverywhere(entries, QUrl(QStringLiteral("https://mail.example/")), true, a),
+        "show everywhere changes the entry");
+  check(urlsOf(sc::visibleIn(entries, b)).contains(QStringLiteral("https://mail.example/")), "now in B too");
+  check(!sc::setShownEverywhere(entries, QUrl(QStringLiteral("https://mail.example/")), true, a),
+        "already everywhere: no change");
+  check(sc::setShownEverywhere(entries, QUrl(QStringLiteral("https://mail.example/")), false, b),
+        "only in B changes the entry");
+  check(urlsOf(sc::visibleIn(entries, a)) == QStringList({QStringLiteral("https://old.example/")}), "gone from A");
+  check(urlsOf(sc::visibleIn(entries, b)).contains(QStringLiteral("https://mail.example/")), "in B");
+  check(!sc::setShownEverywhere(entries, QUrl(QStringLiteral("https://nope.example/")), true, a), "unknown URL");
+
+  // Reordering moves only the visible entries, by visible index.
+  QJsonObject docs = entry(QStringLiteral("Docs"), QStringLiteral("https://docs.example/"));
+  sc::tagForWorkspace(docs, a);
+  entries.append(docs);  // stored: old, mail(B), docs(A); A sees: old, docs
+  check(sc::moveVisible(entries, 0, 1, a), "move in A");
+  check(urlsOf(sc::visibleIn(entries, a)) == QStringList({QStringLiteral("https://docs.example/"), QStringLiteral("https://old.example/")}),
+        "A's order changed");
+  check(urlsOf(entries).value(1) == QStringLiteral("https://mail.example/"), "a hidden entry keeps its stored place");
+  check(!sc::moveVisible(entries, 0, 5, a) && !sc::moveVisible(entries, 1, 1, a), "out of range or same: refused");
+
+  // A deleted workspace: its entries move to the first; mixed lists just lose it.
+  QJsonObject both = entry(QStringLiteral("Both"), QStringLiteral("https://both.example/"));
+  sc::tagForWorkspace(both, a);
+  sc::tagForWorkspace(both, b);
+  entries.append(both);
+  const QUuid first = QUuid::createUuid();
+  check(sc::dropWorkspace(entries, b, first), "dropping B changes lists");
+  check(urlsOf(sc::visibleIn(entries, first)).contains(QStringLiteral("https://mail.example/")), "B-only entry goes to the first");
+  check(!urlsOf(sc::visibleIn(entries, a)).contains(QStringLiteral("https://mail.example/")), "not everywhere");
+  check(urlsOf(sc::visibleIn(entries, a)).contains(QStringLiteral("https://both.example/")), "mixed list keeps A");
+  check(!sc::dropWorkspace(entries, b, first), "nothing left to drop");
+  std::cout << "PASS New Tab shortcuts follow the workspace" << std::endl;
 }
 
 void testStartupUrlValidationAndResolution() {
@@ -530,6 +597,34 @@ void testNewTabCentralizedThemeSync() {
   std::cout << "[PASS] Centralized New Tab theme sync (Light/Dark/System) & wallpaper preservation" << std::endl;
 }
 
+// Outside the classic layout the window-controls strip (40 px) is revealed
+// over the page: the New Tab moves its top corner controls below it.
+void testNewTabChromeOverlay() {
+  using namespace dalinira::layout;
+  for (const bool sidePanel : {false, true}) {
+    setPersistedLayoutMode(sidePanel ? BrowserLayoutMode::VerticalTabsLeft : BrowserLayoutMode::Classic);
+    const QJsonObject visual = GeckoNewTabController::currentVisualState();
+    check(visual.value(QStringLiteral("chromeOverlay")).isBool() &&
+              visual.value(QStringLiteral("chromeOverlay")).toBool() == sidePanel,
+          "Gecko visual chromeOverlay follows the layout mode");
+    const QString html = newTabHtml(QStringLiteral("Google"), {}, {}, 0, false, {},
+                                    NewTabTransport::GeckoDocument);
+    check(html.contains(sidePanel ? QStringLiteral("data-chrome-overlay=\"true\"")
+                                  : QStringLiteral("data-chrome-overlay=\"false\"")),
+          "newTabHtml marks whether the window strip covers the page");
+    check(html.contains(QStringLiteral("html[data-chrome-overlay=\"true\"]{--ntp-chrome-top:40px}")) &&
+              html.contains(QStringLiteral("right:22px;top:calc(22px + var(--ntp-chrome-top))")) &&
+              html.contains(QStringLiteral(".clock-widget.position-top-left{left:34px;top:calc(30px + var(--ntp-chrome-top))")) &&
+              html.contains(QStringLiteral(".clock-widget.position-top-right{right:82px;top:calc(30px + var(--ntp-chrome-top))")),
+          "settings button and top clock move below the window strip");
+  }
+  setPersistedLayoutMode(BrowserLayoutMode::FloatingSidebar);
+  check(GeckoNewTabController::currentVisualState().value(QStringLiteral("chromeOverlay")).toBool(),
+        "floating panel layout also reveals the strip over the page");
+  setPersistedLayoutMode(BrowserLayoutMode::Classic);
+  std::cout << "[PASS] New Tab corner controls clear the side-panel window strip" << std::endl;
+}
+
 void testThemeGalleryHexagonsAndWallpaperStore(const QString &profileDir) {
   using namespace dalinira::theme;
   using namespace dalinira::layout;
@@ -609,10 +704,34 @@ void testThemeGalleryHexagonsAndWallpaperStore(const QString &profileDir) {
   check(html.contains(QStringLiteral("clip-path:polygon(25% 0%,75% 0%,100% 50%,75% 100%,25% 100%,0% 50%)")),
         "true regular flat-top hexagon clip-path present for theme cards");
   check(html.contains(QStringLiteral("id=\"quick-hex-themes\"")) &&
+            html.contains(QStringLiteral("data-wallpaper-glass-label=\"")) &&
+            html.contains(QStringLiteral("id=\"sidepanel-glass-controls\"")) &&
+            html.contains(QStringLiteral("id=\"sidepanel-glass-opacity\"")) &&
+            html.contains(QStringLiteral("id=\"sidepanel-glass-blur\"")) &&
             html.contains(QStringLiteral("id=\"open-themes-gallery\"")) &&
             html.contains(QStringLiteral("data-category-panel=\"themes\"")) &&
             html.contains(QStringLiteral("id=\"custom-theme-builder\"")),
-        "theme gallery, quick hex row, and custom theme builder present");
+        "theme gallery, quick hex row, wallpaper glass sliders, and custom theme builder present");
+  {
+    const QJsonObject visualDefault = GeckoNewTabController::currentVisualState();
+    check(!visualDefault.value(QStringLiteral("sidePanelWallpaperGlass")).toBool(),
+          "sidePanelWallpaperGlass defaults to false in GeckoNewTabController");
+    check(visualDefault.value(QStringLiteral("sidePanelOpacity")).toInt() == kDefaultSidePanelOpacity,
+          "sidePanelOpacity matches kDefaultSidePanelOpacity");
+    check(visualDefault.value(QStringLiteral("sidePanelBlur")).toInt() == kDefaultSidePanelBlur,
+          "sidePanelBlur matches kDefaultSidePanelBlur");
+    setSidePanelWallpaperGlassEnabled(true);
+    setSidePanelOpacity(28);
+    setSidePanelBlur(62);
+    const QJsonObject visualGlass = GeckoNewTabController::currentVisualState();
+    check(visualGlass.value(QStringLiteral("sidePanelWallpaperGlass")).toBool() &&
+              visualGlass.value(QStringLiteral("sidePanelOpacity")).toInt() == 28 &&
+              visualGlass.value(QStringLiteral("sidePanelBlur")).toInt() == 62,
+          "GeckoNewTabController reflects sidePanelWallpaperGlass, opacity, and blur changes");
+    setSidePanelWallpaperGlassEnabled(false);
+    setSidePanelOpacity(kDefaultSidePanelOpacity);
+    setSidePanelBlur(kDefaultSidePanelBlur);
+  }
   for (const QString &cat : {QStringLiteral("dalinira"), QStringLiteral("abstract"),
                              QStringLiteral("space"), QStringLiteral("nature"),
                              QStringLiteral("photography"), QStringLiteral("gradient"),
@@ -630,6 +749,14 @@ void testThemeGalleryHexagonsAndWallpaperStore(const QString &profileDir) {
             html.contains(QStringLiteral("id=\"shortcut-menu-sep\"")) &&
             !html.contains(QStringLiteral("{{i18n:")),
         "shortcut context menu link actions present and fully localized in New Tab HTML");
+  // "Open link in split tab": hidden until native state says the window can tile.
+  check(html.contains(QStringLiteral("<button id=\"shortcut-menu-open-split\" type=\"button\" role=\"menuitem\" hidden>")) &&
+            html.contains(I18n::text(QStringLiteral("context.open_link_split")).toHtmlEscaped()) &&
+            html.indexOf(QStringLiteral("id=\"shortcut-menu-open-split\"")) >
+                html.indexOf(QStringLiteral("id=\"shortcut-menu-open-tab\"")) &&
+            html.indexOf(QStringLiteral("id=\"shortcut-menu-open-split\"")) <
+                html.indexOf(QStringLiteral("id=\"shortcut-menu-open-window\"")),
+        "split-tab entry follows Open link in new tab in the New Tab shortcut menu, hidden by default");
 
   // 6. NewTabBackgroundStore multi-image gallery import, replace, remove & corrupt fallback
   NewTabBackgroundStore store(profileDir);
@@ -871,10 +998,12 @@ int main(int argc, char **argv) {
 
   dalinira::i18n::LanguageManager::instance().initialize();
 
+  testNewTabShortcutWorkspaces();
   testStartupUrlValidationAndResolution();
   testSessionRestorePersistence(tempDir.path());
   testHomeStartupSettingsUi(tempDir.path());
   testNewTabCentralizedThemeSync();
+  testNewTabChromeOverlay();
   testThemeGalleryHexagonsAndWallpaperStore(tempDir.path());
   testUnifiedSettingsAndControlAccents(app, tempDir.path());
 

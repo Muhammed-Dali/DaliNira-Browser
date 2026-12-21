@@ -121,6 +121,16 @@ QWidget *GeckoWaylandPresentationAdapter::attach(qint64 pid, const QString &titl
     // loads. Waiting for the load to finish kept slow pages (YouTube) black.
     page->setDocumentSettled(view && !document.isEmpty());
   };
+  // Tab tiling: a tiled window's frames carry several documents and are never
+  // sealed; its page window shows them without the readiness fence.
+  const auto tiledHere = [this, windowId](const QString &id) {
+    return id == windowId || (session_ && !session_->supportsMultiWindow() && id.isEmpty());
+  };
+  page->setSealBypass(session_->isTiled(windowId) ||
+                      (!session_->supportsMultiWindow() && session_->isTiled(QString())));
+  connect(session_, &GeckoSession::tilingChanged, page, [page, tiledHere](const QString &id, bool tiled) {
+    if (tiledHere(id)) page->setSealBypass(tiled);
+  });
   checkIdentity();
   connect(session_, &GeckoSession::eventReceived, page, checkIdentity);
   // A host that stays silent after a same-document step still gets the
@@ -369,6 +379,13 @@ void GeckoWaylandPresentationAdapter::setKeyFilter(GeckoWaylandPageWindow::KeyFi
 qreal GeckoWaylandPresentationAdapter::hostDevicePixelRatio(qreal ratio) const { return qMax(1,qCeil(ratio-0.001)); }
 QImage GeckoWaylandPresentationAdapter::lastPresentedFrame() const {
   return page_ && !page_->hasPresentationFailed() ? page_->presentedFrame() : QImage();
+}
+void GeckoWaylandPresentationAdapter::setBackdropSampleRect(int slot, const QRect &rect) {
+  if (page_) page_->setBackdropSampleRect(slot, rect);
+}
+QImage GeckoWaylandPresentationAdapter::backdropSample(int slot, QRect *rect) const {
+  if (rect) *rect = QRect();
+  return page_ ? page_->backdropSample(slot, rect) : QImage();
 }
 bool GeckoWaylandPresentationAdapter::keyboardInTopLevel() const {
   if (!owner_) return false;

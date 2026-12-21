@@ -37,6 +37,44 @@ void setSidePanelAutoHideEnabled(bool enabled);
 // until turned on in Settings (quick access and pinned tabs come first).
 bool sidePanelBookmarksVisible();
 void setSidePanelBookmarksVisible(bool visible);
+// Icons while hidden (profile setting, every window): with auto-hide in
+// effect, a narrow strip of the open tabs' icons stays beside the page while
+// the panel is hidden; hovering it reveals the panel. Off by default.
+bool sidePanelIconStripEnabled();
+void setSidePanelIconStripEnabled(bool enabled);
+// Translucent side panel (profile setting, every window): gives the vertical
+// tabs panel a theme- and wallpaper-sensitive frosted glass appearance. On by
+// default; opacity controls the glass tint density (0-95%) and blur (0-100%).
+// When sidePanelWallpaperGlassEnabled() is on (picked via the first hexagon
+// card in Customize New Tab), the side panel detaches from theme background
+// colors and directly reflects the active New Tab wallpaper/gradient.
+constexpr int kDefaultSidePanelOpacity = 45;
+constexpr int kMinSidePanelOpacity = 0;
+constexpr int kMaxSidePanelOpacity = 95;
+constexpr int kDefaultSidePanelBlur = 45;
+constexpr int kMinSidePanelBlur = 0;
+constexpr int kMaxSidePanelBlur = 100;
+bool sidePanelTranslucentEnabled();
+void setSidePanelTranslucentEnabled(bool enabled);
+bool sidePanelWallpaperGlassEnabled();
+void setSidePanelWallpaperGlassEnabled(bool enabled);
+int sidePanelOpacity();
+void setSidePanelOpacity(int percent);
+int sidePanelBlur();
+void setSidePanelBlur(int percent);
+// Single-row compact top bar (profile setting, Classic layout only): places
+// the address bar and horizontal tab strip side-by-side on one top row with a
+// draggable resize handle between them. Off by default. Tabs on the left,
+// the address section on the right; the address field keeps a readable
+// minimum and, until the user drags the handle, takes half the free room.
+constexpr int kMinCompactTopBarAddressWidth = 220;
+constexpr int kMinCompactTopBarTabStripWidth = 160;
+bool compactTopBarEnabled();
+void setCompactTopBarEnabled(bool enabled);
+// The user's address field width in px; 0 while unset (half the free room).
+int compactTopBarAddressWidth();
+// 0 or less forgets the width (back to half the free room).
+void setCompactTopBarAddressWidth(int width);
 
 class BrowserLayoutController : public QObject {
   Q_OBJECT
@@ -50,6 +88,11 @@ class BrowserLayoutController : public QObject {
   // A navigation (leaving New Tab, a submitted address, a bookmark) takes the
   // panel away by itself: a slower glide, wherever the pointer is.
   static constexpr int kNavigationSlideMs = 220;
+  // Icons while hidden: the strip's width beside the page, and how long the
+  // pointer must rest on it (no move, no click) before the panel is revealed
+  // over it; moving between icons to pick one never opens the panel.
+  static constexpr int kIconStripWidth = 48;
+  static constexpr int kIconStripRevealDelayMs = 600;
 
   BrowserLayoutController(QWidget *window,
                           QWidget *bodyContainer,
@@ -94,6 +137,14 @@ class BrowserLayoutController : public QObject {
   // glides away at once; only a fresh approach to the edge reveals it again.
   void releaseKeyboardReveal();
   void setNativeOverlayHost(QWidget *host) { nativeOverlayHost_ = host; }
+  // The icon strip (a child of the body; hidden until this controller places
+  // it). Shown beside the page, on the panel's side, while auto-hide keeps
+  // the panel hidden or revealed on a website, never in full screen.
+  void setIconStrip(QWidget *strip);
+  void setIconStripEnabled(bool enabled);
+  bool isIconStripShown() const { return iconStripShown_; }
+  void setCompactTopBarEnabled(bool enabled);
+  bool isCompactTopBarActive() const { return mode_ == BrowserLayoutMode::Classic && compactTopBarEnabled_; }
 
   // Pointer position (global): the edge band reveals the panel; leaving it
   // hides it after kHideDelayMs, or at once beyond kLeaveSlackPx. Event-driven
@@ -162,6 +213,8 @@ class BrowserLayoutController : public QObject {
   bool pointerInTopRevealBand(const QPoint &globalPos) const;
   bool pointerOverWindowControls(const QPoint &globalPos) const;
   bool windowControlsBusy() const;
+  bool iconStripWanted() const;
+  void updateIconStrip();
 
   QWidget *window_ = nullptr;
   QWidget *bodyContainer_ = nullptr;
@@ -195,6 +248,12 @@ class BrowserLayoutController : public QObject {
   int dockedWidth_ = 224;
   QPointer<QPropertyAnimation> slide_;
   QTimer *hideTimer_ = nullptr;
+  QPointer<QWidget> iconStrip_;
+  bool iconStripEnabled_ = false;
+  bool iconStripShown_ = false;
+  bool compactTopBarEnabled_ = false;
+  bool pointerOnStrip_ = false;  // from the strip's latest Enter/Leave
+  QTimer *stripRevealTimer_ = nullptr;
 };
 
 } // namespace dalinira::layout

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(DaliNiraBrowser VERSION 9.1.3 LANGUAGES CXX)
+project(DaliNiraBrowser VERSION 9.1.4 LANGUAGES CXX)
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
   set(CMAKE_INSTALL_PREFIX "/usr" CACHE PATH "Default install prefix" FORCE)
@@ -233,10 +233,12 @@ add_custom_target(dalinira-browser-policy DEPENDS ${DALI_POLICY_JSON})
 # -------------------------------------------------------------
 set(CORE_SOURCES
   browser/native/core/application_identity.cpp
+  browser/native/core/egl_vendor_policy.cpp
   browser/native/core/single_instance.cpp
   browser/native/core/web_app_installer.cpp
   browser/native/core/default_browser_integration.cpp
   browser/native/core/browser_profile_service.cpp
+  browser/native/core/workspace_registry.cpp
   browser/native/core/browser_permission_policy.cpp
   browser/native/core/site_permission_prompt_bubble.cpp
   browser/native/core/media_permission_prompt_bubble.cpp
@@ -279,6 +281,10 @@ set(DESKTOP_TABS_SOURCES
   browser/native/desktop_tabs/tab_hover_card.cpp
   browser/native/desktop_tabs/tab_appearance.cpp
   browser/native/desktop_tabs/tab_layout_model.cpp
+  browser/native/tiling/tile_layout.cpp
+  browser/native/tiling/tile_controller.cpp
+  browser/native/tiling/tile_overlay.cpp
+  browser/native/tiling/tiling_settings.cpp
   browser/native/desktop_tabs/tab_strip_animator.cpp
   browser/native/desktop_tabs/tab_strip_widget.cpp
   browser/native/desktop_tabs/tab_search_popup.cpp
@@ -306,6 +312,7 @@ set(SETTINGS_SOURCES
   browser/native/settings/settings_performance_section.cpp
   browser/native/settings/settings_privacy_section.cpp
   browser/native/settings/settings_languages_section.cpp
+  browser/native/settings/settings_containers_section.cpp
   browser/native/settings/settings_shortcuts_section.cpp
   browser/native/webapp/web_app_quick_launcher_settings.cpp
 )
@@ -425,9 +432,11 @@ set(WINDOW_SOURCES
   browser/native/layout/theme_art.cpp
   browser/native/layout/browser_layout_controller.cpp
   browser/native/layout/browser_side_panel.cpp
+  browser/native/layout/live_glass.cpp
   browser/native/layout/side_panel_quick_access_widget.cpp
   browser/native/layout/side_panel_bookmarks_widget.cpp
   browser/native/layout/browser_side_panel_controller.cpp
+  browser/native/layout/side_panel_icon_strip.cpp
   browser/native/layout/navigation_controls_controller.cpp
 )
 
@@ -474,6 +483,8 @@ add_compile_definitions(DALINIRA_BUILD_GECKO=1)
     browser/native/engine/gecko/gecko_shortcut_router.h
     browser/native/media/mpris_service.cpp
     browser/native/media/mpris_service.h
+    browser/native/media/mpris_settings.cpp
+    browser/native/media/mpris_settings.h
     browser/native/engine/x11_top_level_geometry.cpp
     browser/native/engine/x11_top_level_geometry.h)
   pkg_check_modules(DALINIRA_GECKO_XCB REQUIRED IMPORTED_TARGET xcb xcb-res)
@@ -533,6 +544,8 @@ add_compile_definitions(DALINIRA_BUILD_GECKO=1)
   set_tests_properties(browser-gecko-host-package-no-test-hooks PROPERTIES TIMEOUT 60 LABELS "gecko;security")
   endif()
   add_library(dalinira-gecko-adapter STATIC
+    browser/native/engine/gecko/container_registry.cpp
+    browser/native/engine/gecko/container_registry.h
     browser/native/engine/gecko/extension_registry.cpp
     browser/native/engine/gecko/extension_registry.h
     browser/native/engine/gecko/gecko_presentation_backend.h
@@ -573,6 +586,18 @@ if(DALINIRA_BUILD_TESTS)
   add_dependencies(dalinira-browser-gecko-adapter-test dalinira-gecko-fake-host)
   add_test(NAME browser-gecko-adapter COMMAND dalinira-browser-gecko-adapter-test)
   set_tests_properties(browser-gecko-adapter PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+  add_test(NAME browser-gecko-tiling-protocol
+    COMMAND dalinira-browser-gecko-adapter-test --tiling-protocol)
+  set_tests_properties(browser-gecko-tiling-protocol PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 30)
+  add_test(NAME browser-gecko-print-request-protocol
+    COMMAND dalinira-browser-gecko-adapter-test --print-request-protocol)
+  set_tests_properties(browser-gecko-print-request-protocol PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 30)
+  add_test(NAME browser-gecko-containers-protocol
+    COMMAND dalinira-browser-gecko-adapter-test --containers-protocol)
+  set_tests_properties(browser-gecko-containers-protocol PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 30)
   add_test(NAME browser-gecko-web-app-navigation-protocol
     COMMAND dalinira-browser-gecko-adapter-test --web-app-navigation-protocol)
   set_tests_properties(browser-gecko-web-app-navigation-protocol PROPERTIES
@@ -1230,8 +1255,14 @@ set(DALINIRA_TEST_LANDLOCK ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_letterbox_test.mjs)
   add_test(NAME browser-gecko-tab-url-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_tab_url_test.mjs)
+  add_test(NAME browser-gecko-containers-unit
+    COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_containers_test.mjs)
+  add_test(NAME browser-gecko-tiling-unit
+    COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_tiling_test.mjs)
   add_test(NAME browser-gecko-host-prefs-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_host_prefs_test.mjs)
+  add_test(NAME browser-gecko-pdf-viewer-unit
+    COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_pdf_viewer_test.mjs)
   add_test(NAME browser-gecko-page-thumbnail-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_page_thumbnail_test.mjs)
   add_test(NAME browser-gecko-low-memory-unit
@@ -1412,6 +1443,17 @@ set_tests_properties(browser-web-audio-effects PROPERTIES
   TIMEOUT 60
 )
 
+# The EGL vendor pin policy (pure: fake sysfs tree + vendor dir).
+add_executable(dalinira-browser-egl-vendor-policy-test
+  browser/native/tests/egl_vendor_policy_test.cpp
+  browser/native/core/egl_vendor_policy.cpp
+)
+target_include_directories(dalinira-browser-egl-vendor-policy-test PRIVATE browser/native)
+target_link_libraries(dalinira-browser-egl-vendor-policy-test PRIVATE Qt6::Core)
+add_test(NAME browser-egl-vendor-policy COMMAND dalinira-browser-egl-vendor-policy-test)
+set_tests_properties(browser-egl-vendor-policy PROPERTIES
+  ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+
 # The shared Web Audio effects engine without pages or engine processes.
 add_executable(dalinira-browser-web-audio-engine-unit-test
   browser/native/tests/web_audio_engine_unit_test.cpp
@@ -1570,6 +1612,15 @@ target_compile_definitions(dalinira-browser-keyboard-shortcut-service-test PRIVA
 target_link_libraries(dalinira-browser-keyboard-shortcut-service-test PRIVATE Qt6::Core Qt6::Gui)
 add_test(NAME browser-keyboard-shortcut-service COMMAND dalinira-browser-keyboard-shortcut-service-test)
 set_tests_properties(browser-keyboard-shortcut-service PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+
+add_executable(dalinira-browser-workspace-registry-test
+  browser/native/tests/workspace_registry_test.cpp
+  browser/native/core/workspace_registry.cpp
+  browser/native/engine/gecko/container_registry.cpp)
+target_include_directories(dalinira-browser-workspace-registry-test PRIVATE browser/native)
+target_link_libraries(dalinira-browser-workspace-registry-test PRIVATE Qt6::Core Qt6::Gui)
+add_test(NAME browser-workspace-registry COMMAND dalinira-browser-workspace-registry-test)
+set_tests_properties(browser-workspace-registry PROPERTIES TIMEOUT 30)
 
 add_executable(dalinira-browser-media-platform-registry-test
   browser/native/tests/media_platform_registry_test.cpp
@@ -1761,6 +1812,7 @@ add_executable(smart_omnibox_phase2_1_test
   ${I18N_SOURCES}
   browser/native/tests/smart_omnibox_phase2_1_test.cpp
   browser/native/core/browser_profile_service.cpp
+  browser/native/core/workspace_registry.cpp
   browser/native/engine/engine_backend.cpp
   browser/native/onboarding/onboarding_manager.cpp
   browser/native/downloads/general_download_manager.cpp
@@ -1878,6 +1930,10 @@ add_executable(dalinira-browser-tab-strip-scroll-test browser/native/tests/tab_s
 target_link_libraries(dalinira-browser-tab-strip-scroll-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
 add_test(NAME browser-tab-strip-scroll COMMAND dalinira-browser-tab-strip-scroll-test)
 set_tests_properties(browser-tab-strip-scroll PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+add_executable(dalinira-browser-tile-layout-test browser/native/tests/tile_layout_test.cpp)
+target_link_libraries(dalinira-browser-tile-layout-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
+add_test(NAME browser-tile-layout COMMAND dalinira-browser-tile-layout-test)
+set_tests_properties(browser-tile-layout PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
 add_executable(dalinira-browser-omnibox-permission-chip-test
   browser/native/tests/omnibox_permission_chip_test.cpp
   browser/native/core/omnibox_permission_chip.cpp)
@@ -1962,6 +2018,10 @@ add_executable(dalinira-browser-session-group-parent-test browser/native/tests/s
 target_link_libraries(dalinira-browser-session-group-parent-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
 add_test(NAME browser-session-group-parent COMMAND dalinira-browser-session-group-parent-test)
 set_tests_properties(browser-session-group-parent PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+add_executable(dalinira-browser-session-container-test browser/native/tests/session_container_test.cpp)
+target_link_libraries(dalinira-browser-session-container-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
+add_test(NAME browser-session-container COMMAND dalinira-browser-session-container-test)
+set_tests_properties(browser-session-container PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
 add_executable(dalinira-browser-side-panel-folders-window-test browser/native/tests/side_panel_folders_window_test.cpp)
 target_link_libraries(dalinira-browser-side-panel-folders-window-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
 add_test(NAME browser-side-panel-folders-window COMMAND dalinira-browser-side-panel-folders-window-test)
@@ -2180,6 +2240,34 @@ set_tests_properties(browser-engine-settings-scope PROPERTIES TIMEOUT 30)
     DALINIRA_FILE_ISOLATION_MEDIA="${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/fixtures/media/vp9_opus_4s.webm")
   add_dependencies(dalinira-browser-gecko-window-test dalinira-gecko-fake-host dalinira-browser-policy dalinira-web-output-dali)
   add_test(NAME browser-gecko-window COMMAND dalinira-browser-gecko-window-test)
+  add_test(NAME browser-gecko-window-containers
+    COMMAND dalinira-browser-gecko-window-test --containers)
+  set_tests_properties(browser-gecko-window-containers PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 60)
+  add_test(NAME browser-gecko-window-tiling
+    COMMAND dalinira-browser-gecko-window-test --tiling)
+  set_tests_properties(browser-gecko-window-tiling PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 60)
+  add_test(NAME browser-gecko-window-print-request
+    COMMAND dalinira-browser-gecko-window-test --print-request)
+  set_tests_properties(browser-gecko-window-print-request PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 60)
+  add_test(NAME browser-gecko-window-tiling-ui
+    COMMAND dalinira-browser-gecko-window-test --tiling-ui)
+  set_tests_properties(browser-gecko-window-tiling-ui PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 60)
+  add_test(NAME browser-gecko-window-workspaces
+    COMMAND dalinira-browser-gecko-window-test --workspaces)
+  set_tests_properties(browser-gecko-window-workspaces PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 60)
+  add_test(NAME browser-gecko-window-workspaces-grid
+    COMMAND dalinira-browser-gecko-window-test --workspaces-grid)
+  set_tests_properties(browser-gecko-window-workspaces-grid PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 60)
+  add_test(NAME browser-gecko-window-workspaces-screenshots
+    COMMAND dalinira-browser-gecko-window-test --workspaces-screenshots)
+  set_tests_properties(browser-gecko-window-workspaces-screenshots PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 600)
   add_test(NAME browser-gecko-web-app-navigation
     COMMAND dalinira-browser-gecko-window-test --web-app-navigation)
   set_tests_properties(browser-gecko-web-app-navigation PROPERTIES
@@ -2672,9 +2760,11 @@ add_executable(dalinira-browser-onboarding-test
   browser/native/onboarding/aurora_wave_background.cpp
   browser/native/onboarding/onboarding_window.cpp
   browser/native/layout/browser_layout.cpp
+  browser/native/layout/theme_art.cpp
   browser/native/layout/theme_catalog.cpp
   browser/native/layout/browser_layout_controller.cpp
   browser/native/layout/browser_side_panel.cpp
+  browser/native/layout/live_glass.cpp
   browser/native/layout/side_panel_quick_access_widget.cpp
   browser/native/layout/side_panel_bookmarks_widget.cpp
   browser/native/core/application_identity.cpp
@@ -2690,10 +2780,13 @@ set_tests_properties(browser-onboarding PROPERTIES
 # The auto-hiding side tab panel's states, without a web engine.
 add_executable(dalinira-browser-side-panel-auto-hide-test
   browser/native/tests/side_panel_auto_hide_test.cpp
+  browser/native/layout/side_panel_icon_strip.cpp
   browser/native/layout/browser_layout.cpp
+  browser/native/layout/theme_art.cpp
   browser/native/layout/theme_catalog.cpp
   browser/native/layout/browser_layout_controller.cpp
   browser/native/layout/browser_side_panel.cpp
+  browser/native/layout/live_glass.cpp
   browser/native/layout/side_panel_quick_access_widget.cpp
   browser/native/layout/side_panel_bookmarks_widget.cpp
   browser/native/core/browser_icons.cpp
@@ -2702,6 +2795,25 @@ add_executable(dalinira-browser-side-panel-auto-hide-test
 target_link_libraries(dalinira-browser-side-panel-auto-hide-test PRIVATE Qt6::Widgets Qt6::Svg)
 add_test(NAME browser-side-panel-auto-hide COMMAND dalinira-browser-side-panel-auto-hide-test)
 set_tests_properties(browser-side-panel-auto-hide PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+
+# The side panel's icon strip (auto-hide, icons while hidden), without a web engine.
+add_executable(dalinira-browser-side-panel-icon-strip-test
+  browser/native/tests/side_panel_icon_strip_test.cpp
+  browser/native/layout/side_panel_icon_strip.cpp
+  browser/native/layout/browser_layout.cpp
+  browser/native/layout/theme_art.cpp
+  browser/native/layout/theme_catalog.cpp
+  browser/native/layout/browser_layout_controller.cpp
+  browser/native/layout/browser_side_panel.cpp
+  browser/native/layout/live_glass.cpp
+  browser/native/layout/side_panel_quick_access_widget.cpp
+  browser/native/layout/side_panel_bookmarks_widget.cpp
+  browser/native/core/browser_icons.cpp
+  browser/native/core/search_engine_definition.cpp
+  browser/native/i18n/language_manager.cpp)
+target_link_libraries(dalinira-browser-side-panel-icon-strip-test PRIVATE Qt6::Widgets Qt6::Svg)
+add_test(NAME browser-side-panel-icon-strip COMMAND dalinira-browser-side-panel-icon-strip-test)
+set_tests_properties(browser-side-panel-icon-strip PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
 
 # The web app window's quick-access button and its preferences, without a
 # web engine.
@@ -2724,7 +2836,9 @@ set_tests_properties(browser-web-app-quick-launcher PROPERTIES ENVIRONMENT "QT_Q
 add_executable(dalinira-browser-mpris-service-test
   browser/native/tests/mpris_service_test.cpp
   browser/native/media/mpris_service.cpp
-  browser/native/media/mpris_service.h)
+  browser/native/media/mpris_service.h
+  browser/native/media/mpris_settings.cpp
+  browser/native/media/mpris_settings.h)
 target_link_libraries(dalinira-browser-mpris-service-test PRIVATE Qt6::Core Qt6::Gui Qt6::DBus)
 add_test(NAME browser-mpris-service COMMAND dalinira-browser-mpris-service-test)
 set_tests_properties(browser-mpris-service PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
@@ -2922,6 +3036,21 @@ add_dependencies(dalinira-browser-performance-settings-test dalinira-browser-pol
 add_test(NAME browser-performance-settings COMMAND dalinira-browser-performance-settings-test)
 set_tests_properties(browser-performance-settings PROPERTIES
   ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
+
+# Settings > Features "DaliNira features": one on/off list of the optional
+# features, both places agreeing, and the card in four languages and two
+# themes (PNGs in DALINIRA_FEATURES_SHOTS_OUT, default features-shots/).
+add_executable(dalinira-browser-settings-features-test
+  ${DALINIRA_BROWSER_FULL_SOURCES}
+  browser/native/tests/settings_features_test.cpp)
+target_link_libraries(dalinira-browser-settings-features-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
+if(DALINIRA_BROWSER_FULL_DEFS)
+  target_compile_definitions(dalinira-browser-settings-features-test PRIVATE ${DALINIRA_BROWSER_FULL_DEFS})
+endif()
+add_dependencies(dalinira-browser-settings-features-test dalinira-browser-policy dalinira-web-output-dali)
+add_test(NAME browser-settings-features COMMAND dalinira-browser-settings-features-test)
+set_tests_properties(browser-settings-features PROPERTIES
+  ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 180)
 
 # The toolbar's extensions area (pinned buttons, puzzle panel, menus) and the
 # Settings > Features switches of DaliNira's own toolbar buttons.
@@ -3532,10 +3661,10 @@ if(NOT DALINIRA_GECKO_TEST_HOOKS)
     browser-gecko-focus-handoff browser-gecko-startup-cancellation-sealed browser-gecko-startup-x11-fixture-sealed
     browser-gecko-navigation-confirmation-unit browser-gecko-audio-boundary-unit browser-gecko-host-package-no-test-hooks
     browser-gecko-password-policy-unit browser-gecko-password-boundary-unit browser-gecko-login-capture-unit
-    browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-media-rules-unit browser-gecko-letterbox-unit browser-gecko-tab-url-unit browser-gecko-host-prefs-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
+    browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-media-rules-unit browser-gecko-letterbox-unit browser-gecko-tab-url-unit browser-gecko-containers-unit browser-gecko-tiling-unit browser-gecko-tiling-protocol browser-gecko-print-request-protocol browser-gecko-window-print-request browser-gecko-window-tiling browser-gecko-window-tiling-ui browser-gecko-host-prefs-unit browser-gecko-pdf-viewer-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
     browser-gecko-runtime-extraction-unit browser-gecko-low-memory-unit browser-gecko-page-thumbnail-unit
     browser-gecko-window browser-gecko-web-app-management browser-gecko-web-app-prompt browser-gecko-web-app-identity-protocol
-    browser-gecko-web-app-navigation browser-gecko-web-app-navigation-protocol
+    browser-gecko-web-app-navigation browser-gecko-web-app-navigation-protocol browser-gecko-containers-protocol browser-gecko-window-containers browser-gecko-window-workspaces browser-gecko-window-workspaces-grid browser-gecko-window-workspaces-screenshots
     browser-gecko-settings-offscreen-check browser-gecko-developer-picker-harness-selftest
     browser-tor-jailed-gecko-session browser-tor-wayland-compositor)
   set(DALINIRA_GECKO_DISABLED_TESTS 0)
@@ -3559,6 +3688,7 @@ set(DALINIRA_PROXY_POLICY_CLIENTS
   browser/native/browser_window.cpp
   browser/native/core/search_suggestion_service.cpp
   browser/native/core/browser_profile_service.cpp
+  browser/native/core/workspace_registry.cpp
   browser/native/downloads/local_media_player_page.cpp
   browser/native/downloads/yt_dlp_update_manager.cpp
   browser/native/downloads/media_download_page.cpp

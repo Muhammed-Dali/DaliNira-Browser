@@ -23,6 +23,7 @@
 // "shortcut" event of that tab, any other key goes to the page, whose title
 // then lists the keys it received ("keys:Ctrl+C,A").
 
+#include <algorithm>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -64,6 +65,7 @@ struct Tab {
   double zoom = 1.0;
   QString findText;   // M3-B6: matches are occurrences in the URL's last segment
   int findCurrent = 0;
+  int userContextId = 0;  // containers-v1
 };
 
 class FakeHost : public QObject {
@@ -83,7 +85,7 @@ class FakeHost : public QObject {
     sessionId_ = randomHex(16);
     QJsonObject hello{{"type", "hello"}, {"protocol", 1}, {"supportedProtocols", QJsonArray{1, 2, 3}},
                       {"sessionId", sessionId_}, {"token", token_}, {"pid", QCoreApplication::applicationPid()}};
-    QJsonArray features;
+    QJsonArray features{QStringLiteral("containers-v1")};
     if (qEnvironmentVariable("DNG_FAKE_NO_CORE_FEATURES") != QLatin1String("1")) features.append(QStringLiteral("core-features-v1"));
     if (qEnvironmentVariable("DNG_FAKE_NO_CONTEXT_MENU") != QLatin1String("1")) features.append(QStringLiteral("context-menu-v1"));
     if (qEnvironmentVariable("DNG_FAKE_NO_LOGIN_FILL") != QLatin1String("1")) features.append(QStringLiteral("login-fill-v1"));
@@ -168,14 +170,20 @@ class FakeHost : public QObject {
     }
   }
 
-  Tab &createTab(const QString &url, const QString &source, const QString &requestId, const QString &opener = {}) {
+  Tab &createTab(const QString &url, const QString &source, const QString &requestId, const QString &opener = {},
+                 int userContextId = 0) {
     Tab tab;
     tab.id = QStringLiteral("tab-") + randomHex(16);
     tab.documentId = randomHex(8);
+    // containers-v1: a page-opened tab inherits its opener's container; an
+    // unknown (deleted) container opens as none.
+    tab.userContextId = opener.isEmpty() ? (isContainer(userContextId) ? userContextId : 0)
+                                         : tabs_.value(opener).userContextId;
     order_.append(tab.id);
     tabs_.insert(tab.id, tab);
     QJsonObject created{{"type", "tab-created"}, {"tabId", tab.id}, {"url", tab.url}, {"title", ""},
-                        {"loading", false}, {"active", false}, {"source", source}};
+                        {"loading", false}, {"active", false}, {"source", source},
+                        {"userContextId", tab.userContextId}};
     if (!requestId.isEmpty()) created.insert(QStringLiteral("requestId"), requestId);
     if (!opener.isEmpty()) created.insert(QStringLiteral("openerTabId"), opener);
     send(created);
@@ -255,13 +263,15 @@ class FakeHost : public QObject {
     if (type == QLatin1String("create_tab")) {
       if (message.value("url") == QLatin1String("http://fake.test/dirty-late-creation")) {
         QTimer::singleShot(50, this, [this, message] {
-          Tab &tab = createTab(message.value("url").toString(), QStringLiteral("embedder"), message.value("requestId").toString());
+          Tab &tab = createTab(message.value("url").toString(), QStringLiteral("embedder"), message.value("requestId").toString(),
+                               {}, message.value("userContextId").toInt(0));
           ack(message, tab.id);
         });
         return;
       }
       Tab &tab = createTab(message.value(QStringLiteral("url")).toString(), QStringLiteral("embedder"),
-                           message.value(QStringLiteral("requestId")).toString());
+                           message.value(QStringLiteral("requestId")).toString(), {},
+                           message.value(QStringLiteral("userContextId")).toInt(0));
       ack(message, tab.id);
       if (message.value(QStringLiteral("activate")).toBool(true)) activate(tab.id);
     } else if (type == QLatin1String("activate_tab")) {
@@ -383,6 +393,9 @@ class FakeHost : public QObject {
       send({{"type", "tab-closed"}, {"tabId", tabId}});
       if (order_.isEmpty()) activate(createTab({}, QStringLiteral("embedder"), {}).id);
       else if (active_ == tabId) activate(order_.last());
+    } else if (type == QLatin1String("containers_sync") || type == QLatin1String("container_create") ||
+               type == QLatin1String("container_update") || type == QLatin1String("container_remove")) {
+      containerRequest(message);
     } else if (type == QLatin1String("set_shortcuts")) {
       const QJsonValue list = message.value(QStringLiteral("shortcuts"));
       if (!list.isArray() || list.toArray().size() > 256) return error(message, QStringLiteral("invalid-argument"));
@@ -527,6 +540,79 @@ class FakeHost : public QObject {
   QString sessionId_;
   QString active_;
   QHash<QString, Tab> tabs_;
+  // containers-v1 as the real host (DaliNiraContainers.sys.mjs): Firefox's
+  // default identities until containers_sync reshapes them once.
+  struct Identity { int id; QString name; QString color; QString icon; bool firefoxDefault; };
+  QList<Identity> identities_{{1, "Personal", "blue", "fingerprint", true}, {2, "Work", "orange", "briefcase", true},
+                              {3, "Banking", "green", "dollar", true}, {4, "Shopping", "pink", "cart", true}};
+  int lastIdentity_ = 5;  // 5 is Firefox's private thumbnail identity
+  bool identityDefaultsApplied_ = false;
+  bool isContainer(int id) const {
+    return std::any_of(identities_.begin(), identities_.end(), [id](const Identity &i) { return i.id == id; });
+  }
+  static QJsonObject identityJson(const Identity &i) {
+    return {{"userContextId", i.id}, {"name", i.name}, {"color", i.color}, {"icon", i.icon}};
+  }
+  QJsonArray identitiesJson() const {
+    QJsonArray out;
+    for (const Identity &i : identities_) out.append(identityJson(i));
+    return out;
+  }
+  static bool validIdentityFields(const QJsonObject &m) {
+    static const QStringList colors{"blue", "turquoise", "green", "yellow", "orange", "red", "pink", "purple", "toolbar"};
+    static const QStringList icons{"fingerprint", "briefcase", "dollar", "cart", "vacation", "gift", "food", "fruit",
+                                   "pet", "tree", "chill", "circle", "fence"};
+    const QString name = m.value("name").toString().trimmed();
+    return m.value("name").isString() && !name.isEmpty() && name.size() <= 64 &&
+           colors.contains(m.value("color").toString()) && icons.contains(m.value("icon").toString());
+  }
+  void containersChanged() { send({{"type", "containers-changed"}, {"containers", identitiesJson()}}); }
+  void containerRequest(const QJsonObject &message) {
+    const QString type = message.value("type").toString();
+    const auto reply = [&](const QJsonObject &data) {
+      send({{"type", "ack"}, {"command", type}, {"requestId", message.value("requestId")}, {"data", data}});
+    };
+    if (type == QLatin1String("containers_sync")) {
+      const QJsonArray defaults = message.value("defaults").toArray();
+      if (defaults.size() != 2 || !validIdentityFields(defaults.at(0).toObject()) || !validIdentityFields(defaults.at(1).toObject()))
+        return error(message, QStringLiteral("invalid-argument"));
+      if (!identityDefaultsApplied_) {
+        identityDefaultsApplied_ = true;
+        for (int n = 0; n < 2; ++n)
+          for (Identity &i : identities_)
+            if (i.id == n + 1) {
+              const QJsonObject d = defaults.at(n).toObject();
+              i = {i.id, d.value("name").toString().trimmed(), d.value("color").toString(), d.value("icon").toString(), false};
+            }
+        identities_.removeIf([](const Identity &i) { return (i.id == 3 || i.id == 4) && i.firefoxDefault; });
+      }
+      return reply({{"containers", identitiesJson()}});
+    }
+    if (type == QLatin1String("container_create")) {
+      if (!validIdentityFields(message)) return error(message, QStringLiteral("invalid-argument"));
+      const Identity made{++lastIdentity_, message.value("name").toString().trimmed(), message.value("color").toString(),
+                          message.value("icon").toString(), false};
+      identities_.append(made);
+      reply({{"container", identityJson(made)}});
+      return containersChanged();
+    }
+    const int id = message.value("userContextId").toInt(-1);
+    if (id <= 0 || !isContainer(id)) return error(message, QStringLiteral("not-found"));
+    if (type == QLatin1String("container_update")) {
+      if (!validIdentityFields(message)) return error(message, QStringLiteral("invalid-argument"));
+      for (Identity &i : identities_)
+        if (i.id == id) i = {id, message.value("name").toString().trimmed(), message.value("color").toString(),
+                             message.value("icon").toString(), false};
+      for (const Identity &i : identities_)
+        if (i.id == id) reply({{"container", identityJson(i)}});
+      return containersChanged();
+    }
+    if (std::any_of(tabs_.begin(), tabs_.end(), [id](const Tab &t) { return t.userContextId == id; }))
+      return error(message, QStringLiteral("container-in-use"));
+    identities_.removeIf([id](const Identity &i) { return i.id == id; });
+    reply({});
+    containersChanged();
+  }
   QStringList order_;
   QSet<QString> shortcuts_;
   QSet<QString> closeFaults_;

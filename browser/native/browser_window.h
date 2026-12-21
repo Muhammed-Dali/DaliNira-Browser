@@ -50,6 +50,10 @@ namespace dalinira::core {
 class INavigationCandidateProvider;
 }
 
+namespace dalinira::tiling {
+class TileController;
+}
+
 namespace dalinira::desktop_tabs {
 class FindBarWidget;
 }
@@ -73,6 +77,7 @@ class BookmarkBarController;
 class BrowserLayoutController;
 class BrowserSidePanel;
 class BrowserSidePanelController;
+class SidePanelIconStrip;
 class ExtensionsToolbar;
 class NavigationControlsController;
 struct SidePanelQuickAccessItem;
@@ -91,6 +96,7 @@ enum class BrowserLayoutMode;
 #include "downloads/local_media_routing.h"
 #include "downloads/media_platform_registry.h"
 #include "engine/engine_capabilities.h"
+#include "layout/live_glass.h"
 #include "eq/eq_preset_page.h"
 #include "eq/eq_preset_repository.h"
 #include "passwords/lang_password_page.h"
@@ -104,6 +110,8 @@ enum class BrowserLayoutMode;
 #include "translate/translate_bubble_popup.h"
 #include "site_permission_prompt_bubble.h"
 #include "media_permission_prompt_bubble.h"
+#include "engine/gecko/container_registry.h"
+#include "core/workspace_registry.h"
 #include "site_controls_bubble.h"
 #include "tor/tor_browser_service.h"
 #include "tor/tor_ui_widgets.h"
@@ -190,6 +198,9 @@ struct BrowserTabInfo {
   // Saved site represented by this live tab in the sidebar (independent of
   // the current URL, which can navigate within/away from that site).
   QUrl quickAccessUrl;
+  // The tab's workspace (null = the first one); only the active workspace's
+  // tabs are shown while workspaces are on.
+  QUuid workspaceId;
   bool translationOffered = false;
   // The current page's own favicon reached the tab (reset per load).
   bool pageIconReported = false;
@@ -239,9 +250,60 @@ public:
   // Tab management
   // activate=false opens a background tab: the current tab stays selected,
   // visible and focused (the link menu's "Open link in new tab").
+  // containerId > 0 opens the page in that container (separate cookies and
+  // site data, for the tab's life); 0 = no container.
   int addNewTab(const QUrl &url = QUrl(QStringLiteral("dalinira://newtab/")),
                 int insertIndex = -1, bool initiallyPinned = false,
-                const QString &initialTitle = QString{}, bool activate = true);
+                const QString &initialTitle = QString{}, bool activate = true,
+                int containerId = kWorkspaceDefaultContainer);
+  // Split view (tab tiling): whether a new tile can open beside `source` (a
+  // tab's view; null = the current tab): tiling is available in this window,
+  // the tab is a web page tab (not internal, not Tor) and its group has room.
+  bool canOpenInNewTile(const dalinira::engine::EngineView *source = nullptr) const;
+  // Opens `url` in a new tile beside the current tab (or in the shown group),
+  // activating it. False when it cannot tile; a tab created before the tiling
+  // was refused stays open as a normal background tab.
+  bool openUrlInNewTile(const QUrl &url, int containerId = kWorkspaceDefaultContainer);
+  // The tab's container (0 = none, internal pages and Tor tabs included).
+  int tabContainerId(int index) const;
+  // Workspaces (Zen model): every tab stays in the window, only the active
+  // workspace's tabs are shown. Off, or in a private / web-app window: all
+  // tabs shown, workspaces ignored.
+  // addNewTab's default container: the active workspace's (0 when off); an
+  // explicit container (an opener's, a saved one) is kept as given.
+  static constexpr int kWorkspaceDefaultContainer = -1;
+  bool workspacesActive() const;
+  QUuid activeWorkspace() const;  // null when workspaces are not active
+  void switchWorkspace(const QUuid &id);
+  QUuid tabWorkspace(int index) const;
+  bool tabVisibleInWorkspace(int index) const;
+  // The workspace of a folder: its first tab's (a folder's tabs share one).
+  QUuid groupWorkspace(const QUuid &groupId) const;
+  // "Alana taşı". Keeping the container moves the tab itself (it leaves its
+  // folder; a saved site goes with it); reopening opens the same page anew in
+  // the target's default container and leaves this tab. False when nothing
+  // moved (workspaces off, unknown target, already there).
+  bool moveTabToWorkspace(uint64_t tabId, const QUuid &target, bool reopenInTargetContainer);
+  // A whole folder: keeping the containers moves every tab (the folder goes
+  // along); reopening opens the pages anew in the target's container inside
+  // a copy folder and leaves the original. False when nothing moved.
+  bool moveGroupToWorkspace(const QUuid &groupId, const QUuid &target, bool reopenInTargetContainer);
+  // The menu path: asks once when a tab is in another container.
+  void moveGroupToWorkspaceInteractively(const QUuid &groupId, const QUuid &target);
+  // The next tab the user can see, step +1 / -1 from the given index,
+  // wrapping; -1 if none. All tabs while workspaces are off.
+  int nextVisibleTab(int from, int step) const;
+  // A workspace button's menu: rename, default container, delete, settings.
+  void showWorkspaceMenu(const QUuid &id, const QPoint &globalPos);
+  // "+" / "Yeni çalışma alanı…": asks a name, then switches to it.
+  void createWorkspaceInteractively();
+  // Container marks (tab strip line, side panel bar) from the container list.
+  void refreshContainerMarks();
+  // Closes the container's tabs at once (no leave prompt, not remembered).
+  void closeTabsInContainer(int id);
+  static void deleteContainerEverywhere(int id, QPointer<BrowserProfileService> profile, std::function<void(bool)> done);
+  // "Duplicate": the same address in the same container, right after it.
+  int duplicateTab(int index);
   // Opens a new tab using the user's configured New Tab preference
   // (DaliNira Home, Blank Page, or Custom URL).
   int openConfiguredNewTab(int insertIndex = -1);
@@ -403,6 +465,11 @@ public:
   void showFindBar();
   void hideFindBar();
   void printCurrentPage();
+  // A page's own print request (window.print(), the PDF viewer's print
+  // button): the print dialog for the shown tab, never a second one.
+  void onPagePrintRequested(dalinira::engine::EngineView *view);
+  // Tests only: called instead of the print dialog.
+  void setPrintDialogForTesting(std::function<void()> dialog) { printDialogForTesting_ = std::move(dialog); }
   void printCurrentPageToPdf();
   void captureVisiblePage();
   void showReaderMode();
@@ -412,6 +479,8 @@ public:
   void setPageFullScreen(bool on, QWidget *owner = nullptr);
 
   dalinira::desktop_tabs::TabStripWidget *tabStrip() const { return tabStrip_; }
+  // Tab tiling: this window's tile groups.
+  dalinira::tiling::TileController *tileController() const { return tiles_; }
   // Height of the window-wide title-drag strip: the classic tab strip row; 0
   // in side-panel layouts (no strip above the page) and while it is hidden.
   int titleDragZoneHeight() const;
@@ -427,6 +496,9 @@ public:
   const BrowserTabInfo &tabInfo(int index) const { return tabs_[index]; }
   const QVector<BrowserTabInfo> &allTabs() const { return tabs_; }
   dalinira::engine::EngineView *currentEngineView() const;
+  // Live glass source for a glass surface over the page (side panel, window
+  // controls strip: one slot each). Only the presented page has a sample.
+  dalinira::layout::LiveGlass::Source liveGlassSource(int slot) const;
   // Whether the current tab's engine implements `capability`. Shared UI
   // disables or hides an action the engine lacks instead of doing nothing.
   bool currentEngineSupports(dalinira::engine::EngineCapability capability) const;
@@ -442,6 +514,8 @@ public:
   // policy change (coalesces the shield's and the automatic reload request).
   void scheduleProtectionReload();
   bool protectionReloadPending_ = false;
+  bool printDialogOpen_ = false;
+  std::function<void()> printDialogForTesting_;
   QPointer<QMenu> activeContentContextMenu_;
   // What "Save page as" needs: PageSave, or PrintToPdf on engines where it
   // saves a PDF instead (saveCurrentPage).
@@ -584,6 +658,22 @@ public:
   void refreshSidePanelBookmarks();
   void activateQuickAccessSite(const QUrl &url);
   QUrl currentQuickAccessSite() const;
+  // "Gösterildiği alanlar ▸" for a saved site: one checkable item per
+  // workspace (only while workspaces are on).
+  void addSavedSiteWorkspacesMenu(QMenu *menu, const QUrl &site);
+  // "Izgaraya kaydet": the tab's page becomes a saved site of this
+  // workspace's grid (untagged while workspaces are off), owned by the tab.
+  bool saveTabToGrid(uint64_t tabId);
+  // "Izgaradan kaldır": out of this workspace's grid (the last grid removes
+  // the site); the tab stays open.
+  bool removeTabFromGrid(uint64_t tabId);
+  bool canSaveTabToGrid(int index) const;
+  // A container's name for dialogs and menus: 0 is "Kutusuz"; an id the
+  // engine has not listed yet is "Kutu N", never "Kutusuz".
+  QString containerDisplayName(int containerId) const;
+  // The saved sites of the active workspace's grid (all of them while
+  // workspaces are off).
+  QList<BrowserProfileService::QuickAccessItem> savedSitesHere() const;
   // Feeds the side panel's auto-hide: New Tab active, active tab loading.
   void updateSidePanelAutoHide();
   // The docked panel's glass shows the active New Tab page's background.
@@ -595,10 +685,21 @@ public:
   static void applySidePanelAutoHideToAllWindows(bool enabled);
   // The "Bookmarks in the side panel" preference, applied to every window.
   static void applySidePanelBookmarksToAllWindows(bool visible);
+  // The "Show icons while hidden" preference, applied to every window.
+  static void applySidePanelIconStripToAllWindows(bool enabled);
+  // The "Translucent side panel", wallpaper-glass, opacity & blur preferences.
+  static void applySidePanelTranslucencyToAllWindows(bool enabled);
+  static void applySidePanelWallpaperGlassToAllWindows(bool enabled);
+  static void applySidePanelOpacityToAllWindows(int percent);
+  static void applySidePanelBlurToAllWindows(int percent);
+  // The "Single-row compact top bar" preference (Classic mode only), applied to every window.
+  static void applyCompactTopBarToAllWindows(bool enabled);
   // Back/forward/reload/add-site/main menu: the side panel's top bar in side
-  // layouts, the toolbar in the classic layout (never both).
+  // layouts, the toolbar (or compact top bar) in the classic layout (never both).
   void placeNavigationControls(bool inSidePanel);
   bool navigationInSidePanel() const;
+  bool isCompactTopBarActive() const;
+  dalinira::layout::NavigationControlsController *navigationControls() const { return navigationControls_; }
   dalinira::layout::BrowserLayoutController *layoutController() const { return layoutController_; }
   QIcon tabIconForRecord(const BrowserTabInfo &info) const;
 
@@ -649,6 +750,36 @@ public:
   QUrl tabActionUrl(int index) const;
   void updateExtensionAction();
   void connectExtensionUpdateNotices();
+  void connectContainerRegistry();
+  dalinira::core::WorkspaceRegistry *workspaceRegistry() const;
+  void connectWorkspaceRegistry();
+  void applyWorkspaceVisibility();
+  void refreshWorkspaceUi();
+  void handleWorkspaceRemoved(const QUuid &id, const QUuid &fallback);
+  QToolButton *workspaceButton_ = nullptr;
+  int workspaceDefaultContainer() const;
+  int workspaceDefaultContainer(const QUuid &workspaceId) const;
+  // The menu path: moves at once when the containers match, else asks.
+  void moveTabToWorkspaceInteractively(uint64_t tabId, const QUuid &target);
+  // The folder popup's "Alana taşı": the other workspaces, at the cursor.
+  // globalPos null = at the cursor.
+  void showGroupMoveToWorkspaceMenu(const QUuid &groupId, const QPoint &globalPos = QPoint());
+  // A saved site's owner tab at `index`, re-tagged from `source` to `target`:
+  // the site follows it, or (the target showed it already, as checked
+  // before the re-tag) the tab drops its binding.
+  bool targetShowsSavedSite(int index, const QUuid &target) const;
+  void carrySavedSite(int index, const QUuid &source, const QUuid &target, bool targetShowsSite);
+  // After a tab left for another workspace: shows a tab of this one instead.
+  void replaceHiddenCurrentTab();
+  // Whether a saved site is in that workspace's grid (deleted workspaces do
+  // not count; with none left it is the first workspace's).
+  bool savedSiteShownIn(const BrowserProfileService::QuickAccessItem &item, const QUuid &workspace) const;
+  QUuid activeWorkspace_;
+  QHash<QUuid, uint64_t> lastActiveTabByWorkspace_;  // the tab to return to
+  void applyContainerMark(int index);
+  bool containerMenusAvailable(int index) const;
+  void addContainerChoices(QMenu *menu, int exceptId, const std::function<void(int)> &open);
+  std::optional<dalinira::engine::ContainerInfo> tabContainer(int index) const;
   bool answersExtensionNotice(const QString &tabId) const;
   void showExtensionInstallRequest(QPointer<dalinira::engine::GeckoSession> session,
                                    const dalinira::engine::ExtensionInstallRequest &request);
@@ -694,6 +825,7 @@ private:
   void setupUi();
   void setupBrowserShortcuts();
   void applyShortcutBindings();
+  void updateWorkspaceShortcuts();
   void refreshShortcutHints();
   QString shortcutTooltip(const QString &labelKey, const QString &actionId) const;
   void setupStyle();
@@ -743,7 +875,7 @@ private:
 
   // Web app window (openWebAppWindow).
   int addPageTab(const QUrl &url, int insertIndex, bool initiallyPinned, const QString &initialTitle,
-                 bool activate, const dalinira::core::InstalledWebApp *app);
+                 bool activate, const dalinira::core::InstalledWebApp *app, int containerId = 0);
   bool activateWebAppPlatform(const dalinira::core::InstalledWebApp &app, const QUrl &page = {});
   void updateWebAppMediaFocus(const BrowserTabInfo &active);
   const BrowserTabInfo *activeWebAppTab() const;
@@ -875,10 +1007,18 @@ private:
   QWidget *bodyContainer_ = nullptr;
   QBoxLayout *bodyLayout_ = nullptr;
   dalinira::layout::BrowserSidePanel *sidePanel_ = nullptr;
+  dalinira::layout::SidePanelIconStrip *iconStrip_ = nullptr;
   dalinira::layout::BrowserSidePanelController *sidePanelController_ = nullptr;
   dalinira::layout::NavigationControlsController *navigationControls_ = nullptr;
   dalinira::layout::BrowserLayoutController *layoutController_ = nullptr;
   QStackedWidget *pageStack_ = nullptr;
+  dalinira::tiling::TileController *tiles_ = nullptr;
+  void createTileController();
+  void syncTilingChrome();
+  void addTileLayoutActions(QMenu *menu, const QUuid &groupId);
+  void showNewTabButtonContextMenu(const QPoint &globalPos);
+  bool openNewTiledTab();
+  QToolButton *tileButton_ = nullptr;
 
 
   // Feature buttons in navBar_

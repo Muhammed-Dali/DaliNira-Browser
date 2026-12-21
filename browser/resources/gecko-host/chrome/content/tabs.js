@@ -6,6 +6,59 @@ const DngTabs = (() => {
   const ID = /^tab-[0-9a-f]{32}$/;
   let activeId = null;  // the tab the embedder last selected, in any display window
   let quitting = false;
+  // containers-v1: DaliNira names a tab's container (Gecko user context) at
+  // creation; the tab keeps it for life (wake, recovery, window moves).
+  const Containers = ChromeUtils.importESModule("chrome://dng/content/DaliNiraContainers.sys.mjs");
+  const Tiling = ChromeUtils.importESModule("chrome://dng/content/DaliNiraTiling.sys.mjs");
+  let containersEnabled = false;
+  let identityObserver = null;
+  // Gecko's container list (containers.json in this profile).
+  function identities() {
+    return ChromeUtils.importESModule("resource://gre/modules/ContextualIdentityService.sys.mjs").ContextualIdentityService;
+  }
+  function negotiate(features) {
+    containersEnabled = Array.isArray(features) && features.includes(Containers.CONTAINERS_FEATURE);
+    if (!containersEnabled || identityObserver) return;
+    // Any change (Settings in another window, a future extension API) reaches
+    // the browser as one event per task tick.
+    let queued = false;
+    identityObserver = () => {
+      if (queued) return;
+      queued = true;
+      Services.tm.dispatchToMainThread(() => {
+        queued = false;
+        if (containersEnabled) DngIpc.send("containers-changed", { containers: Containers.publicContainers(identities()) });
+      });
+    };
+    for (const topic of ["contextual-identity-created", "contextual-identity-updated", "contextual-identity-deleted"])
+      Services.obs.addObserver(identityObserver, topic);
+  }
+  function containerRequest(msg) {
+    const cis = identities();
+    const fields = m => ({ name: m.name, color: m.color, icon: m.icon });
+    const one = id => Containers.publicContainers(cis).find(c => c.userContextId === id);
+    if (msg.type === "containers_sync") {
+      if (!Array.isArray(msg.defaults) || msg.defaults.length !== 2 || !msg.defaults.every(Containers.validContainerFields))
+        throw new Error("invalid-argument");
+      Containers.ensureDefaults(cis, Services.prefs, msg.defaults);
+      return { containers: Containers.publicContainers(cis) };
+    }
+    if (msg.type === "container_create") {
+      if (!Containers.validContainerFields(fields(msg))) throw new Error("invalid-argument");
+      return { container: one(cis.create(msg.name.trim(), msg.icon, msg.color).userContextId) };
+    }
+    if (!Containers.isPublicContainer(cis, msg.userContextId)) throw new Error("not-found");
+    if (msg.type === "container_update") {
+      if (!Containers.validContainerFields(fields(msg))) throw new Error("invalid-argument");
+      cis.update(msg.userContextId, msg.name.trim(), msg.icon, msg.color);
+      return { container: one(msg.userContextId) };
+    }
+    // Removing deletes the container's site data (Gecko does it); its tabs
+    // are closed by the browser first.
+    if ([...tabs.values()].some(t => t.userContextId === msg.userContextId)) throw new Error("container-in-use");
+    cis.remove(msg.userContextId);
+    return {};
+  }
 
   // <dng-test-hooks>
   let uboActorRegistered = false;
@@ -45,29 +98,171 @@ const DngTabs = (() => {
   function summary(t) {
     const s = pageState(t.browser);
     return { tabId: t.id, url: (s.uri || "").slice(0, 512),
-      title: s.title.slice(0, 128), loading: !!s.loading, active: isActive(t), ...windowOf(t.display) };
+      title: s.title.slice(0, 128), loading: !!s.loading, active: isActive(t), ...windowOf(t.display),
+      ...(containersEnabled ? { userContextId: t.userContextId || 0 } : {}) };
   }
   function list(requestId) {
     notify("tabs-list", { tabs: [...tabs.values()].map(summary), activeTabId: activeId,
       ...(requestId ? { requestId } : {}) });
   }
+  // Tab tiling (tiling-v1): display.tiling = Map(tabId -> rect) while 2-4
+  // of the display's tabs are shown at once; null otherwise.
+  function tiledIn(display, t) { return !!display?.tiling && display.tiling.has(t.id); }
+  function placeBrowser(t) {
+    const rect = t.display?.tiling?.get(t.id);
+    const s = t.browser.style;
+    if (rect) {
+      t.display.stack.style.position = "relative";
+      s.position = "absolute";
+      s.left = rect.x + "px";
+      s.top = rect.y + "px";
+      s.width = rect.width + "px";
+      s.height = rect.height + "px";
+    } else {
+      for (const p of ["position", "left", "top", "width", "height"]) s.removeProperty(p);
+    }
+  }
+  function showTiled(t) {
+    placeBrowser(t);
+    t.presented = true;
+    t.browser.style.visibility = "visible";
+    t.browser.preserveLayers(true);
+    t.browser.docShellIsActive = true;
+  }
+  // Back to one page: every browser at full size, only the active one shown.
+  function clearTiling(display) {
+    if (!display.tiling) return;
+    display.tiling = null;
+    syncSleepingTiles(display);
+    display.stack.style.removeProperty("position");
+    for (const item of tabs.values()) {
+      if (item.display !== display || !item.browser) continue;
+      placeBrowser(item);
+      if (item.id === display.activeTabId) continue;
+      item.presented = false;
+      item.browser.style.visibility = "hidden";
+      item.browser.preserveLayers(false);
+      item.browser.docShellIsActive = false;
+    }
+  }
+  // A tab leaving its display (closed or moved) leaves its tiling; fewer
+  // than two left ends it. DaliNira re-sends the layout it wants.
+  function untile(t) {
+    const display = t.display;
+    if (!tiledIn(display, t)) return;
+    display.tiling.delete(t.id);
+    if (display.tiling.size < 2) clearTiling(display);
+    else syncSleepingTiles(display);
+  }
+  // A click (focus) in a tiled page that is not the display's active tab:
+  // DaliNira makes it the active one.
+  function watchTileFocus(display) {
+    if (display.tileFocusWatched) return;
+    display.tileFocusWatched = true;
+    display.window.addEventListener("focus", event => {
+      const browser = event.target;
+      if (!display.tiling || browser?.localName !== "browser") return;
+      for (const t of tabs.values()) {
+        if (t.browser !== browser || t.display !== display) continue;
+        if (tiledIn(display, t) && display.activeTabId !== t.id) ipcTabSend(t, "tile-focus", windowOf(display));
+        return;
+      }
+    }, true);
+  }
+  // A fully slept (discarded) tile has no page: its slot shows a surface
+  // with the tab's title and DaliNira's text; a click focuses the pane, and
+  // DaliNira's activation wakes it. Called whenever tiles, focus or sleep change.
+  function syncSleepingTiles(display) {
+    if (!display) return;
+    const surfaces = display.sleepingTiles || (display.sleepingTiles = new Map());
+    const wanted = new Set();
+    for (const t of tabs.values()) {
+      if (t.display !== display || !tiledIn(display, t)) continue;
+      if (!(t.lifecycleDiscarded && t.id !== display.activeTabId)) continue;
+      wanted.add(t.id);
+      const rect = display.tiling.get(t.id);
+      let surface = surfaces.get(t.id);
+      if (!surface) {
+        const doc = display.window.document;
+        surface = doc.createElementNS("http://www.w3.org/1999/xhtml", "div");
+        surface.className = "dng-sleeping-tile";
+        surface.style.cssText = "position:absolute;box-sizing:border-box;display:flex;flex-direction:column;" +
+          "align-items:center;justify-content:center;gap:8px;padding:16px;cursor:pointer;text-align:center;" +
+          "background:#202124;color:#e8eaed;font:14px sans-serif;z-index:1;";
+        const title = doc.createElementNS("http://www.w3.org/1999/xhtml", "div");
+        title.style.cssText = "font-weight:600;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+        const text = doc.createElementNS("http://www.w3.org/1999/xhtml", "div");
+        text.style.cssText = "opacity:0.75;";
+        surface.append(title, text);
+        surface.addEventListener("mousedown", event => {
+          event.preventDefault();
+          if (tabs.get(t.id) === t && tiledIn(display, t) && display.activeTabId !== t.id)
+            ipcTabSend(t, "tile-focus", windowOf(display));
+        });
+        display.stack.style.position = "relative";
+        display.stack.appendChild(surface);
+        surfaces.set(t.id, surface);
+      }
+      surface.style.left = rect.x + "px";
+      surface.style.top = rect.y + "px";
+      surface.style.width = rect.width + "px";
+      surface.style.height = rect.height + "px";
+      const page = pageState(t.browser);
+      surface.firstChild.textContent = (page.title || page.uri || t.lastUrl || "").slice(0, 128);
+      surface.lastChild.textContent = display.sleepLabel || Tiling.SLEEP_LABEL_FALLBACK;
+    }
+    for (const [id, surface] of surfaces) {
+      if (wanted.has(id)) continue;
+      surface.remove();
+      surfaces.delete(id);
+    }
+  }
+  function setTiling(msg) {
+    const display = DngDisplays.byId(msg.windowId);
+    if (!display) throw new Error("unknown-window");
+    const ids = [...tabs.values()].filter(t => t.display === display).map(t => t.id);
+    const r = Tiling.validateTiling(msg, ids, { width: display.window.innerWidth, height: display.window.innerHeight });
+    if (!r.ok) throw new Error(r.error);
+    if (!r.tiles.length) {
+      clearTiling(display);
+      activate(msg.activeTabId);
+      return;
+    }
+    display.tiling = new Map(r.tiles.map(tile => [tile.tabId, tile]));
+    display.sleepLabel = Tiling.sleepLabelOf(msg);
+    watchTileFocus(display);
+    // A frozen tab in a tile resumes (the active one wakes in activate); a
+    // fully slept one keeps sleeping behind its surface until it is clicked.
+    for (const tile of r.tiles) {
+      const t = tabs.get(tile.tabId);
+      if (!t.lifecycleFrozen || t.id === msg.activeTabId) continue;
+      DngLifecycle.resume(t).then(() => {
+        if (tabs.get(t.id) === t && tiledIn(t.display, t)) showTiled(t);
+      }).catch(e => dump("DNG-TILING resume " + e + "\n"));
+    }
+    activate(msg.activeTabId);
+  }
   // Selects a tab within its own display window; other displays keep theirs.
+  // In a tiled display a tiled tab only becomes the active one (the other
+  // tiles stay shown); any other tab ends the tiling.
   function activate(id) {
     const t = tabs.get(id);
     if (!t) return false;
+    if (t.display?.tiling && !tiledIn(t.display, t)) clearTiling(t.display);
     DngFullscreen.activation(t);
     if (t.lifecycleDiscarded) {
       activeId = id;
       t.display.activeTabId = id;
       t.presented = true;
       for (const item of tabs.values()) {
-        if (item === t || item.display !== t.display || item.lifecycleDiscarded) continue;
+        if (item === t || item.display !== t.display || item.lifecycleDiscarded || tiledIn(t.display, item)) continue;
         item.presented = false;
         item.browser.style.visibility = "hidden";
         item.browser.preserveLayers(false);
         item.browser.docShellIsActive = false;
         item.browser.removeAttribute("primary");
       }
+      syncSleepingTiles(t.display);
       DngLifecycle.resume(t).then(() => {
         if (tabs.get(id) === t && t.display.activeTabId === id) activate(id);
       }).catch(e => ipcTabSend(t, "load-error", { error: "restore-failed", url: t.lastUrl }));
@@ -80,13 +275,17 @@ const DngTabs = (() => {
     for (const item of tabs.values()) {
       if (item.display !== t.display) continue;
       const selected = item === t;
-      item.presented = selected;
-      item.browser.style.visibility = selected ? "visible" : "hidden";
-      item.browser.preserveLayers(selected);
-      item.browser.docShellIsActive = selected;
+      // A sleeping tile is shown once it woke (setTiling).
+      const shown = selected || (tiledIn(t.display, item) && !item.lifecycleDiscarded);
+      placeBrowser(item);
+      item.presented = shown;
+      item.browser.style.visibility = shown ? "visible" : "hidden";
+      item.browser.preserveLayers(shown);
+      item.browser.docShellIsActive = shown;
       if (selected) item.browser.setAttribute("primary", "true");
       else item.browser.removeAttribute("primary");
     }
+    syncSleepingTiles(t.display);
     gBrowser = t.browser;
     gLastUrl = t.lastUrl;
     gLastState = "";
@@ -108,8 +307,13 @@ const DngTabs = (() => {
       // browser actions) reads a native tab's browser as linkedBrowser.
       get linkedBrowser() { return this.browser; },
       progress: { phase: "stop", value: 1, ok: true, status: "0x0" },
-      progressObjects: new Set(), listener: null, recovering: false, crashed: false, pendingWebLoad: false };
-    t.browser = createBrowser(url, { ...options, display });
+      progressObjects: new Set(), listener: null, recovering: false, crashed: false, pendingWebLoad: false,
+      // Fixed for the tab's life: every later <browser> for it (wake,
+      // recovery) reuses it. A page-opened tab inherits its opener's.
+      // A deleted or unknown container (an old session) opens as none.
+      userContextId: containersEnabled && Containers.isPublicContainer(identities(), Number(options.userContextId))
+        ? Number(options.userContextId) : 0 };
+    t.browser = createBrowser(url, { ...options, display, userContextId: t.userContextId });
     tabs.set(id, t);
     DaliNiraHostRegistry.notifyTabCreated(t);
     DngMediaControl.observeTab(t);
@@ -173,6 +377,7 @@ const DngTabs = (() => {
     DngDrm.retire(t);
     DngMediaControl.retire(t);
     DngNetwork.retire(t);
+    untile(t);
     tabs.delete(t.id); // Cancels polling/recovery before destroying the frame.
   }
   // A display window went away without close_window: its browsers went with
@@ -292,6 +497,7 @@ const DngTabs = (() => {
         placeholder.permanentKey = before.key;
         browser.permanentKey = new (Cu.getGlobalForObject(Services).Object)();
         t.browser = placeholder;
+        untile(t);
         t.display = target;
         hookBrowser(placeholder);
         attachProgressListener(placeholder, t);
@@ -408,7 +614,7 @@ const DngTabs = (() => {
       if (typeof msg.requestId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(msg.requestId))
         throw new Error("invalid-argument");
       const schemas = {
-        create_tab: ["url", "activate", ...(DngPageOperations.audioEnabled ? ["audioBootstrap"] : []), ...(DngDisplays.enabled ? ["windowId"] : [])], close_tab: ["tabId", ...(msg.protocol === 3 ? ["discard", "documentId"] : [])], activate_tab: ["tabId"],
+        create_tab: ["url", "activate", ...(containersEnabled ? ["userContextId"] : []), ...(DngPageOperations.audioEnabled ? ["audioBootstrap"] : []), ...(DngDisplays.enabled ? ["windowId"] : [])], close_tab: ["tabId", ...(msg.protocol === 3 ? ["discard", "documentId"] : [])], activate_tab: ["tabId"],
         load_url: ["tabId", "url", "documentId", "discard"], back: ["tabId", "documentId", "discard"], forward: ["tabId", "documentId", "discard"],
         reload: ["tabId", "documentId", "discard"], stop: ["tabId"], list_tabs: [], shutdown: msg.protocol === 3 ? ["discard", "documents"] : [],
         ...(msg.protocol === 3 ? { recover_tab: ["tabId"], cancel_request: ["targetRequestId"], set_shortcuts: ["shortcuts"],
@@ -425,6 +631,7 @@ const DngTabs = (() => {
             repaint: ["tabId", "documentId"] } : {}),
           ...(DngDisplays.tabMove ? { move_tab: ["tabId", "windowId", "documentId", "activate"],
             ...(DngKeys.testInput ? { test_move_fault: ["tabId", "fault"] } : {}) } : {}),
+          ...(DngDisplays.tiling ? { set_tiling: ["windowId", "tiles", "activeTabId", "sleepLabel"] } : {}),
           ...(DngNetwork.enabled ? { network_response: ["tabId", "networkId", "action", "redirectUrl"] } : {}),
           ...(DngNetwork.workerEnabled ? { worker_network_response: ["networkId", "action", "redirectUrl"] } : {}),
           ...(DngPrivacy.enabled ? { set_privacy_policy: ["fingerprinting", "exemptSites", "strictSites", "cookieBlockSites",
@@ -461,6 +668,8 @@ const DngTabs = (() => {
             stop_capture: ["tabId"] } : {}),
           ...(DngKeys.testInput ? { test_key: ["tabId", "key", "code", "modifiers"], test_newtab: ["tabId", "operation"], test_windows: [],
             test_network: ["url", "bypassProxy", "beConservative"], test_ubo_ui: ["operation"] } : {}) } : {}),
+        ...(containersEnabled ? { containers_sync: ["defaults"], container_create: ["name", "color", "icon"],
+          container_update: ["userContextId", "name", "color", "icon"], container_remove: ["userContextId"] } : {}),
       };
       const fields = schemas[msg.type];
       if (!fields) throw new Error("unknown-command");
@@ -468,6 +677,7 @@ const DngTabs = (() => {
         throw new Error("invalid-argument");
       if (msg.type === "create_tab") {
         if ("activate" in msg && typeof msg.activate !== "boolean") throw new Error("invalid-argument");
+        if ("userContextId" in msg && !Containers.isValidUserContextId(msg.userContextId)) throw new Error("invalid-argument");
         // With several display windows, every new tab names its window.
         const display = DngDisplays.enabled ? DngDisplays.byId(msg.windowId) : DngDisplays.primary;
         if (!display) throw new Error(DngDisplays.enabled && typeof msg.windowId === "string" && /^win-[0-9a-f]{32}$/.test(msg.windowId)
@@ -475,8 +685,13 @@ const DngTabs = (() => {
         const uri = "url" in msg ? parsedURL(msg.url) : null;
         if (tabs.size >= MAX_TABS) throw new Error("tab-limit");
         const t = create(uri?.spec || "about:blank", { activate: msg.activate !== false, requestId: msg.requestId, display,
-          audioBootstrap: msg.audioBootstrap });
+          audioBootstrap: msg.audioBootstrap, userContextId: msg.userContextId || 0 });
         DngIpc.send("ack", { ...response, tabId: t.id });
+        return;
+      }
+      if (msg.type === "set_tiling") {
+        setTiling(msg);
+        DngIpc.send("ack", { ...response, windowId: msg.windowId });
         return;
       }
       if (msg.type === "present_window") {
@@ -490,6 +705,7 @@ const DngTabs = (() => {
         DngIpc.send("ack", response);
         return;
       }
+      if (msg.type.startsWith("container")) { response.data = containerRequest(msg); DngIpc.send("ack", response); return; }
       if (msg.type === "list_tabs") { list(msg.requestId); return; }
       if (msg.type === "worker_network_response") { DngNetwork.answer(null, msg); DngIpc.send("ack", response); return; }
       if (msg.type === "set_privacy_policy") { response.data = DngPrivacy.set(msg); DngIpc.send("ack", response); return; }
@@ -778,16 +994,19 @@ const DngTabs = (() => {
         case "configure_audio": DngPageOperations.configureAudio(t, msg.bootstrap); break;
         case "reopen_audio_output": response.data = await DngPageOperations.reopenAudioOutput(t); break;
         case "set_lifecycle": response.data = await DngLifecycle.command(t, msg); break;
-        case "set_view_active":
+        case "set_view_active": {
           if (typeof msg.active !== "boolean" || msg.documentId !== documentId(t)) throw Error("stale-document");
           if (msg.active && !isActive(t)) throw Error("tab-busy");
-          t.presented = msg.active;
-          t.browser.style.visibility = msg.active ? "visible" : "hidden";
-          t.browser.preserveLayers(msg.active);
-          t.browser.docShellIsActive = msg.active;
-          if (msg.active) await DngLifecycle.resume(t);
+          // A tiled tab is visible on screen even when it is not the active tile.
+          const visible = msg.active || tiledIn(t.display, t);
+          t.presented = visible;
+          t.browser.style.visibility = visible ? "visible" : "hidden";
+          t.browser.preserveLayers(visible);
+          t.browser.docShellIsActive = visible;
+          if (visible) await DngLifecycle.resume(t);
           ipcReportState(pageState(t.browser), t);
           break;
+        }
         case "repaint": {
           // The embedder waits for a frame the renderer sealed for this
           // document (a tab switch, a navigation) and none came: a static
@@ -948,10 +1167,13 @@ const DngTabs = (() => {
   }
   // The static clone a print of one of our tabs renders from (page tools'
   // silent print): a hidden browser, never a tab, removed when the print is
-  // done, as Firefox's own silent print does. A page's window.print() is
-  // refused (DaliNira prints from its own print dialog).
+  // done, as Firefox's own silent print does. A page's window.print() (the
+  // PDF viewer's print button too) never opens Gecko's preview: DaliNira is
+  // told (print-requested) and opens its own print dialog for the shown tab.
   function printBrowser(display, info) {
-    if (!info || info.isForWindowDotPrint || !tabForBrowser(info.parent?.top?.embedderElement))
+    const owner = tabForBrowser(info?.parent?.top?.embedderElement);
+    if (info?.isForWindowDotPrint && owner && DngPageTools.enabled) ipcTabSend(owner, "print-requested", {});
+    if (!info || info.isForWindowDotPrint || !owner)
       throw Components.Exception("print browser refused", Cr.NS_ERROR_ABORT);
     const browser = display.document.createXULElement("browser");
     browser.openWindowInfo = info;
@@ -1062,6 +1284,8 @@ const DngTabs = (() => {
     const t = create(uri.spec, { display: DngDisplays.primary, source: "extension", activate: true });
     return t.id;
   }
-  return { tabs, create, close, activate, tabForBrowser, detach, poll, welcomed, command, displayLost, isActive,
+  return { tabs, create, close, activate, tabForBrowser, detach, poll, welcomed, command, displayLost, isActive, negotiate,
+    isTiled: t => tiledIn(t?.display, t), showTiled, syncSleepingTiles,
+    containersFeature: Containers.CONTAINERS_FEATURE,
     installWindowInterface, openExtensionTab, openLinkInTab, documentId, get activeId() { return activeId; }, get quitting() { return quitting; } };
 })();

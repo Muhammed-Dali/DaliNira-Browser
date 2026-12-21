@@ -1,18 +1,18 @@
 {
   "schema": 1,
-  "version": "2026-12-06.1",
+  "version": "2026-12-20.1",
   "about": "Reviewed record of DaliNira's security baseline results (scripts/security_regression_gate.py). Every case of every baseline mode with its expected status; the KNOWN_FAIL entries are UNRESOLVED vulnerabilities (security debt), not accepted risks. Change this file only in a reviewed edit with a new version: a fix turns a finding's case to PASS (the baseline reports UNEXPECTED_PASS until then); a new finding is a regression unless it is reviewed and recorded here.",
   "modes": {
     "adult-store": {
       "cases": {
         "ADULT-IP-LITERAL": "LIMITATION",
-        "ADULT-STORE-DEFAULT-ON": "PASS",
+        "ADULT-STORE-DEFAULT-OFF": "PASS",
         "ADULT-STORE-DOWNLOAD": "UNTESTED",
         "ADULT-STORE-IFRAME": "UNTESTED",
         "ADULT-STORE-LEGACY-STORE-IGNORED": "PASS",
         "ADULT-STORE-LINK": "UNTESTED",
         "ADULT-STORE-MALFORMED-ON": "PASS",
-        "ADULT-STORE-MISSING-ON": "PASS",
+        "ADULT-STORE-MISSING-DEFAULT-OFF": "PASS",
         "ADULT-STORE-POPUP": "UNTESTED",
         "ADULT-STORE-PRIVATE-PROFILE-NOT-AUTHORITATIVE": "PASS",
         "ADULT-STORE-REDIRECT": "UNTESTED",
@@ -200,6 +200,7 @@
     "requireProxy": "Overrides no_proxy and local bypasses. This behavior needs separate runtime coverage.",
     "adult-store": "The switch and the blocklist only. Runtime blocking of links, redirects, frames, popups and downloads is covered with a real Gecko engine by browser-gecko-security-baseline-adult-headless.",
     "filters-removed-20261206": "The qt-services cases SERVICE-FILTERS-* (the native DaliNira filter list download) were removed: the native filter engine and its list service were deleted in 9.0.0 (blocking is uBlock Origin's and Gecko's), so the baseline no longer drives or reports them. The other qt-services cases are unchanged.",
+    "adult-default-off-20261220": "Adult content protection is off by default for new installs (Reddit feedback item 9: behave like Chrome/Brave by default). Profiles used before store an explicit on at their first start (BrowserProfileService), so no existing user loses it silently. ADULT-STORE-DEFAULT-ON became ADULT-STORE-DEFAULT-OFF and ADULT-STORE-MISSING-ON became ADULT-STORE-MISSING-DEFAULT-OFF; a malformed preferences file still fails closed (ADULT-STORE-MALFORMED-ON).",
     "gecko-only-20261110": "Gecko is the only engine. The retired Chromium and WebKit modes (adult-chromium, proxy-chromium, webkit-files, chromium-runtime, proxy-webkit), their findings, limitations, resolutions and notes were removed with those engines; ADULT-IP-LITERAL is engine-independent and moved to adult-store; adult-webkit was renamed adult-store (cases ADULT-WK-* -> ADULT-STORE-*). The complete previous record (version 2026-11-03.5) is archive/gecko-migration-20261109/claude-final/security_known_findings.before-gecko-only.json."
   },
   "pendingReview": [],

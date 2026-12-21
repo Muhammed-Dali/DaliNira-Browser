@@ -840,11 +840,13 @@ async function recoverBrowser(tab) {
   tab.recovering = true;
   const dead = tab.browser;
   DngTabs.detach(tab);
-  tab.browser = createBrowser(tab.lastUrl, { display: tab.display });
+  // The tab's own container: a recovered tab never changes cookie jar.
+  tab.browser = createBrowser(tab.lastUrl, { display: tab.display, userContextId: tab.userContextId });
   tab.crashed = false;
   dead.remove();
   const recoveringBrowser = tab.browser;
   if (DngTabs.isActive(tab)) DngTabs.activate(tab.id);
+  else if (DngTabs.isTiled(tab)) DngTabs.showTiled(tab);
   else { tab.browser.style.visibility = "hidden"; tab.browser.preserveLayers(false); tab.browser.docShellIsActive = false; tab.browser.removeAttribute("primary"); }
   attachProgressListener(tab.browser, tab);
   tab.browser.fixupAndLoadURIString(tab.lastUrl, systemLoadOptions());
@@ -941,10 +943,14 @@ async function startup() {
   if (!Services.prefs.getBoolPref("dalinira.tor.mode", false)) {
     DngLoginCapture.install();
     DngDrm.install();
+    DngPdfViewer.install();
+  } else {
+    // A Tor host never shows PDFs itself, whatever its user.js carries.
+    Services.prefs.setBoolPref("pdfjs.disabled", true);
   }
 
   // Parent actors reach these services whichever display their browser is in.
-  DaliNiraHostRegistry.registerController({ DngDisplays, DngTabs, DngCore, DngNewTab, DngContextMenu, DngWebApp, DngFullscreen, DngLoginCapture, DngDrm, DngIpc });
+  DaliNiraHostRegistry.registerController({ DngDisplays, DngTabs, DngCore, DngNewTab, DngContextMenu, DngWebApp, DngFullscreen, DngLoginCapture, DngDrm, DngPdfViewer, DngIpc });
   // Each display window: popup placement, and with an embedder its geometry,
   // focus and shortcut reports.
   const primary = DngDisplays.adopt(display => {

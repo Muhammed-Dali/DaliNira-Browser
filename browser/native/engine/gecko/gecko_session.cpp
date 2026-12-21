@@ -254,7 +254,67 @@ GeckoRequest *GeckoSessionView::moveToWindow(const QString &windowId, bool activ
   return command(QStringLiteral("move_tab"), {{"windowId", windowId}, {"documentId", documentId()}, {"activate", activate}});
 }
 
-GeckoSession::GeckoSession(QObject *parent) : QObject(parent), extensionRegistry_(new ExtensionRegistry(this)) {}
+GeckoSession::GeckoSession(QObject *parent)
+    : QObject(parent), extensionRegistry_(new ExtensionRegistry(this)), containerRegistry_(new ContainerRegistry(this)) {}
+
+namespace {
+QJsonObject containerFields(const QString &name, const QString &color, const QString &icon) {
+  return {{QStringLiteral("name"), name.trimmed()}, {QStringLiteral("color"), color}, {QStringLiteral("icon"), icon}};
+}
+bool validContainerFields(const QString &name, const QString &color, const QString &icon) {
+  return ContainerRegistry::validName(name) && ContainerRegistry::colorNames().contains(color) &&
+         ContainerRegistry::iconNames().contains(icon);
+}
+}  // namespace
+
+GeckoRequest *GeckoSession::submitContainerRequest(const QString &type, const QJsonObject &fields, bool valid) {
+  // An invalid request is refused like the others, without reaching the host.
+  GeckoRequest *request = submit(valid ? type : QStringLiteral("invalid_container"), fields, 10000);
+  if (!request || !valid) return request;
+  const QPointer<ContainerRegistry> registry(containerRegistry_);
+  const int removedId = fields.value(QStringLiteral("userContextId")).toInt();
+  connect(request, &GeckoRequest::finished, this, [registry, type, removedId](const QString &status, const QJsonObject &reply) {
+    if (!registry || status != QLatin1String("completed")) return;
+    const QJsonObject data = reply.value(QStringLiteral("data")).toObject();
+    if (type == QLatin1String("containers_sync")) {
+      if (const auto list = ContainerRegistry::parseList(data.value(QStringLiteral("containers")))) registry->replace(*list);
+    } else if (type == QLatin1String("container_remove")) {
+      QList<ContainerInfo> next = registry->containers();
+      next.removeIf([&](const ContainerInfo &c) { return c.id == removedId; });
+      registry->replace(next);
+    } else if (const auto one = ContainerRegistry::parse(data.value(QStringLiteral("container")))) {
+      registry->upsert(*one);
+    }
+  });
+  return request;
+}
+
+GeckoRequest *GeckoSession::syncContainers(const QString &personalName, const QString &workName) {
+  const bool valid = ContainerRegistry::validName(personalName) && ContainerRegistry::validName(workName);
+  return submitContainerRequest(
+      QStringLiteral("containers_sync"),
+      {{QStringLiteral("defaults"),
+        QJsonArray{containerFields(personalName, QStringLiteral("blue"), QStringLiteral("fingerprint")),
+                   containerFields(workName, QStringLiteral("orange"), QStringLiteral("briefcase"))}}},
+      valid);
+}
+
+GeckoRequest *GeckoSession::createContainer(const QString &name, const QString &color, const QString &icon) {
+  return submitContainerRequest(QStringLiteral("container_create"), containerFields(name, color, icon),
+                                validContainerFields(name, color, icon));
+}
+
+GeckoRequest *GeckoSession::updateContainer(int id, const QString &name, const QString &color, const QString &icon) {
+  QJsonObject fields = containerFields(name, color, icon);
+  fields.insert(QStringLiteral("userContextId"), id);
+  return submitContainerRequest(QStringLiteral("container_update"), fields,
+                                id >= 0 && id <= ContainerRegistry::kMaxId && validContainerFields(name, color, icon));
+}
+
+GeckoRequest *GeckoSession::removeContainer(int id) {
+  return submitContainerRequest(QStringLiteral("container_remove"), {{QStringLiteral("userContextId"), id}},
+                                id >= 0 && id <= ContainerRegistry::kMaxId);
+}
 
 GeckoRequest *GeckoSession::manageExtension(const QString &id, const QString &operation) {
   GeckoRequest *request = submit(QStringLiteral("extension_manage"),
@@ -405,6 +465,39 @@ bool GeckoSession::supportsEmbeddedDisplay() const {
 }
 bool GeckoSession::supportsMultiWindow() const { return ipc_ && ipc_->supportsMultiWindow(); }
 bool GeckoSession::supportsTabMove() const { return ipc_ && ipc_->supportsTabMove(); }
+bool GeckoSession::supportsTiling() const { return tilingForTesting_ || (ipc_ && ipc_->supportsTiling()); }
+
+GeckoRequest *GeckoSession::setTiling(const QString &windowId, const QVector<GeckoTile> &tiles,
+                                      const QString &activeTabId, const QString &sleepLabel) {
+  if (!supportsTiling() || tiles.size() == 1 || tiles.size() > 4 || activeTabId.isEmpty()) return nullptr;
+  QJsonArray list;
+  QSet<QString> tabIds;
+  for (const GeckoTile &tile : tiles) {
+    tabIds.insert(tile.tabId);
+    list.append(QJsonObject{{QStringLiteral("tabId"), tile.tabId}, {QStringLiteral("x"), tile.rect.x()},
+                            {QStringLiteral("y"), tile.rect.y()}, {QStringLiteral("width"), tile.rect.width()},
+                            {QStringLiteral("height"), tile.rect.height()}});
+  }
+  setTiled(windowId, tabIds);
+  QJsonObject message{{QStringLiteral("windowId"), windowId}, {QStringLiteral("tiles"), list},
+                      {QStringLiteral("activeTabId"), activeTabId}};
+  if (!sleepLabel.isEmpty()) message.insert(QStringLiteral("sleepLabel"), sleepLabel.left(120));
+  return submit(QStringLiteral("set_tiling"), message);
+}
+bool GeckoSession::isTiled(const QString &windowId) const { return tiledTabs_.contains(windowId); }
+bool GeckoSession::isTabTiled(const QString &tabId) const {
+  if (tabId.isEmpty()) return false;
+  for (auto it = tiledTabs_.cbegin(); it != tiledTabs_.cend(); ++it)
+    if (it.value().contains(tabId)) return true;
+  return false;
+}
+void GeckoSession::setTiled(const QString &windowId, const QSet<QString> &tabIds) {
+  const bool wasTiled = tiledTabs_.contains(windowId);
+  const bool tiled = !tabIds.isEmpty();
+  if (tiled) tiledTabs_.insert(windowId, tabIds);
+  else tiledTabs_.remove(windowId);
+  if (wasTiled != tiled) emit tilingChanged(windowId, tiled);
+}
 QString GeckoSession::primaryWindowId() const { return ipc_ ? ipc_->primaryWindowId() : QString(); }
 QStringList GeckoSession::windowIds() const { return openWindows_; }
 bool GeckoSession::isWindowOpen(const QString &windowId) const { return ipc_ && ipc_->isWindowTagged(windowId); }
@@ -488,12 +581,14 @@ bool GeckoSession::start(const Config &config, QString *error) {
   requestNumber_ = 0;
   requestPrefix_ = QStringLiteral("g%1_%2_").arg(generation_).arg(randomId(12));
   state_ = State::Starting;
+  containerRegistry_->clear();  // filled again by this session's containers_sync
   views_.clear();
   newTabBundles_.clear(); newTabBundleBytes_ = 0;
   order_.clear();
   activeId_.clear();
   activeByWindow_.clear();
   openWindows_.clear();
+  for (const QString &windowId : tiledTabs_.keys()) setTiled(windowId, {});
   extensionRegistry_->clear();
   // Unique across launches and sessions, even when a pid is reused.
   runDir_ = QStringLiteral("%1/s%2-%3-%4")
@@ -625,6 +720,16 @@ GeckoRequest *GeckoSession::submit(const QString &type, QJsonObject fields, int 
       finish(id, QStringLiteral("timed-out"), {{"code", "deadline-exceeded"}, {"mayHaveApplied", false}});
       return;
     }
+    if (pending.type == QLatin1String("set_tiling") && tilingForTesting_) {
+      tilingSentForTesting_.append(pending.message);
+      if (rejectNextTilingForTesting_) {
+        rejectNextTilingForTesting_ = false;
+        finish(id, QStringLiteral("rejected"), {{"code", "invalid-argument"}});
+        return;
+      }
+      finish(id, QStringLiteral("completed"));
+      return;
+    }
     if (pending.request->generation() != generation_ || state_ != State::Ready || !ipc_ || !ipc_->isAuthenticated()) {
       finish(id, QStringLiteral("rejected"), {{"code", "session-not-ready"}});
       return;
@@ -634,11 +739,25 @@ GeckoRequest *GeckoSession::submit(const QString &type, QJsonObject fields, int 
       finish(id, presentRepliesForTesting_.takeFirst());
       return;
     }
+    if (pending.type == QLatin1String("set_tiling") && !supportsTiling()) {
+      finish(id, QStringLiteral("rejected"), {{"code", "tiling-feature-required"}});
+      return;
+    }
     if (pending.type == QLatin1String("present_window") && !supportsEmbeddedDisplay()) {
       finish(id, QStringLiteral("rejected"), {{"code", "embedded-display-feature-required"}});
       return;
     }
-    if (pending.type == QLatin1String("invalid_login_fill")) {
+    if (pending.type == QLatin1String("create_tab") && pending.message.contains(QStringLiteral("userContextId")) &&
+        !supportsContainers()) {
+      finish(id, QStringLiteral("rejected"), {{"code", "containers-unsupported"}});
+      return;
+    }
+    if ((pending.type.startsWith(QLatin1String("container")) || pending.type == QLatin1String("invalid_container")) &&
+        !supportsContainers()) {
+      finish(id, QStringLiteral("rejected"), {{"code", "containers-unsupported"}});
+      return;
+    }
+    if (pending.type == QLatin1String("invalid_login_fill") || pending.type == QLatin1String("invalid_container")) {
       finish(id, QStringLiteral("rejected"), {{"code", "invalid-argument"}});
       return;
     }
@@ -884,8 +1003,13 @@ GeckoRequest *GeckoSession::submitLoginFill(const QString &tabId, const QString 
   return request;
 }
 
-GeckoRequest *GeckoSession::createView(const QUrl &url, bool activate, const QString &windowId, const QJsonObject &audioBootstrap) {
+bool GeckoSession::supportsContainers() const { return ipc_ && ipc_->supportsContainers(); }
+
+GeckoRequest *GeckoSession::createView(const QUrl &url, bool activate, const QString &windowId, const QJsonObject &audioBootstrap,
+                                       int userContextId) {
   QJsonObject fields{{QStringLiteral("activate"), activate}};
+  // Checked again when sent (submit): never downgraded to container 0.
+  if (userContextId > 0) fields.insert(QStringLiteral("userContextId"), userContextId);
   if (!audioBootstrap.isEmpty() && supportsAudioEffects()) fields.insert(QStringLiteral("audioBootstrap"), audioBootstrap);
   if (!url.isEmpty()) fields.insert(QStringLiteral("url"), url.toString());
   // With several windows, every new tab names its window (the host refuses
@@ -948,6 +1072,7 @@ void GeckoSession::receive(quint64 generation, const QJsonObject &message) {
     auto *item = adopt(id);
     // The IPC server checked that the window is open and the tab new.
     item->windowId_ = message.value(QStringLiteral("windowId")).toString();
+    item->userContextId_ = message.value(QStringLiteral("userContextId")).toInt(0);
     item->update(message);
     emit viewCreated(item, message.value(QStringLiteral("source")).toString());
   } else if (type == QLatin1String("active-tab-changed")) {
@@ -1169,6 +1294,15 @@ void GeckoSession::receive(quint64 generation, const QJsonObject &message) {
       emit ready();
     }
     if (supportsMultiWindow()) emit windowOpened(windowId);
+  } else if (type == QLatin1String("print-requested")) {
+    if (auto *item = view(id)) emit item->printRequested();
+  } else if (type == QLatin1String("pdf-save")) {
+    if (auto *item = view(id))
+      emit item->pdfSaveRequested(message.value(QStringLiteral("token")).toString(),
+                                  message.value(QStringLiteral("suggestedName")).toString());
+  } else if (type == QLatin1String("tile-focus")) {
+    // tiling-v1: a click in a tiled page that is not the active tab.
+    if (view(id)) emit tileFocused(message.value(QStringLiteral("windowId")).toString(), id);
   } else if (type == QLatin1String("tab-moved")) {
     // A move DaliNira asked for, from the tab's window (the IPC server checked).
     if (auto *item = view(id)) {
@@ -1184,6 +1318,7 @@ void GeckoSession::receive(quint64 generation, const QJsonObject &message) {
     const QString windowId = message.value(QStringLiteral("windowId")).toString();
     openWindows_.removeAll(windowId);
     activeByWindow_.remove(windowId);
+    setTiled(windowId, {});
     emit windowClosed(windowId, message.value(QStringLiteral("reason")).toString());
   } else if (type == QLatin1String("content-painted")) {
     const QString windowId = message.value(QStringLiteral("windowId")).toString();
@@ -1214,6 +1349,10 @@ void GeckoSession::receive(quint64 generation, const QJsonObject &message) {
       extensionRegistry_->applySidebarNotice(item->windowId(), message.value(QStringLiteral("extensionId")).toString(),
                                              message.value(QStringLiteral("open")).toBool(),
                                              message.value(QStringLiteral("title")).toString());
+  } else if (type == QLatin1String("containers-changed")) {
+    // Already checked by the IPC server.
+    if (const auto list = ContainerRegistry::parseList(message.value(QStringLiteral("containers"))))
+      containerRegistry_->replace(*list);
   } else if (type == QLatin1String("extensions-list")) {
     extensionRegistry_->updateFromHost(message.value(QStringLiteral("extensions")).toArray());
     // Firefox themes (current hosts; older ones send none).
@@ -1291,6 +1430,7 @@ void GeckoSession::loseSession(quint64 generation, const QString &reason, bool k
   if (generation != generation_ || state_ == State::Disconnected || state_ == State::Stopped) return;
   state_ = State::Disconnected;
   extensionRegistry_->clear();
+  containerRegistry_->clear();
   emit mediaSessionChanged(QJsonObject{{QStringLiteral("active"), false}});
   if (nativeDisplay_ && !keepDisplayUntilHostStops && reason != QLatin1String("adapter-destroyed") &&
       !(stopping_ && host_ && host_->isRunning()))

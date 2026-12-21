@@ -210,8 +210,6 @@ int main(int argc, char **argv) {
        {QStringLiteral("settings.downloads.location"), QStringLiteral("settings.downloads.ask_location")}},
       {Category::History, "settings.category.history",
        {QStringLiteral("settings.history.recent_card"), QStringLiteral("settings.history.search_placeholder")}},
-      {Category::Accessibility, "settings.category.accessibility",
-       {QStringLiteral("settings.accessibility.placeholder_title")}},
       // Labels set by key: "shortcuts.action.zoom_in" shares its Turkish text
       // with "menu.zoom", so a text-based lookup would pick the wrong key.
       {Category::Shortcuts, "settings.category.shortcuts",

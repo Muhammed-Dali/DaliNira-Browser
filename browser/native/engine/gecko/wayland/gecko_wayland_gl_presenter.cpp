@@ -5,8 +5,10 @@
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 
+#include <QElapsedTimer>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
+#include <QtMath>
 #include <QWindow>
 #include <QtGui/qopenglcontext_platform.h>
 
@@ -52,6 +54,30 @@ struct GeckoWaylandGlPresenter::Private {
   bool readback = false;
   bool displayLost = false;
   QString compileLog;
+  // Backdrop sampling (the side panel's live glass): the window area to read
+  // back after a draw, at most every kSampleIntervalMs, per slot.
+  static constexpr qint64 kSampleIntervalMs = 33;
+  QRect sampleRect[kBackdropSampleSlots];
+  QElapsedTimer sampleClock[kBackdropSampleSlots];
+
+  // Reads `logical` (window coordinates) of the frame just drawn, before the
+  // swap. Only that strip, never the whole window.
+  QImage readRegion(const QRect &logical) {
+    const qreal dpr = window->devicePixelRatio();
+    const QSize deviceSize = (QSizeF(window->size()) * dpr).toSize();
+    const QRect device = QRect(QPoint(qFloor(logical.x() * dpr), qFloor(logical.y() * dpr)),
+                               (QSizeF(logical.size()) * dpr).toSize())
+                             .intersected(QRect(QPoint(), deviceSize));
+    if (device.isEmpty()) return {};
+    QImage image(device.size(), QImage::Format_RGBA8888_Premultiplied);
+    if (image.isNull()) return {};
+    gl()->glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    gl()->glReadPixels(device.x(), deviceSize.height() - device.bottom() - 1, device.width(), device.height(),
+                       GL_RGBA, GL_UNSIGNED_BYTE, image.bits());
+    image = image.flipped(Qt::Vertical);  // GL rows are bottom-up
+    image.setDevicePixelRatio(dpr);
+    return image;
+  }
 
   QOpenGLFunctions *gl() const { return context->functions(); }
 
@@ -168,6 +194,35 @@ GeckoWaylandGlPresenter::~GeckoWaylandGlPresenter() {
 }
 
 bool GeckoWaylandGlPresenter::isValid() const { return !d->displayLost && d->program != 0; }
+
+void GeckoWaylandGlPresenter::setBackdropSampleRect(int slot, const QRect &logical) {
+  if (slot < 0 || slot >= kBackdropSampleSlots || d->sampleRect[slot] == logical) return;
+  d->sampleRect[slot] = logical;
+  d->sampleClock[slot].invalidate();  // a new area is read at the next frame
+  if (logical.isEmpty()) {
+    backdropSample_[slot] = QImage();
+    backdropSampleRect_[slot] = QRect();
+  }
+}
+
+QImage GeckoWaylandGlPresenter::backdropSample(int slot, QRect *logical) const {
+  if (logical) *logical = QRect();
+  if (slot < 0 || slot >= kBackdropSampleSlots) return {};
+  if (logical) *logical = backdropSampleRect_[slot];
+  return backdropSample_[slot];
+}
+
+void GeckoWaylandGlPresenter::takeBackdropSample() {
+  if (!d->window) return;
+  for (int slot = 0; slot < kBackdropSampleSlots; ++slot) {
+    const QRect area = d->sampleRect[slot];
+    QElapsedTimer &clock = d->sampleClock[slot];
+    if (area.isEmpty() || (clock.isValid() && clock.elapsed() < Private::kSampleIntervalMs)) continue;
+    clock.start();
+    backdropSample_[slot] = d->readRegion(area);
+    backdropSampleRect_[slot] = backdropSample_[slot].isNull() ? QRect() : area;
+  }
+}
 
 void GeckoWaylandGlPresenter::markDisplayLost() noexcept {
   d->displayLost = true;
@@ -332,6 +387,7 @@ bool GeckoWaylandGlPresenter::presentDmaBuf(OwnedDmaBufDescriptors descriptors, 
     return false;
   }
   readback_ = d->readFrame();
+  takeBackdropSample();
   d->context->swapBuffers(d->window);
   HeldFrame held;
   held.descriptors = std::move(descriptors);
@@ -370,6 +426,7 @@ bool GeckoWaylandGlPresenter::presentImage(const QImage &frame, QString *why) {
     return false;
   }
   readback_ = d->readFrame();
+  takeBackdropSample();
   d->context->swapBuffers(d->window);
   d->retire(false);
   ++counters_.imageFrames;

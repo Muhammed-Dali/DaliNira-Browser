@@ -8,6 +8,9 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QPoint>
+#include <QRect>
+#include <QSet>
+#include <QVector>
 #include <QPointer>
 #include <functional>
 #include <utility>
@@ -16,6 +19,7 @@
 #include <QUrl>
 
 #include "engine/engine_capabilities.h"
+#include "engine/gecko/container_registry.h"
 #include "engine/gecko/extension_registry.h"
 #include "engine/gecko/gecko_host_process.h"
 #include "engine/gecko/gecko_runtime.h"
@@ -75,6 +79,8 @@ class GeckoSessionView : public QObject {
   // multi-window-v1: the host display window the tab is in; empty without
   // the feature. It changes only with a move DaliNira asked for (tab-move-v1).
   QString windowId() const { return windowId_; }
+  // containers-v1: the tab's container (0 = none), as the host reported it.
+  int userContextId() const { return userContextId_; }
   quint64 generation() const { return generation_; }
   State lifecycleState() const { return lifecycle_; }
   QUrl url() const { return QUrl(state_.value(QStringLiteral("url")).toString()); }
@@ -196,6 +202,10 @@ class GeckoSessionView : public QObject {
                         const QString &keySystem, const QString &status);
   // fullscreen-v1: the page entered (true) or left (false) element fullscreen.
   void fullScreenChanged(bool on);
+  // The page asked to print (window.print(), the PDF viewer's button).
+  void printRequested();
+  // The PDF viewer's download button: export file <run>/exports/<token>.pdf.
+  void pdfSaveRequested(const QString &token, const QString &suggestedName);
   void networkRequested(const QJsonObject &request);
   // Camera C2: `cameras` / `microphones`: the device names a media request
   // offers (empty for other kinds).
@@ -234,6 +244,7 @@ class GeckoSessionView : public QObject {
   QPointer<GeckoSession> session_;
   QString id_;
   QString windowId_;
+  int userContextId_ = 0;  // from tab-created; fixed for the tab's life
   quint64 generation_ = 0;
   State lifecycle_ = State::Inactive;
   QJsonObject state_;
@@ -251,6 +262,12 @@ class GeckoSessionView : public QObject {
 // ignored. Losing the host or the connection invalidates every view and
 // pending request (their metadata stays in lostSessionSnapshot(), nothing is
 // restored); a new start() begins an empty session with new tab ids.
+// tiling-v1: one tiled tab and its rectangle in the display window.
+struct GeckoTile {
+  QString tabId;
+  QRect rect;
+};
+
 class GeckoSession : public QObject {
   Q_OBJECT
  public:
@@ -342,6 +359,19 @@ class GeckoSession : public QObject {
   // The session's extensions (the host's extensions-list and extension-update
   // events): one generic model, whatever extension it is.
   ExtensionRegistry *extensionRegistry() const { return extensionRegistry_; }
+  // containers-v1: the host's container list (Gecko's own), mirrored. Empty
+  // until syncContainers completes and whenever no session runs.
+  ContainerRegistry *containerRegistry() const { return containerRegistry_; }
+  // Fills the registry; on a fresh profile the host first turns Firefox's
+  // default containers into these two (localized names).
+  GeckoRequest *syncContainers(const QString &personalName, const QString &workName);
+  // Refused before sending (invalid-argument) for an invalid name, color or
+  // icon; the registry follows each completed reply.
+  GeckoRequest *createContainer(const QString &name, const QString &color, const QString &icon);
+  GeckoRequest *updateContainer(int id, const QString &name, const QString &color, const QString &icon);
+  // Deletes the container's site data; the host refuses (container-in-use)
+  // while any tab uses it.
+  GeckoRequest *removeContainer(int id);
   // Extension inventory & management (Protocol 3). operation: enable,
   // disable, uninstall, open_options, check_update, allow_private,
   // deny_private, auto_update_default, auto_update_on or auto_update_off.
@@ -451,6 +481,20 @@ class GeckoSession : public QObject {
   bool supportsEmbeddedDisplaySize() const;
   bool supportsMultiWindow() const;
   bool supportsTabMove() const;
+  // tiling-v1 (with the embedded display): show 2-4 tabs of display window
+  // `windowId` at once, each at its rect (page-area coordinates); no tiles =
+  // back to the active tab alone. nullptr (nothing sent) without the feature,
+  // with 1 or more than 4 tiles, or without an active tab.
+  bool supportsTiling() const;
+  // sleepLabel: the text on a fully slept pane's click-to-wake surface
+  // (empty: the host's own).
+  GeckoRequest *setTiling(const QString &windowId, const QVector<GeckoTile> &tiles, const QString &activeTabId,
+                          const QString &sleepLabel = {});
+  // Whether DaliNira last asked the host to tile this display window (2-4
+  // pages in one frame). A tiled frame carries several documents, so the
+  // Wayland page window does not wait for a single-document frame seal.
+  bool isTiled(const QString &windowId) const;
+  bool isTabTiled(const QString &tabId) const;
   QString primaryWindowId() const;
   QStringList windowIds() const;  // open, tagged windows
   bool isWindowOpen(const QString &windowId) const;
@@ -473,7 +517,11 @@ class GeckoSession : public QObject {
   GeckoSessionView *view(const QString &id) const;
   // A new tab in display window `windowId` (multi-window-v1; empty: the
   // first window).
-  GeckoRequest *createView(const QUrl &url = {}, bool activate = true, const QString &windowId = {}, const QJsonObject &audioBootstrap = {});
+  // userContextId > 0 opens the tab in that container (containers-v1); without
+  // the feature such a request is rejected ("containers-unsupported").
+  GeckoRequest *createView(const QUrl &url = {}, bool activate = true, const QString &windowId = {}, const QJsonObject &audioBootstrap = {},
+                           int userContextId = 0);
+  bool supportsContainers() const;
   GeckoRequest *listViews();
   // The browser shortcuts the host keeps from its pages and reports as
   // shortcutPressed() instead (GeckoIpcServer::isValidShortcut; at most 256).
@@ -516,6 +564,9 @@ class GeckoSession : public QObject {
   void windowClosed(const QString &windowId, const QString &reason);
   // tab-move-v1: a tab moved from one display window to another.
   void viewMoved(dalinira::engine::GeckoSessionView *view, const QString &fromWindowId, const QString &windowId);
+  // tiling-v1: a tiled page that is not its window's active tab got focus.
+  void tileFocused(const QString &windowId, const QString &tabId);
+  void tilingChanged(const QString &windowId, bool tiled);
   void activeViewChanged(dalinira::engine::GeckoSessionView *view);
   // Before an outgoing command can replace the presented document. Native
   // transports may revoke a binding that has no commit/document proof.
@@ -558,6 +609,12 @@ class GeckoSession : public QObject {
   // if embedded-display-v1 were negotiated and answers present_window from
   // this queue instead of a host. Never set by product code.
   bool embeddedDisplayForTesting_ = false;
+  // Tests without a tiling host: setTiling records its message and completes.
+  bool tilingForTesting_ = false;
+  QList<QJsonObject> tilingSentForTesting_;
+  bool rejectNextTilingForTesting_ = false;
+  QHash<QString, QSet<QString>> tiledTabs_;
+  void setTiled(const QString &windowId, const QSet<QString> &tabIds);
   QStringList presentRepliesForTesting_;
   QHash<QByteArray, QString> newTabBundles_;
   qint64 newTabBundleBytes_ = 0;
@@ -580,6 +637,8 @@ class GeckoSession : public QObject {
   bool stopping_ = false;
   bool reportedUnparsedRequest_ = false;
   ExtensionRegistry *extensionRegistry_ = nullptr;
+  ContainerRegistry *containerRegistry_ = nullptr;
+  GeckoRequest *submitContainerRequest(const QString &type, const QJsonObject &fields, bool valid);
 };
 
 }  // namespace dalinira::engine

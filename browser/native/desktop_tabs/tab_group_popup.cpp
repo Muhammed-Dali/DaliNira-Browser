@@ -264,6 +264,20 @@ void TabGroupPopup::setupUi() {
   });
   mainLayout->addWidget(moveWindowBtn);
 
+  // 4b. Action: Alana taşı (the window shows the workspaces to choose from)
+  moveWorkspaceBtn_ = createActionRow(this, QStringLiteral("tabGroupIconMoveWorkspace"), createMoveWindowIcon(ic),
+                                      I18n::text(QStringLiteral("tabgroup.move_to_workspace")));
+  // A property, not an object name: the name carries the row's style.
+  moveWorkspaceBtn_->setProperty("tabGroupAction", QStringLiteral("moveToWorkspace"));
+  moveWorkspaceBtn_->hide();
+  connect(moveWorkspaceBtn_, &QPushButton::clicked, this, [this] {
+    const QUuid id = currentGroupId_;
+    const QPoint below = moveWorkspaceBtn_->mapToGlobal(QPoint(0, moveWorkspaceBtn_->height()));
+    close();
+    emit moveGroupToWorkspaceRequested(id, below);
+  });
+  mainLayout->addWidget(moveWorkspaceBtn_);
+
   // 5. Action: Grubu kapat
   auto *closeGroupBtn = createActionRow(this, QStringLiteral("tabGroupIconClose"), createCloseGroupIcon(ic),
                                         I18n::text(QStringLiteral("tabgroup.close_group")),
@@ -320,6 +334,8 @@ void TabGroupPopup::refreshAppearance() {
   if (auto *lbl = findChild<QLabel *>(QStringLiteral("tabGroupIconNewTab")))
     lbl->setPixmap(createNewTabInGroupIcon(ic).pixmap(18, 18));
   if (auto *lbl = findChild<QLabel *>(QStringLiteral("tabGroupIconMove")))
+    lbl->setPixmap(createMoveWindowIcon(ic).pixmap(18, 18));
+  if (auto *lbl = findChild<QLabel *>(QStringLiteral("tabGroupIconMoveWorkspace")))
     lbl->setPixmap(createMoveWindowIcon(ic).pixmap(18, 18));
   if (auto *lbl = findChild<QLabel *>(QStringLiteral("tabGroupIconClose")))
     lbl->setPixmap(createCloseGroupIcon(ic).pixmap(18, 18));
@@ -434,6 +450,10 @@ void TabGroupPopup::updateColorSelection(const QColor &color) {
     const bool isSelected = (btnHex == currentHex);
     btn->setIcon(QIcon(renderColorSwatch(QColor(btnHex), isSelected, light)));
   }
+}
+
+void TabGroupPopup::setWorkspaceMoveAvailable(bool available) {
+  if (moveWorkspaceBtn_) moveWorkspaceBtn_->setVisible(available);
 }
 
 void TabGroupPopup::showForGroup(const QUuid &groupId, const QPoint &globalPosBelowChip) {

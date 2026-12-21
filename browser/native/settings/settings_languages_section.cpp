@@ -435,6 +435,7 @@ QWidget *SettingsPage::createLanguagesSection() {
   auto *transCard = makeCard(section.page);
 
   auto *transMasterSwitch = new GlowToggleSwitch(transCard);
+  transMasterSwitch->setObjectName(QStringLiteral("settings-translation-enabled"));
   transMasterSwitch->setChecked(translateSvc ? translateSvc->isEnabled() : true);
   addRow(transCard, settingRow(transCard,
                                I18n::text(QStringLiteral("settings.languages.use_dalinira_translate")),

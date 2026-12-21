@@ -17,6 +17,7 @@
 #include "gecko_wayland_dmabuf.h"
 
 #include <QImage>
+#include <QRect>
 #include <QRectF>
 #include <QSize>
 #include <QString>
@@ -57,6 +58,12 @@ class GeckoWaylandGlPresenter {
   // Test hooks: the last presented frame read back from the GL surface
   // before the swap (DALINIRA_WAYLAND_GL_READBACK=1 only, otherwise null).
   QImage lastReadback() const { return readback_; }
+  // Live glass (side panel, window controls strip: one slot each): after
+  // each draw (at most ~30 times a second per slot) only `logical` (window
+  // coordinates) is read back. Empty stops that slot.
+  static constexpr int kBackdropSampleSlots = 2;
+  void setBackdropSampleRect(int slot, const QRect &logical);
+  QImage backdropSample(int slot, QRect *logical) const;
 
   struct Counters {
     qint64 dmabufFrames = 0, imageFrames = 0, importFailures = 0, drawFailures = 0, fencesWaited = 0;
@@ -66,8 +73,11 @@ class GeckoWaylandGlPresenter {
  private:
   struct Private;
   std::unique_ptr<Private> d;
+  void takeBackdropSample();
   Counters counters_;
   QImage readback_;
+  QImage backdropSample_[kBackdropSampleSlots];
+  QRect backdropSampleRect_[kBackdropSampleSlots];
 };
 
 }  // namespace dalinira::engine::wayland

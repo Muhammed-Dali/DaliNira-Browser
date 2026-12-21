@@ -37,6 +37,7 @@
 #include "core/application_identity.h"
 #include "core/browser_icons.h"
 #include "core/default_browser_integration.h"
+#include "core/egl_vendor_policy.h"
 #include "core/performance_diagnostics.h"
 #include "core/single_instance.h"
 #include "i18n/i18n.h"
@@ -54,6 +55,7 @@
 #include "layout/browser_layout.h"
 #include "layout/theme_catalog.h"
 #include "engine/gecko/gecko_backend.h"
+#include "engine/gecko/gecko_host_process.h"
 #include "engine/gecko/gecko_runtime.h"
 #include "engine/gecko/gecko_session.h"
 #include "tor/tor_r8_live_verifier.h"
@@ -422,6 +424,21 @@ int main(int argc, char *argv[]) {
   // The embedded Gecko host window is a foreign X window: keep its siblings
   // (Settings and other internal Qt pages) alien.
   QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
+
+  // On a hybrid Wayland system with an Intel/AMD boot GPU the UI renders on
+  // that GPU, yet glvnd loads the NVIDIA EGL stack too (~37 MB). Pin glvnd to
+  // Mesa for this process (the Gecko host gets the same pin) when the policy
+  // allows; before any QApplication exists.
+  {
+    const auto pin = dalinira::egl_vendor::decideMesaPin(
+        QStringLiteral("/"), QStringLiteral("/usr/share/glvnd/egl_vendor.d"),
+        QProcessEnvironment::systemEnvironment(), [](const QString &manifest) {
+          return dalinira::engine::GeckoHostProcess::gpuSelectionAllowed(
+              QStringLiteral("__EGL_VENDOR_LIBRARY_FILENAMES"), manifest);
+        });
+    if (pin.apply) qputenv("__EGL_VENDOR_LIBRARY_FILENAMES", pin.manifest.toUtf8());
+    qInfo().noquote() << "EGL vendor pin:" << (pin.apply ? "Mesa" : "unchanged") << "-" << pin.reason;
+  }
 
   // GIO's proxy resolver in this process is DaliNira's decision (before
   // anything asks GIO for its default resolver).

@@ -69,6 +69,10 @@ pref("extensions.update.url", "https://versioncheck.addons.mozilla.org/update/Ve
 pref("extensions.update.background.url", "https://versioncheck-bg.addons.mozilla.org/update/VersionCheck.php?reqVersion=%REQ_VERSION%&id=%ITEM_ID%&version=%ITEM_VERSION%&maxAppVersion=%ITEM_MAXAPPVERSION%&status=%ITEM_STATUS%&appID=%7Bec8030f7-c20a-464f-9b0e-13a3a9e97384%7D&appVersion=%APP_VERSION%&appOS=%APP_OS%&appABI=%APP_ABI%&locale=%APP_LOCALE%&currentAppVersion=%CURRENT_APP_VERSION%&updateType=%UPDATE_TYPE%&compatMode=%COMPATIBILITY_MODE%");
 pref("privacy.authPromptSpoofingProtection", true);
 pref("privacy.trackingprotection.cryptomining.enabled", true);
+// Containers: Gecko's ContextualIdentityService keeps the list. Never turn
+// this off at runtime: Gecko then closes every container tab and deletes
+// all container data.
+pref("privacy.userContext.enabled", true);
 pref("privacy.trackingprotection.fingerprinting.enabled", true);
 pref("privacy.trackingprotection.harmfuladdon.enabled", true);
 pref("privacy.globalprivacycontrol.pbmode.enabled", true);
@@ -81,6 +85,17 @@ pref("privacy.globalprivacycontrol.pbmode.enabled", true);
 // common case at the memory of one idle content process.
 pref("dom.ipc.processPrelaunch.enabled", true);
 pref("dom.ipc.processPrelaunch.fission.number", 1);
+
+// The "web" remote type holds about:dalinira-newtab, the only non-isolated
+// web content here (Fission sites use webIsolated and are unaffected; see
+// ContentParent::GetMaxProcessCount / GetMaxWebProcessCount). By default it
+// opens up to 8 processes, one per New Tab, each decoding the wallpaper again
+// (~35-50 MB each, measured 2026-12-22). One shared process is enough.
+pref("dom.ipc.processCount", 1);
+
+// Back/forward cache: Gecko's -1 default sizes it from RAM (8 on 16 GB); each
+// cached page keeps its whole DOM and, with Fission, its process alive.
+pref("browser.sessionhistory.max_total_viewers", 4);
 
 // --- Network: a configured proxy is never bypassed --------------------------
 // Gecko lets its own services go DIRECT when a proxy fails: Remote Settings
@@ -121,7 +136,13 @@ pref("browser.download.useDownloadDir", false);
 pref("browser.download.open_pdf_attachments_inline", false);
 pref("browser.helperApps.neverAsk.saveToDisk", "");
 pref("browser.helperApps.neverAsk.openFile", "");
+// The PDF viewer (pdf.js, pdfviewer.js) stays off until DaliNira's live
+// "Open PDFs in DaliNira" setting turns it on; a PDF never runs scripts or
+// XFA forms, and the viewer follows the system light/dark theme.
 pref("pdfjs.disabled", true);
+pref("pdfjs.enableScripting", false);
+pref("pdfjs.enableXfa", false);
+pref("pdfjs.viewerCssTheme", 0);
 
 // M3-B6 find in page: results go to DaliNira's find bar; no system sound.
 pref("accessibility.typeaheadfind.enablesound", false);

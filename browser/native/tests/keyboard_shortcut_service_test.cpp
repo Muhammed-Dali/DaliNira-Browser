@@ -47,6 +47,7 @@ void defaultRegistry(const QString &dir) {
   // The shortcuts DaliNira bound before the registry existed keep working.
   KeyboardShortcutService service(dir + QStringLiteral("/defaults.ini"));
   assert(service.shortcuts(QStringLiteral("tabs.new")) == QList<QKeySequence>{seq(Qt::CTRL | Qt::Key_T)});
+  assert(service.shortcuts(QStringLiteral("tile.new_tab")) == QList<QKeySequence>{seq(Qt::ALT | Qt::Key_T)});
   assert(service.shortcuts(QStringLiteral("tabs.close")) == QList<QKeySequence>{seq(Qt::CTRL | Qt::Key_W)});
   assert(service.shortcuts(QStringLiteral("tabs.reopen_closed")) == QList<QKeySequence>{seq(Qt::CTRL | Qt::SHIFT | Qt::Key_T)});
   assert((service.shortcuts(QStringLiteral("navigation.reload")) == QList<QKeySequence>{seq(Qt::CTRL | Qt::Key_R), seq(Qt::Key_F5)}));
@@ -58,6 +59,14 @@ void defaultRegistry(const QString &dir) {
   assert(service.shortcuts(QStringLiteral("tabs.select_1")) == QList<QKeySequence>{seq(Qt::CTRL | Qt::Key_1)});
   assert(service.shortcuts(QStringLiteral("tabs.select_8")) == QList<QKeySequence>{seq(Qt::CTRL | Qt::Key_8)});
   assert(service.shortcuts(QStringLiteral("tabs.select_last")) == QList<QKeySequence>{seq(Qt::CTRL | Qt::Key_9)});
+  // Workspaces (Zen model): next / previous, in the windows-and-tabs group.
+  assert(service.shortcuts(QStringLiteral("workspaces.next")) ==
+         QList<QKeySequence>{seq(Qt::ALT | Qt::Key_PageDown)});
+  assert(service.shortcuts(QStringLiteral("workspaces.previous")) ==
+         QList<QKeySequence>{seq(Qt::ALT | Qt::Key_PageUp)});
+  for (const auto &definition : registry)
+    if (definition.id.startsWith(QStringLiteral("workspaces.")))
+      assert(definition.category == QStringLiteral("windows_tabs"));
   assert(service.customizedCount() == 0);
   // Zen's group order, DaliNira's own features last.
   assert((KeyboardShortcutService::categories() == QStringList{

@@ -53,6 +53,10 @@ class GeckoPresentationSurface : public QObject {
   // The frame last presented for `view` while it is the presented view
   // (compositor-owned copy); null otherwise or where the transport has none.
   QImage lastFrameFor(const GeckoEngineView *view) const;
+  // Live glass, for the presented view only (`slot`: see EngineView;
+  // `rect`: view coordinates, logical; empty stops that slot).
+  void setBackdropSampleRect(const GeckoEngineView *view, int slot, const QRect &rect);
+  QImage backdropSampleFor(const GeckoEngineView *view, int slot, QRect *rect) const;
   bool isPageShown(const GeckoEngineView *view) const;
   void viewResized(GeckoEngineView *view);
   // Keyboard focus follows Qt's focus widget: the page gets the X11 input

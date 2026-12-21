@@ -124,6 +124,17 @@ const DngPageTools = (() => {
   }
   // "Save link as": the same hand-over to DaliNira's download manager as a
   // download the page starts itself (cookies only for the page's own origin).
+  // The PDF viewer's download button (DaliNiraPdfjsParent.sys.mjs): the PDF's
+  // bytes as an export file DaliNira moves to the downloads folder.
+  function exportPdfBlob(t, bytes, suggestedName) {
+    if (!enabled || !EXPORT_ROOT || !(bytes instanceof Uint8Array) || !bytes.length) return;
+    const token = Services.uuid.generateUUID().toString().replace(/[{}-]/g, "").toLowerCase();
+    const path = exportPath(token, ".pdf");
+    IOUtils.write(path, bytes, { mode: "create" }).then(
+      () => ipcTabSend(t, "pdf-save", { token, suggestedName }),
+      e => console.error("DaliNira: the PDF export failed", e));
+  }
+
   function saveLink(t, msg) {
     current(t, msg.documentId);
     DngCore.saveLink(t, msg.url);
@@ -238,7 +249,11 @@ const DngPageTools = (() => {
     "privacy.baselineFingerprintingProtection": v => typeof v === "boolean",
     "privacy.resistFingerprinting": v => typeof v === "boolean",
     "privacy.resistFingerprinting.letterboxing": v => typeof v === "boolean",
+    // "Open PDFs in DaliNira" (pdfviewer.js); never in Tor mode.
+    "pdfjs.disabled": v => typeof v === "boolean",
   });
+  // Read when used: the module is also loaded where Services.prefs is absent.
+  const torMode = () => Services.prefs.getBoolPref("dalinira.tor.mode", false);
   function setPreferences(msg) {
     if (!msg.prefs || typeof msg.prefs !== "object" || Array.isArray(msg.prefs)) throw new Error("invalid-argument");
     const entries = Object.entries(msg.prefs);
@@ -248,6 +263,14 @@ const DngPageTools = (() => {
     }
     let applied = 0;
     for (const [name, value] of entries) {
+      if (name === "pdfjs.disabled") {
+        if (!torMode() && Services.prefs.getBoolPref(name, true) !== value) {
+          Services.prefs.setBoolPref(name, value);
+          DngPdfViewer.applyEnabled(!value);
+        }
+        ++applied;
+        continue;
+      }
       if (typeof value === "boolean") Services.prefs.setBoolPref(name, value);
       else if (typeof value === "number") Services.prefs.setIntPref(name, value);
       else if (typeof value === "string") Services.prefs.setStringPref(name, value);
@@ -256,7 +279,7 @@ const DngPageTools = (() => {
     return { applied };
   }
 
-  return { feature, get enabled() { return enabled; }, printPdf, printDocument, snapshot, saveLink, setMuted,
+  return { feature, get enabled() { return enabled; }, printPdf, printDocument, snapshot, saveLink, exportPdfBlob, setMuted,
     setInactiveMedia, setCookiePolicy, setPreferences,
     negotiate(features) { enabled = !!EXPORT_ROOT && Array.isArray(features) && features.includes(feature); } };
 })();

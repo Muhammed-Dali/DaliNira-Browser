@@ -160,6 +160,17 @@ for (const {blocking, cancel} of [{blocking: false}, {blocking: true}, {blocking
   source = source.replace('let enabled=false,epoch=0', 'let enabled=true,epoch=0')
     .replace(' function validVisual(', ' globalThis.visualDefaults=Object.fromEntries(Object.entries(visual).map(([k,v])=>[k,v===\"boolean\"?false:v[0]]));\n function validVisual(');
   vm.runInContext(source, f.context);
+  // "Open link in split tab": the optional splitTab flag is a strict boolean.
+  if (!blocking && !cancel) {
+    const {stateValid} = f.context.window.DngNewTab;
+    const base = {revision: 1, providerId: 'Google', providerLabel: 'Google', placeholder: 'Search',
+      providers: [], items: [], visual: f.context.visualDefaults, source: 'custom', suggestions: false,
+      suggestionsAllowed: false, removeLabel: 'Remove', cards: {downloads: 0},
+      background: {custom: false, allowed: false, status: ''}};
+    for (const flag of [true, false]) assert.equal(stateValid({...base, splitTab: flag}), stateValid(base));
+    for (const bad of ['true', 1, null, {}]) assert.equal(stateValid({...base, splitTab: bad}), false);
+    assert.equal(stateValid({...base, splitTab: true, extra: true}), false);
+  }
   const pending = f.context.window.DngNewTab.command({type: 'load_internal_page', protocol: 3,
     requestId: 'internal-1', ...f.target(t), page: 'newtab', bundleId: '0'.repeat(32),
     state: {revision: 1, providerId: 'Google', providerLabel: 'Google', placeholder: 'Search',

@@ -318,6 +318,19 @@ QImage GeckoPresentationSurface::lastFrameFor(const GeckoEngineView *view) const
   return embedder_->lastPresentedFrame();
 }
 
+void GeckoPresentationSurface::setBackdropSampleRect(const GeckoEngineView *view, int slot, const QRect &rect) {
+  // Only the presented view speaks for the shared page surface; the
+  // container fills the view: view coordinates are page coordinates.
+  if (!embedder_ || !isPresenting(view)) return;
+  embedder_->setBackdropSampleRect(slot, rect);
+}
+
+QImage GeckoPresentationSurface::backdropSampleFor(const GeckoEngineView *view, int slot, QRect *rect) const {
+  if (rect) *rect = QRect();
+  if (!embedder_ || !isPageShown(view)) return {};
+  return embedder_->backdropSample(slot, rect);
+}
+
 bool GeckoPresentationSurface::isPageShown(const GeckoEngineView *view) const {
   return isPresenting(view) && container_->isVisible() && !displayShowFailed_ && displayReady();
 }

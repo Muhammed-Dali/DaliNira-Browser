@@ -1,0 +1,237 @@
+# DaliNira Browser features
+
+This page lists everything DaliNira can do and tells you which features you
+have to turn on yourself after installing it. Many features are **off by
+default**: DaliNira starts as a plain, quiet browser, and you choose what to
+add.
+
+All settings are on one page: open **Settings** from the main menu or go to
+`dalinira://settings`. **Settings → Features** has an on/off switch for each
+major DaliNira feature, so it is the quickest place to start.
+
+- [First start: what to turn on](#first-start-what-to-turn-on)
+- [Tabs, layouts and windows](#tabs-layouts-and-windows)
+- [Split view (tab tiling)](#split-view-tab-tiling)
+- [Workspaces and containers](#workspaces-and-containers)
+- [Sound effects and audio](#sound-effects-and-audio)
+- [Microphone, camera and calls](#microphone-camera-and-calls)
+- [Privacy and security](#privacy-and-security)
+- [Lang Password](#lang-password)
+- [Tor tabs](#tor-tabs)
+- [Web apps and Smart Quick Access](#web-apps-and-smart-quick-access)
+- [Downloads, PDF and page tools](#downloads-pdf-and-page-tools)
+- [Performance and memory](#performance-and-memory)
+- [Extensions and themes](#extensions-and-themes)
+- [Languages and settings](#languages-and-settings)
+
+## First start: what to turn on
+
+The welcome screen asks for your language, layout, theme, search engine and
+privacy choices, and offers to import data from another browser. After that,
+these features are still off. Turn on the ones you want:
+
+| Feature | Default | Where to turn it on |
+| --- | --- | --- |
+| Sound effects (equalizer and effects) | Off | **Settings → Features → Sound effects**, or the switch on the Sound effects page (`dalinira://audio-effects`) |
+| Microphone noise reduction | Off | **Settings → Features → Microphone noise reduction**, or Sound effects → Microphone |
+| Spatial audio | Off | Sound effects → Spatial audio |
+| Workspaces | Off | **Settings → Features → Workspaces** |
+| Tab preview images | Off | **Settings → Features → Tab preview images**, or **Settings → Performance** |
+| Translucent side panel | Off | **Settings → Appearance → Translucent side panel** (side layouts) |
+| Icons while the side panel is hidden | Off | **Settings → Appearance → Show icons while hidden (narrow strip)** (needs **Auto-hide side tabs**) |
+| Bookmarks in the side panel | Off | **Settings → Appearance → Show bookmarks in the side panel** |
+| Compact top bar (classic layout) | Off | **Settings → Appearance → Show address bar and tabs on the same row (Compact mode)** |
+| DRM / protected video (Widevine) | Off | **Settings → Privacy and security → DRM & Protected Content** |
+| HTTPS-Only Mode | Off | **Settings → Privacy and security** |
+| Secure DNS (DNS over HTTPS) | System default | **Settings → Privacy and security → Secure DNS mode** |
+| Strict fingerprinting resistance | Off | **Settings → Privacy and security** |
+| Adult content protection | Off | **Settings → Privacy and security → Adult Content Protection** |
+| Lang Password vault | Not set up | Open `dalinira://passwords` and create a master password |
+
+These are **on** from the start, and each one can be turned off:
+
+| Feature | Where to turn it off |
+| --- | --- |
+| uBlock Origin ad and tracker blocking | Its toolbar button (turn it off for one site) |
+| Enhanced Tracking Protection (Strict) | **Settings → Privacy and security → Enhanced Tracking Protection** |
+| Tab sleeping | **Settings → Features → Tab sleeping**, or **Settings → Performance** |
+| Split view (tab tiling) | **Settings → Features → Tab tiling** |
+| Desktop media controls (MPRIS) | **Settings → Features → Media controls** |
+| Web app quick launcher | **Settings → Features → Web app quick launcher** |
+| Password autofill (after the vault is set up) | **Settings → Features → Password autofill** |
+| PDF viewer | **Settings → Site Settings and Permissions → PDF documents** |
+
+## Tabs, layouts and windows
+
+- **Three layouts:** classic tabs on top, or a side tab panel on the left or
+  right. Choose one under **Settings → Appearance → Browser Layout & Panels**.
+- **Auto-hide side tabs:** the side panel hides on websites and slides in
+  when the pointer reaches the window edge. The window buttons appear when the
+  pointer reaches the top edge, so pages use the whole window (compact mode).
+- **Icon strip:** with auto-hide on, a narrow strip of tab icons can stay
+  visible while the panel is hidden.
+- **Translucent side panel:** a frosted-glass panel that shows the page
+  behind it, blurred, with adjustable opacity and blur. The top window-button
+  strip follows the same setting.
+- **Pinned grid and folders:** in the side panel, pinned tabs and saved sites
+  appear as a grid of icons at the top, and tab groups appear as folders.
+- **Compact top bar:** in the classic layout, the address bar and the tabs can
+  share one row. Drag the handle between them to resize; double-click it to
+  reset.
+- **Bookmarks bar** with several visibility modes, including a floating bar
+  (**Alt+Shift+B**).
+- **Tab groups**, tab search, duplicate and pinned tabs, and reopening closed
+  tabs.
+- **Dragging tabs between windows:** on KDE Plasma 6.1 or later (Wayland), a
+  dragged-out tab moves its new window with the pointer.
+- **Themes:** light, dark or system, DaliNira's own themes, and installed
+  Firefox themes.
+- **New Tab page** with a search box, shortcuts, an analog clock and built-in
+  or custom wallpapers.
+- **Keyboard shortcuts:** every shortcut can be changed under **Settings →
+  Keyboard Shortcuts**, with conflict detection and reset.
+
+## Split view (tab tiling)
+
+Show up to four tabs side by side in one window.
+
+- Right-click a tab and choose **Tile** to put it beside the current tab, or
+  **New tiled tab** to open an empty one. **Untile** takes it back out.
+- Right-click a link, bookmark, history entry or New Tab shortcut and choose
+  **Open link in split tab**.
+- **Alt+T** opens a new tiled tab. The **Tiled tabs** toolbar button shows how
+  many tabs are tiled.
+- Choose the arrangement under **Layout** in the tab menu, and drag the
+  dividers to resize the panes.
+- Inactive panes can sleep to save memory; click a sleeping pane to wake it.
+
+## Workspaces and containers
+
+- **Containers** keep sites apart: each container has its own cookies and site
+  data, so you can be signed in to the same site with different accounts at
+  once. Right-click a tab and choose **Open in another container**, or
+  right-click a link and choose **Open link in container**. Containers are
+  managed under **Settings → Workspaces and containers**.
+- **Workspaces** (turn on under **Settings → Features**) group your tabs into
+  separate spaces, such as Work and Personal. Each workspace can use its own
+  container and keeps its own pinned tabs and folders. Switch with
+  **Alt+Page Down** and **Alt+Page Up**, or move a tab with **Move to
+  workspace** in its menu.
+
+## Sound effects and audio
+
+Open the Sound effects page from the toolbar or at `dalinira://audio-effects`.
+
+- A **32-band equalizer** with AutoEQ headphone presets, a parametric EQ, tone
+  controls and a stereo widener.
+- A compressor, a limiter and automatic gain; a bass enhancer, an exciter and
+  reverb; crossfeed; dialogue clarity, levelling and night mode.
+- **Spatial audio:** headphones (speakers in front), wide speakers, or 8D /
+  rotating sound.
+- **Site profiles:** music, film and speech presets chosen per site.
+  **Whitelist mode** (Site profiles → *Run only on allowed sites*) applies the
+  effects only to the sites in your lists.
+- On Linux with **PipeWire**, the effects process DaliNira's own audio in a
+  private sink. This works on every site, including DRM-protected players, and
+  leaves other applications untouched. It reconnects by itself if PipeWire
+  restarts.
+- **Pulse** recognizes the song that is playing. It sends only an audio
+  fingerprint, made on your computer, to Shazam's recognition service.
+
+## Microphone, camera and calls
+
+- Sites ask before they can use the microphone or camera. The prompt shows a
+  camera preview and a microphone level bar; you pick the device and how long
+  to remember the answer.
+- The address bar shows when a site is using the microphone or camera, and a
+  red mark on the tab shows which tab is recording.
+- **Microphone noise reduction** (RNNoise) removes keyboard, fan and room noise
+  in calls. It runs locally.
+
+## Privacy and security
+
+- **uBlock Origin** is bundled and blocks ads and trackers.
+- **Enhanced Tracking Protection** runs in Strict mode by default.
+- Tracking parameters such as `utm_*`, `fbclid` and `gclid` are removed from
+  links.
+- Third-party cookies and insecure (mixed) content are blocked by default.
+- **Global Privacy Control** (`Sec-GPC`) is sent to sites.
+- Optional: HTTPS-Only Mode, Secure DNS, strict fingerprinting resistance with
+  a standard font set, and adult content protection.
+- **DRM / protected content** (Google Widevine) is off until you turn it on.
+  Widevine is downloaded from Google only then, and each site must be allowed.
+  Tor tabs never get DRM.
+- **Private windows** keep nothing on disk.
+- Per-site permissions and site data can be reviewed and removed under
+  **Settings → Site Settings and Permissions**.
+- **Restore defaults** in Privacy and security resets the privacy settings and
+  keeps your data.
+
+## Lang Password
+
+Lang Password is DaliNira's local password vault (`dalinira://passwords`).
+Your passwords are encrypted on your computer and never sent to a server. A
+one-time **recovery key** restores access if you forget the master password.
+Once the vault is set up, DaliNira can fill saved logins into sign-in forms.
+
+## Tor tabs
+
+Open **New Tor Tab** from the main menu to browse through the bundled Tor
+client. Tor tabs use a separate engine process and profile, cut off from your
+normal tabs and from Lang Password. **New Identity** starts a fresh Tor
+session. Tor tabs are not Tor Browser: use Tor Browser when you need its full
+anonymity protections.
+
+## Web apps and Smart Quick Access
+
+- Sites with a web app manifest (YouTube, for example) can be installed from
+  the address bar. An installed app has its own window, icon and taskbar
+  entry.
+- **Smart Quick Access:** a small button on the edge of a web app window opens
+  a ring of shortcuts: other web apps, downloads, Pulse, sound effects and
+  settings. Switching platforms happens in the same window, and the platform
+  you leave is paused.
+- Configure the ring under **Settings → Web apps → Quick Access**.
+
+## Downloads, PDF and page tools
+
+- **Downloads** (`dalinira://downloads`) with parallel segments, resume and
+  retries.
+- **Media downloads** from supported sites, when `yt-dlp` and `ffmpeg` are
+  installed.
+- **PDF viewer:** PDFs open in a tab. You can search them with **Ctrl+F**, print
+  them, or save them. To download PDFs instead, change **Settings → Site
+  Settings and Permissions → PDF documents**.
+- **Printing** and **Save as PDF** for any page (**Ctrl+P**).
+- **Page translation** with Google, Google Cloud, DeepL or LibreTranslate.
+- **Find in page** (**Ctrl+F**) and saving pages.
+- **Desktop media controls:** play, pause and skip from your desktop's media
+  player (MPRIS), with the cover image.
+
+## Performance and memory
+
+- **Tab sleeping:** unused tabs give their memory back in two stages. Tabs with
+  unsaved form input are never put to sleep automatically. Sites you add to the
+  never-sleep list stay awake.
+- At startup only the tab you were on loads; the other tabs load when you open
+  them.
+- **Settings → Performance** shows how much memory DaliNira is using.
+- **Native Wayland** with GPU drawing (Intel and AMD through Mesa) when it is
+  available, and an X11 fallback.
+
+## Extensions and themes
+
+- Install Firefox extensions (`.xpi`) and themes from the add-on store or from
+  a file. Manage them at `dalinira://extensions`.
+- Pin extension buttons to the toolbar from the Extensions (puzzle) menu.
+- Extensions can update themselves; you can turn that off.
+
+## Languages and settings
+
+- The interface is available in English, Turkish, Arabic and French. You can
+  change the language without restarting.
+- **Settings → Reset settings** returns DaliNira to its defaults.
+- Import your data from another browser during the first start. Bookmarks
+  can also be imported later from an HTML file under **Settings → Bookmarks**.
+
+Back to the [README](../README.md).

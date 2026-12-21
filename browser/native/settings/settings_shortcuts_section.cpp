@@ -11,6 +11,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPointer>
 #include <QPushButton>
 #include <QStyle>
@@ -194,6 +195,134 @@ struct ShortcutRow {
   QLabel *message = nullptr;
 };
 
+// Paints a classic monochrome BrowserIcon directly so it stays sharp on HiDPI
+// screens and automatically follows live Dark/Light theme switches.
+class ShortcutIconWidget final : public QWidget {
+ public:
+  explicit ShortcutIconWidget(BrowserIcon icon, int sizePx, QWidget *parent)
+      : QWidget(parent), icon_(BrowserIcons::icon(icon)) {
+    setObjectName(QStringLiteral("settings-shortcut-icon"));
+    setFixedSize(sizePx, sizePx);
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+  }
+
+  void setIcon(BrowserIcon icon) {
+    icon_ = BrowserIcons::icon(icon);
+    update();
+  }
+
+ protected:
+  void paintEvent(QPaintEvent *) override {
+    QPainter painter(this);
+    icon_.paint(&painter, rect(), Qt::AlignCenter);
+  }
+
+ private:
+  QIcon icon_;
+};
+
+BrowserIcon actionIcon(const QString &actionId) {
+  if (actionId == QLatin1String("window.new")) return BrowserIcon::Window;
+  if (actionId == QLatin1String("window.new_incognito")) return BrowserIcon::Incognito;
+  if (actionId == QLatin1String("window.close")) return BrowserIcon::Exit;
+  if (actionId == QLatin1String("window.fullscreen")) return BrowserIcon::Fullscreen;
+  if (actionId == QLatin1String("tabs.new")) return BrowserIcon::NewTab;
+  if (actionId == QLatin1String("tabs.close")) return BrowserIcon::Close;
+  if (actionId == QLatin1String("tabs.reopen_closed")) return BrowserIcon::Reset;
+  if (actionId == QLatin1String("tabs.next")) return BrowserIcon::ArrowRight;
+  if (actionId == QLatin1String("tabs.previous")) return BrowserIcon::ArrowLeft;
+  if (actionId.startsWith(QLatin1String("tabs.select_"))) return BrowserIcon::Keyboard;
+  if (actionId == QLatin1String("tabs.duplicate")) return BrowserIcon::Cards;
+  if (actionId == QLatin1String("tabs.search")) return BrowserIcon::Search;
+  if (actionId == QLatin1String("tabs.sleep_others")) return BrowserIcon::Clock;
+  if (actionId == QLatin1String("tile.new_tab")) return BrowserIcon::Grid;
+  if (actionId == QLatin1String("tile.next_pane")) return BrowserIcon::ArrowRight;
+  if (actionId == QLatin1String("tile.previous_pane")) return BrowserIcon::ArrowLeft;
+  if (actionId == QLatin1String("workspaces.next")) return BrowserIcon::ArrowRight;
+  if (actionId == QLatin1String("workspaces.previous")) return BrowserIcon::ArrowLeft;
+  if (actionId == QLatin1String("navigation.back")) return BrowserIcon::ArrowLeft;
+  if (actionId == QLatin1String("navigation.forward")) return BrowserIcon::ArrowRight;
+  if (actionId == QLatin1String("navigation.reload")) return BrowserIcon::Reload;
+  if (actionId == QLatin1String("navigation.stop")) return BrowserIcon::Stop;
+  if (actionId == QLatin1String("navigation.home")) return BrowserIcon::Home;
+  if (actionId == QLatin1String("navigation.focus_address")) return BrowserIcon::Search;
+  if (actionId == QLatin1String("find.open")) return BrowserIcon::FindInPage;
+  if (actionId == QLatin1String("find.next")) return BrowserIcon::ChevronDown;
+  if (actionId == QLatin1String("find.previous")) return BrowserIcon::ChevronUp;
+  if (actionId == QLatin1String("page.save")) return BrowserIcon::Save;
+  if (actionId == QLatin1String("page.print")) return BrowserIcon::Print;
+  if (actionId == QLatin1String("page.view_source")) return BrowserIcon::Javascript;
+  if (actionId == QLatin1String("history.open")) return BrowserIcon::History;
+  if (actionId == QLatin1String("bookmarks.add_current")) return BrowserIcon::BookmarkAdd;
+  if (actionId == QLatin1String("bookmarks.manager")) return BrowserIcon::BookmarksLibrary;
+  if (actionId == QLatin1String("bookmarks.toggle_bar")) return BrowserIcon::BookmarksToolbar;
+  if (actionId == QLatin1String("bookmarks.focus_bar")) return BrowserIcon::BookmarksMenu;
+  if (actionId == QLatin1String("downloads.open")) return BrowserIcon::Download;
+  if (actionId == QLatin1String("zoom.in") || actionId == QLatin1String("zoom.out")) return BrowserIcon::Zoom;
+  if (actionId == QLatin1String("zoom.reset")) return BrowserIcon::Reset;
+  if (actionId == QLatin1String("tabs.group_new")) return BrowserIcon::Folder;
+  if (actionId == QLatin1String("tabs.group_add_tab")) return BrowserIcon::FolderOpen;
+  if (actionId == QLatin1String("tabs.group_close")) return BrowserIcon::Close;
+  if (actionId == QLatin1String("sidepanel.toggle")) return BrowserIcon::Pin;
+  if (actionId == QLatin1String("settings.open")) return BrowserIcon::Settings;
+  if (actionId == QLatin1String("dalinira.passwords")) return BrowserIcon::Password;
+  if (actionId == QLatin1String("dalinira.audio_effects")) return BrowserIcon::Audio;
+  return BrowserIcon::Keyboard;
+}
+
+bool isTabNumberAction(const QString &actionId) {
+  return actionId.startsWith(QLatin1String("tabs.select_"));
+}
+
+struct VisualShortcutGroup {
+  QString labelKey;
+  BrowserIcon icon;
+  QVector<dalinira::ShortcutActionDefinition> mainItems;
+  QVector<dalinira::ShortcutActionDefinition> collapsedItems;
+};
+
+QVector<VisualShortcutGroup> buildVisualGroups() {
+  QVector<VisualShortcutGroup> groups;
+  const auto &reg = KeyboardShortcutService::registry();
+  const auto collect = [&](auto predicate) {
+    QVector<dalinira::ShortcutActionDefinition> out;
+    for (const auto &def : reg)
+      if (predicate(def)) out.append(def);
+    return out;
+  };
+  // Split the dense Windows & Tabs category visually into main window/tab
+  // shortcuts (+ collapsible 1-9 tab numbers), Split View (Tiling), and
+  // Workspaces, while keeping the service's underlying 7 categories intact.
+  groups.append({QStringLiteral("shortcuts.category.windows_tabs"), BrowserIcon::Window,
+                 collect([](const auto &d) {
+                   return d.category == QLatin1String("windows_tabs") &&
+                          !isTabNumberAction(d.id) &&
+                          !d.id.startsWith(QLatin1String("tile.")) &&
+                          !d.id.startsWith(QLatin1String("workspaces."));
+                 }),
+                 collect([](const auto &d) {
+                   return d.category == QLatin1String("windows_tabs") && isTabNumberAction(d.id);
+                 })});
+  groups.append({QStringLiteral("shortcuts.group.tiling"), BrowserIcon::Grid,
+                 collect([](const auto &d) { return d.id.startsWith(QLatin1String("tile.")); }), {}});
+  groups.append({QStringLiteral("shortcuts.group.workspaces"), BrowserIcon::Folder,
+                 collect([](const auto &d) { return d.id.startsWith(QLatin1String("workspaces.")); }), {}});
+  const std::pair<const char *, BrowserIcon> rest[] = {
+      {"navigation", BrowserIcon::Website},
+      {"search_find", BrowserIcon::Search},
+      {"page_operations", BrowserIcon::Content},
+      {"history_bookmarks", BrowserIcon::Bookmark},
+      {"media_display", BrowserIcon::Zoom},
+      {"dalinira", BrowserIcon::Tune},
+  };
+  for (const auto &[cat, icon] : rest) {
+    const QString catId = QString::fromLatin1(cat);
+    groups.append({QStringLiteral("shortcuts.category.") + catId, icon,
+                   collect([&](const auto &d) { return d.category == catId; }), {}});
+  }
+  return groups;
+}
+
 // The reset icon in the page's theme (BrowserIcons are drawn for the dark chrome).
 QIcon resetIcon(const QWidget *widget) {
   Q_UNUSED(widget);
@@ -282,6 +411,7 @@ QWidget *SettingsPage::createShortcutsSection() {
   KeyboardShortcutService &service = KeyboardShortcutService::instance();
   auto rows = std::make_shared<std::vector<ShortcutRow>>();
   auto groupTitles = std::make_shared<std::vector<std::pair<QLabel *, QString>>>();
+  auto disclosureLabels = std::make_shared<std::vector<std::pair<QLabel *, QString>>>();
 
   auto *intro = new QLabel(I18n::text(QStringLiteral("shortcuts.instructions")), section.page);
   intro->setObjectName(QStringLiteral("settings-shortcuts-intro"));
@@ -360,15 +490,99 @@ QWidget *SettingsPage::createShortcutsSection() {
     row.edit->flash(true);
   };
 
+  const auto addShortcutRow = [&](QWidget *parent, QVBoxLayout *targetLayout,
+                                  const dalinira::ShortcutActionDefinition &definition) {
+    auto *row = new QWidget(parent);
+    row->setObjectName(QStringLiteral("settings-shortcut-row"));
+    row->setProperty("shortcutAction", definition.id);
+    auto *layout = new QHBoxLayout(row);
+    layout->setContentsMargins(0, 3, 0, 3);
+    layout->setSpacing(12);
+
+    ShortcutRow entry;
+    entry.actionId = definition.id;
+
+    // Leading classic 16x16 icon + label column (~60% width).
+    auto *labelWrap = new QWidget(row);
+    labelWrap->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    auto *labelLayout = new QHBoxLayout(labelWrap);
+    labelLayout->setContentsMargins(0, 0, 0, 0);
+    labelLayout->setSpacing(10);
+    auto *iconWidget = new ShortcutIconWidget(actionIcon(definition.id), 16, labelWrap);
+    labelLayout->addWidget(iconWidget, 0, Qt::AlignVCenter);
+    entry.title = new QLabel(I18n::text(definition.labelKey), labelWrap);
+    entry.title->setObjectName(QStringLiteral("settings-shortcut-label"));
+    entry.title->setWordWrap(true);
+    entry.title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    entry.title->setMinimumHeight(30);
+    labelLayout->addWidget(entry.title, 1, Qt::AlignVCenter);
+    layout->addWidget(labelWrap, 3, Qt::AlignTop);
+
+    // The pill column: ~40% of the row, as in Zen; the reset button sits
+    // just before the pill and keeps its space while hidden.
+    auto *pillColumn = new QWidget(row);
+    pillColumn->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    pillColumn->setMinimumWidth(220);
+    auto *pillLayout = new QVBoxLayout(pillColumn);
+    pillLayout->setContentsMargins(0, 0, 0, 0);
+    pillLayout->setSpacing(4);
+    auto *pillLine = new QHBoxLayout;
+    pillLine->setContentsMargins(0, 0, 0, 0);
+    pillLine->setSpacing(6);
+    entry.reset = new QPushButton(pillColumn);
+    entry.reset->setObjectName(QStringLiteral("settings-shortcut-reset"));
+    entry.reset->setProperty("shortcutAction", definition.id);
+    entry.reset->setIcon(resetIcon(this));
+    entry.reset->setIconSize(QSize(14, 14));
+    entry.reset->setCursor(Qt::PointingHandCursor);
+    QSizePolicy keepSpace = entry.reset->sizePolicy();
+    keepSpace.setRetainSizeWhenHidden(true);
+    entry.reset->setSizePolicy(keepSpace);
+    pillLine->addWidget(entry.reset, 0, Qt::AlignVCenter);
+    entry.edit = new ShortcutCaptureButton(pillColumn);
+    entry.edit->setProperty("shortcutAction", definition.id);
+    entry.title->setBuddy(entry.edit);
+    pillLine->addWidget(entry.edit, 1);
+    pillLayout->addLayout(pillLine);
+    entry.message = new QLabel(pillColumn);
+    entry.message->setObjectName(QStringLiteral("settings-shortcut-message"));
+    entry.message->setWordWrap(true);
+    entry.message->hide();
+    pillLayout->addWidget(entry.message);
+    layout->addWidget(pillColumn, 2, Qt::AlignTop);
+
+    entry.edit->started = [entry] { showMessage(entry, QString(), false); };
+    entry.edit->captured = [assign, entry](const QKeySequence &sequence) {
+      assign(entry, sequence);
+      entry.edit->setFocus(Qt::OtherFocusReason);
+    };
+    entry.edit->cleared = [entry] {
+      KeyboardShortcutService::instance().clearShortcut(entry.actionId);
+      showMessage(entry, QString(), false);
+    };
+    connect(entry.reset, &QPushButton::clicked, this, [resetOne, entry] {
+      resetOne(entry);
+      entry.edit->setFocus(Qt::OtherFocusReason);
+    });
+    rows->push_back(entry);
+    targetLayout->addWidget(row);
+  };
+
   bool firstGroup = true;
-  for (const QString &category : KeyboardShortcutService::categories()) {
-    auto *header = new QLabel(categoryLabel(category), section.page);
+  for (const VisualShortcutGroup &group : buildVisualGroups()) {
+    if (group.mainItems.isEmpty() && group.collapsedItems.isEmpty()) continue;
+    auto *headerRow = new QHBoxLayout;
+    headerRow->setContentsMargins(0, 0, 0, 0);
+    headerRow->setSpacing(8);
+    headerRow->addWidget(new ShortcutIconWidget(group.icon, 16, section.page), 0, Qt::AlignVCenter);
+    auto *header = new QLabel(I18n::text(group.labelKey), section.page);
     header->setObjectName(QStringLiteral("settings-shortcut-group"));
-    header->setAccessibleName(categoryLabel(category));
-    groupTitles->emplace_back(header, category);
+    header->setAccessibleName(I18n::text(group.labelKey));
+    groupTitles->emplace_back(header, group.labelKey);
+    headerRow->addWidget(header, 1, Qt::AlignVCenter);
     section.layout->addSpacing(firstGroup ? 22 : 26);
     firstGroup = false;
-    section.layout->addWidget(header);
+    section.layout->addLayout(headerRow);
     section.layout->addSpacing(8);
     auto *divider = new QFrame(section.page);
     divider->setObjectName(QStringLiteral("settings-shortcut-divider"));
@@ -377,74 +591,49 @@ QWidget *SettingsPage::createShortcutsSection() {
     section.layout->addWidget(divider);
     section.layout->addSpacing(10);
 
-    for (const dalinira::ShortcutActionDefinition &definition : KeyboardShortcutService::registry()) {
-      if (definition.category != category) continue;
-      auto *row = new QWidget(section.page);
-      row->setObjectName(QStringLiteral("settings-shortcut-row"));
-      row->setProperty("shortcutAction", definition.id);
-      auto *layout = new QHBoxLayout(row);
-      layout->setContentsMargins(0, 3, 0, 3);
-      layout->setSpacing(12);
+    for (const auto &definition : group.mainItems)
+      addShortcutRow(section.page, section.layout, definition);
 
-      ShortcutRow entry;
-      entry.actionId = definition.id;
-      entry.title = new QLabel(I18n::text(definition.labelKey), row);
-      entry.title->setObjectName(QStringLiteral("settings-shortcut-label"));
-      entry.title->setWordWrap(true);
-      // A fixed 60/40 split, as Zen's 40%-wide input: neither side grows with
-      // its text (a long label or the recording prompt never moves the pill).
-      entry.title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-      entry.title->setMinimumHeight(30);
-      layout->addWidget(entry.title, 3, Qt::AlignTop);
+    if (!group.collapsedItems.isEmpty()) {
+      section.layout->addSpacing(6);
+      auto *toggle = new QPushButton(section.page);
+      toggle->setObjectName(QStringLiteral("settings-shortcut-disclosure"));
+      toggle->setCheckable(true);
+      toggle->setChecked(false);
+      toggle->setCursor(Qt::PointingHandCursor);
+      auto *toggleLayout = new QHBoxLayout(toggle);
+      toggleLayout->setContentsMargins(8, 4, 10, 4);
+      toggleLayout->setSpacing(8);
+      auto *chevron = new ShortcutIconWidget(BrowserIcon::ChevronRight, 14, toggle);
+      auto *numIcon = new ShortcutIconWidget(BrowserIcon::Keyboard, 15, toggle);
+      auto *toggleLabel = new QLabel(I18n::text(QStringLiteral("shortcuts.group.tab_numbers")), toggle);
+      toggleLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
+      disclosureLabels->emplace_back(toggleLabel, QStringLiteral("shortcuts.group.tab_numbers"));
+      auto *hint = new QLabel(QStringLiteral("Ctrl+1…9"), toggle);
+      hint->setObjectName(QStringLiteral("settings-shortcut-disclosure-hint"));
+      hint->setAttribute(Qt::WA_TransparentForMouseEvents);
+      toggleLayout->addWidget(chevron, 0, Qt::AlignVCenter);
+      toggleLayout->addWidget(numIcon, 0, Qt::AlignVCenter);
+      toggleLayout->addWidget(toggleLabel, 1, Qt::AlignVCenter);
+      toggleLayout->addWidget(hint, 0, Qt::AlignVCenter);
+      section.layout->addWidget(toggle);
 
-      // The pill column: ~40% of the row, as in Zen; the reset button sits
-      // just before the pill and keeps its space while hidden.
-      auto *pillColumn = new QWidget(row);
-      pillColumn->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-      pillColumn->setMinimumWidth(220);
-      auto *pillLayout = new QVBoxLayout(pillColumn);
-      pillLayout->setContentsMargins(0, 0, 0, 0);
-      pillLayout->setSpacing(4);
-      auto *pillLine = new QHBoxLayout;
-      pillLine->setContentsMargins(0, 0, 0, 0);
-      pillLine->setSpacing(6);
-      entry.reset = new QPushButton(pillColumn);
-      entry.reset->setObjectName(QStringLiteral("settings-shortcut-reset"));
-      entry.reset->setProperty("shortcutAction", definition.id);
-      entry.reset->setIcon(resetIcon(this));
-      entry.reset->setIconSize(QSize(14, 14));
-      entry.reset->setCursor(Qt::PointingHandCursor);
-      QSizePolicy keepSpace = entry.reset->sizePolicy();
-      keepSpace.setRetainSizeWhenHidden(true);
-      entry.reset->setSizePolicy(keepSpace);
-      pillLine->addWidget(entry.reset, 0, Qt::AlignVCenter);
-      entry.edit = new ShortcutCaptureButton(pillColumn);
-      entry.edit->setProperty("shortcutAction", definition.id);
-      entry.title->setBuddy(entry.edit);
-      pillLine->addWidget(entry.edit, 1);
-      pillLayout->addLayout(pillLine);
-      entry.message = new QLabel(pillColumn);
-      entry.message->setObjectName(QStringLiteral("settings-shortcut-message"));
-      entry.message->setWordWrap(true);
-      entry.message->hide();
-      pillLayout->addWidget(entry.message);
-      layout->addWidget(pillColumn, 2, Qt::AlignTop);
+      auto *panel = new QWidget(section.page);
+      panel->setObjectName(QStringLiteral("settings-shortcut-tab-numbers-panel"));
+      auto *panelLayout = new QVBoxLayout(panel);
+      panelLayout->setContentsMargins(16, 6, 0, 2);
+      panelLayout->setSpacing(0);
+      for (const auto &definition : group.collapsedItems)
+        addShortcutRow(panel, panelLayout, definition);
+      panel->hide();
+      section.layout->addWidget(panel);
+      // Settings search opens the section when what it finds is inside.
+      toggle->setProperty("settingsDisclosurePanel", QVariant::fromValue<QObject *>(panel));
 
-      entry.edit->started = [entry] { showMessage(entry, QString(), false); };
-      entry.edit->captured = [assign, entry](const QKeySequence &sequence) {
-        assign(entry, sequence);
-        entry.edit->setFocus(Qt::OtherFocusReason);
-      };
-      entry.edit->cleared = [entry] {
-        KeyboardShortcutService::instance().clearShortcut(entry.actionId);
-        showMessage(entry, QString(), false);
-      };
-      connect(entry.reset, &QPushButton::clicked, this, [resetOne, entry] {
-        resetOne(entry);
-        entry.edit->setFocus(Qt::OtherFocusReason);
+      connect(toggle, &QPushButton::toggled, panel, [panel, chevron](bool open) {
+        panel->setVisible(open);
+        chevron->setIcon(open ? BrowserIcon::ChevronDown : BrowserIcon::ChevronRight);
       });
-      rows->push_back(entry);
-      section.layout->addWidget(row);
     }
   }
 
@@ -452,12 +641,13 @@ QWidget *SettingsPage::createShortcutsSection() {
   // page, another window's Settings, a reset) shows up at once. Labels are set
   // by key: several share their text with other catalog entries, so a live
   // language switch must not guess their key from the text.
-  const auto refresh = [rows, groupTitles, resetAll] {
+  const auto refresh = [rows, groupTitles, disclosureLabels, resetAll] {
     const KeyboardShortcutService &service = KeyboardShortcutService::instance();
-    for (const auto &[header, category] : *groupTitles) {
-      header->setText(categoryLabel(category));
-      header->setAccessibleName(categoryLabel(category));
+    for (const auto &[header, labelKey] : *groupTitles) {
+      header->setText(I18n::text(labelKey));
+      header->setAccessibleName(I18n::text(labelKey));
     }
+    for (const auto &[label, key] : *disclosureLabels) label->setText(I18n::text(key));
     for (const ShortcutRow &row : *rows) {
       const QList<QKeySequence> keys = service.shortcuts(row.actionId);
       const bool customized = service.isCustomized(row.actionId);

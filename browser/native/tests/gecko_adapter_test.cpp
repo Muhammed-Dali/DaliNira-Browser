@@ -68,6 +68,8 @@ class GeckoSessionTestAccess {
   }
   // A session that accepts (already validated) host events without a host.
   static void markReady(GeckoSession &session) { session.state_ = GeckoSession::State::Ready; }
+  static void tilingForTesting(GeckoSession &session, bool on) { session.tilingForTesting_ = on; }
+  static QList<QJsonObject> tilingSent(GeckoSession &session) { return session.tilingSentForTesting_; }
 };
 }  // namespace dalinira::engine
 
@@ -1048,7 +1050,9 @@ struct WindowHost {
   QString session;
   qint64 sequence = 0;
   QStringList received;
-  WindowHost(const QString &dir, bool optIn, bool feature, bool tabMove = false, bool embedded = false) : f(dir), client(f.server.socketPath()) {
+  WindowHost(const QString &dir, bool optIn, bool feature, bool tabMove = false, bool embedded = false, bool tiling = false,
+             bool pageTools = false)
+      : f(dir), client(f.server.socketPath()) {
     f.server.setMultiWindowEnabled(optIn);
     f.server.setTabMoveEnabled(tabMove);
     QObject::connect(&f.server, &GeckoIpcServer::messageReceived,
@@ -1058,6 +1062,11 @@ struct WindowHost {
     if (feature) features.append(QStringLiteral("multi-window-v1"));
     if (tabMove) features.append(QStringLiteral("tab-move-v1"));
     if (embedded) features.append(QStringLiteral("embedded-display-v1"));
+    if (tiling) features.append(QStringLiteral("tiling-v1"));
+    if (pageTools) {
+      features.append(QStringLiteral("page-operations-v1"));
+      features.append(QStringLiteral("page-tools-v1"));
+    }
     if (!features.isEmpty()) hello.insert("features", features);
     client.send(hello);
     welcome = client.next();
@@ -2691,6 +2700,344 @@ void checkSession(const Paths &paths) {
   std::cout << "PASS session lifecycle against the fake host" << std::endl;
 }
 
+// containers-v1: a tab's container (Gecko user context) is negotiated, sent
+// with create_tab only when asked for, reported back by tab-created, kept by
+// the session view for the tab's life, and never silently downgraded.
+void checkContainersChangedEvent(const QString &base);
+
+// PDF viewer and page printing (page-tools-v1): print-requested names a tab
+// the host announced; nothing else, and only once page tools were negotiated.
+void checkPrintRequestProtocol(const QString &base) {
+  const QString tabA = QStringLiteral("tab-") + QString(32, QLatin1Char('a'));
+  const QString tabZ = QStringLiteral("tab-") + QString(32, QLatin1Char('f'));
+  {
+    WindowHost h(base + QStringLiteral("/print-ok"), true, true, false, false, false, true);
+    CHECK(h.f.server.supportsPageTools());
+    CHECK(h.accepted(tabCreated(tabA, h.primary())));
+    CHECK(h.accepted({{"type", "print-requested"}, {"tabId", tabA}}));
+    CHECK(h.received.count(QStringLiteral("print-requested")) == 1);
+  }
+  {
+    WindowHost h(base + QStringLiteral("/print-unknown-tab"), true, true, false, false, false, true);
+    CHECK(h.accepted(tabCreated(tabA, h.primary())));
+    CHECK(h.ended({{"type", "print-requested"}, {"tabId", tabZ}}));
+  }
+  {
+    WindowHost h(base + QStringLiteral("/print-extra"), true, true, false, false, false, true);
+    CHECK(h.accepted(tabCreated(tabA, h.primary())));
+    CHECK(h.ended({{"type", "print-requested"}, {"tabId", tabA}, {"windowId", h.primary()}}));
+  }
+  {
+    WindowHost h(base + QStringLiteral("/print-unnegotiated"), true, true);
+    CHECK(h.accepted(tabCreated(tabA, h.primary())));
+    CHECK(h.ended({{"type", "print-requested"}, {"tabId", tabA}}));
+  }
+  std::cout << "PASS print-requested: a known tab, only with page tools" << std::endl;
+
+  const QString token = QString(32, QLatin1Char('c'));
+  const QJsonObject save{{"type", "pdf-save"}, {"tabId", tabA}, {"token", token}, {"suggestedName", "Fatura.pdf"}};
+  {
+    WindowHost h(base + QStringLiteral("/save-ok"), true, true, false, false, false, true);
+    CHECK(h.accepted(tabCreated(tabA, h.primary())));
+    CHECK(h.accepted(save));
+    CHECK(h.received.count(QStringLiteral("pdf-save")) == 1);
+  }
+  {
+    WindowHost h(base + QStringLiteral("/save-token"), true, true, false, false, false, true);
+    CHECK(h.accepted(tabCreated(tabA, h.primary())));
+    QJsonObject bad = save;
+    bad.insert("token", "../x");
+    CHECK(h.ended(bad));
+  }
+  {
+    WindowHost h(base + QStringLiteral("/save-name"), true, true, false, false, false, true);
+    CHECK(h.accepted(tabCreated(tabA, h.primary())));
+    QJsonObject bad = save;
+    bad.insert("suggestedName", QString(256, QLatin1Char('n')));
+    CHECK(h.ended(bad));
+  }
+  {
+    WindowHost h(base + QStringLiteral("/save-unknown-tab"), true, true, false, false, false, true);
+    CHECK(h.accepted(tabCreated(tabA, h.primary())));
+    QJsonObject bad = save;
+    bad.insert("tabId", tabZ);
+    CHECK(h.ended(bad));
+  }
+  {
+    WindowHost h(base + QStringLiteral("/save-unnegotiated"), true, true);
+    CHECK(h.accepted(tabCreated(tabA, h.primary())));
+    CHECK(h.ended(save));
+  }
+  std::cout << "PASS pdf-save: a known tab, an export token and a short name, only with page tools" << std::endl;
+}
+void checkContainerRegistry(const Paths &paths);
+
+// Tab tiling (tiling-v1): negotiated only together with the embedded display;
+// tile-focus names a tab of the open window it reports; set_tiling goes out
+// exactly as given and is refused before sending when it cannot be valid.
+void checkTilingProtocol(const QString &base) {
+  struct Case {
+    bool optIn, embedded, tiling, expect;
+  };
+  int n = 0;
+  for (const Case c : {Case{true, true, true, true}, Case{true, true, false, false}, Case{true, false, true, false},
+                       Case{false, true, true, false}}) {
+    WindowHost h(base + QStringLiteral("/negotiate%1").arg(n++), c.optIn, true, false, c.embedded, c.tiling);
+    CHECK(h.welcome.value("features").toArray().contains(QStringLiteral("tiling-v1")) == c.expect);
+    CHECK(h.f.server.supportsTiling() == c.expect);
+  }
+  std::cout << "PASS tiling-v1 negotiated only with multi-window + embedded display" << std::endl;
+
+  const QString tabA = QStringLiteral("tab-") + QString(32, QLatin1Char('a'));
+  const QString tabZ = QStringLiteral("tab-") + QString(32, QLatin1Char('f'));
+  {
+    WindowHost h(base + QStringLiteral("/focus-ok"), true, true, false, true, true);
+    CHECK(h.accepted(tabCreated(tabA, h.primary())));
+    CHECK(h.accepted({{"type", "tile-focus"}, {"tabId", tabA}, {"windowId", h.primary()}}));
+    CHECK(h.received.count(QStringLiteral("tile-focus")) == 1);
+  }
+  {
+    WindowHost h(base + QStringLiteral("/focus-unknown-tab"), true, true, false, true, true);
+    CHECK(h.accepted(tabCreated(tabA, h.primary())));
+    CHECK(h.ended({{"type", "tile-focus"}, {"tabId", tabZ}, {"windowId", h.primary()}}));
+  }
+  {
+    WindowHost h(base + QStringLiteral("/focus-extra"), true, true, false, true, true);
+    CHECK(h.accepted(tabCreated(tabA, h.primary())));
+    CHECK(h.ended({{"type", "tile-focus"}, {"tabId", tabA}, {"windowId", h.primary()}, {"x", 1}}));
+  }
+  {
+    WindowHost h(base + QStringLiteral("/focus-unnegotiated"), true, true, false, true, false);
+    CHECK(h.accepted(tabCreated(tabA, h.primary())));
+    CHECK(h.ended({{"type", "tile-focus"}, {"tabId", tabA}, {"windowId", h.primary()}}));
+  }
+  std::cout << "PASS tile-focus: a tab of the reporting window, only when negotiated" << std::endl;
+
+  // The session side.
+  GeckoSession session;
+  Access::markReady(session);
+  Access::receive(session, session.generation(), tabCreated(tabA, {}));
+  const QVector<GeckoTile> two{{tabA, QRect(0, 0, 500, 600)}, {tabZ, QRect(506, 0, 500, 600)}};
+  CHECK(!session.supportsTiling());
+  CHECK(session.setTiling(QStringLiteral("win-1"), two, tabA) == nullptr);  // no feature
+  Access::tilingForTesting(session, true);
+  CHECK(session.supportsTiling());
+  CHECK(session.setTiling(QStringLiteral("win-1"), {two[0]}, tabA) == nullptr);  // one tile
+  CHECK(session.setTiling(QStringLiteral("win-1"), {two[0], two[1], two[0], two[1], two[0]}, tabA) == nullptr);
+  CHECK(session.setTiling(QStringLiteral("win-1"), two, QString()) == nullptr);  // no active tab
+  CHECK(Access::tilingSent(session).isEmpty());
+  result(session.setTiling(QStringLiteral("win-1"), two, tabZ, QStringLiteral("Uyuyor")));
+  CHECK(session.isTiled(QStringLiteral("win-1")) && session.isTabTiled(tabA) && session.isTabTiled(tabZ));
+  CHECK(!session.isTabTiled(QStringLiteral("tab-other")));
+  result(session.setTiling(QStringLiteral("win-1"), {}, tabA));
+  CHECK(!session.isTiled(QStringLiteral("win-1")) && !session.isTabTiled(tabA) && !session.isTabTiled(tabZ));
+  const QList<QJsonObject> sent = Access::tilingSent(session);
+  CHECK(sent.size() == 2);
+  CHECK(sent[0].value("type") == "set_tiling" && sent[0].value("windowId") == "win-1" &&
+        sent[0].value("activeTabId") == tabZ && sent[0].value("sleepLabel") == "Uyuyor");
+  CHECK(!sent[1].contains("sleepLabel"));  // no text given: the host's own
+  const QJsonArray tiles = sent[0].value("tiles").toArray();
+  CHECK(tiles.size() == 2);
+  CHECK((tiles[1].toObject() == QJsonObject{{"tabId", tabZ}, {"x", 506}, {"y", 0}, {"width", 500}, {"height", 600}}));
+  CHECK(sent[1].value("tiles").toArray().isEmpty());
+  int focused = 0;
+  QString focusedTab;
+  QObject::connect(&session, &GeckoSession::tileFocused, [&](const QString &, const QString &tabId) {
+    ++focused;
+    focusedTab = tabId;
+  });
+  Access::receive(session, session.generation(), {{"type", "tile-focus"}, {"tabId", tabA}});
+  Access::receive(session, session.generation(), {{"type", "tile-focus"}, {"tabId", tabZ}});  // no such view
+  CHECK(focused == 1 && focusedTab == tabA);
+  std::cout << "PASS setTiling sends the tiles as given, refuses invalid counts; tileFocused for known tabs" << std::endl;
+}
+
+void checkContainersProtocol(const QString &base, const Paths &paths) {
+  const auto created = [](const QJsonObject &welcome, const QJsonValue &context) {
+    QJsonObject msg{{"type", "tab-created"}, {"sessionId", welcome.value("sessionId")}, {"sequence", 1},
+                    {"tabId", QStringLiteral("tab-") + QString(32, QLatin1Char('c'))}, {"url", "about:blank"},
+                    {"title", ""}, {"loading", false}, {"active", false}, {"source", "embedder"}};
+    if (!context.isUndefined()) msg.insert(QStringLiteral("userContextId"), context);
+    return msg;
+  };
+  // Negotiation and validation, message by message.
+  const QList<QJsonValue> invalid{-1, 1.5, QStringLiteral("2"), 70000, true};
+  for (int mode = 0; mode < 3 + invalid.size(); ++mode) {
+    IpcFixture f(base + QStringLiteral("/containers%1").arg(mode));
+    IpcClient client(f.server.socketPath());
+    QJsonObject hello = f.hello();
+    if (mode != 1 && mode != 2) hello.insert("features", QJsonArray{"containers-v1"});
+    client.send(hello);
+    const QJsonObject welcome = client.next();
+    const bool negotiated = mode != 1 && mode != 2;
+    CHECK(welcome.value("features").toArray().contains(QStringLiteral("containers-v1")) == negotiated);
+    CHECK(f.server.supportsContainers() == negotiated);
+    int received = 0;
+    QObject::connect(&f.server, &GeckoIpcServer::messageReceived, [&](const QJsonObject &) { ++received; });
+    if (mode == 0) {
+      client.send(created(welcome, 2));
+      CHECK(waitUntil([&] { return received == 1; }) && f.closedReason.isEmpty());
+    } else if (mode == 1) {
+      // Not negotiated: a report without the field is fine...
+      client.send(created(welcome, QJsonValue::Undefined));
+      CHECK(waitUntil([&] { return received == 1; }) && f.closedReason.isEmpty());
+    } else if (mode == 2) {
+      // ...one with it is not.
+      client.send(created(welcome, 0));
+      CHECK(f.closed("invalid tab-created event") && received == 0);
+    } else {
+      client.send(created(welcome, invalid.at(mode - 3)));
+      CHECK(f.closed("invalid tab-created event") && received == 0);
+    }
+  }
+  std::cout << "PASS containers-v1 negotiation and tab-created validation" << std::endl;
+
+  // A session with the (fake) host: the container goes out, comes back and stays.
+  GeckoSession session;
+  QObject::connect(&session, &GeckoSession::disconnected, [](const QString &why) {
+    std::cout << "containers session disconnected: " << why.toStdString() << std::endl;
+  });
+  QObject::connect(&session, &GeckoSession::hostExited, [](int code, QProcess::ExitStatus) {
+    std::cout << "containers host exited: " << code << std::endl;
+  });
+  startReady(session, paths);
+  CHECK(session.supportsContainers());
+  View *work = session.view(result(session.createView(QUrl(QStringLiteral("http://fake.test/work")), false, {}, {}, 2))
+                                .value("tabId").toString());
+  loaded(work, "work");
+  CHECK(work->userContextId() == 2);
+  result(work->load(QUrl(QStringLiteral("http://fake.test/work-again"))));
+  loaded(work, "work-again");
+  CHECK(work->userContextId() == 2);  // later state reports do not reset it
+  View *plain = session.view(result(session.createView(QUrl(QStringLiteral("http://fake.test/plain")), false))
+                                 .value("tabId").toString());
+  loaded(plain, "plain");
+  CHECK(plain->userContextId() == 0);
+  // Without the feature a container tab is refused, never opened in container 0.
+  const auto before = session.views().size();
+  Access::ipc(session)->disableContainersForTesting();
+  CHECK(!session.supportsContainers());
+  CHECK(result(session.createView({}, false, {}, {}, 3), "rejected").value("code") == "containers-unsupported");
+  CHECK(session.views().size() == before);
+  // (Only this side's flag was cleared: the fake host still reports
+  // containers, so no further tab is created in this session.)
+  std::cout << "PASS a container tab keeps its container; no feature, no container tab" << std::endl;
+  result(session.shutdown(true, session.documentSnapshot()));
+  session.stopHost(3000);
+  checkContainersChangedEvent(base);
+  checkContainerRegistry(paths);
+}
+
+// Containers step 2: the container list (Gecko's ContextualIdentityService
+// in the host) mirrored in ContainerRegistry, and its changes.
+void checkContainerRegistry(const Paths &paths) {
+  {
+    // The registry's own rules: colors, names, strict parsing.
+    CHECK(ContainerRegistry::colorNames() == QStringList({"blue", "turquoise", "green", "yellow", "orange", "red", "pink",
+                                                          "purple", "toolbar"}));
+    CHECK(ContainerRegistry::iconNames().size() == 13 && ContainerRegistry::iconNames().contains("briefcase"));
+    CHECK(ContainerRegistry::colorCode("orange") == QColor("#ff9f00") && !ContainerRegistry::colorCode("nope").isValid());
+    CHECK(ContainerRegistry::validName(QStringLiteral(" İş ")) && !ContainerRegistry::validName(QStringLiteral("  ")) &&
+          !ContainerRegistry::validName(QString(65, QLatin1Char('x'))));
+    const QJsonObject ok{{"userContextId", 2}, {"name", "İş"}, {"color", "orange"}, {"icon", "briefcase"}};
+    CHECK(ContainerRegistry::parseList(QJsonArray{ok}).has_value());
+    for (const auto &[key, value] : std::initializer_list<std::pair<const char *, QJsonValue>>{
+             {"userContextId", 0}, {"userContextId", 1.5}, {"userContextId", 70000}, {"name", ""},
+             {"name", QString(65, QLatin1Char('x'))}, {"color", "#fff"}, {"icon", "nope"}, {"extra", 1}}) {
+      QJsonObject bad = ok;
+      bad.insert(QLatin1String(key), value);
+      CHECK(!ContainerRegistry::parseList(QJsonArray{bad}).has_value());
+    }
+    CHECK(!ContainerRegistry::parseList(QJsonArray{ok, ok}).has_value());  // one id, once
+    CHECK(!ContainerRegistry::parseList(QJsonObject{}).has_value());
+  }
+
+  GeckoSession session;
+  startReady(session, paths);
+  ContainerRegistry *registry = session.containerRegistry();
+  CHECK(registry && !registry->loaded());
+  int changes = 0;
+  QObject::connect(registry, &ContainerRegistry::changed, [&] { ++changes; });
+  result(session.syncContainers(QStringLiteral("Kişisel"), QStringLiteral("İş")));
+  CHECK(registry->loaded());
+  const auto names = [&] {
+    QStringList out;
+    for (const ContainerInfo &c : registry->containers()) out << QString::number(c.id) + QLatin1Char(' ') + c.name + QLatin1Char(' ') + c.color;
+    return out;
+  };
+  CHECK(names() == QStringList({"1 Kişisel blue", "2 İş orange"}));
+  CHECK(registry->color(2) == QColor("#ff9f00") && !registry->color(0).isValid() && !registry->color(9).isValid());
+
+  changes = 0;
+  const QJsonObject made = result(session.createContainer(QStringLiteral("Banka"), QStringLiteral("green"), QStringLiteral("dollar")));
+  const int bank = made.value("data").toObject().value("container").toObject().value("userContextId").toInt();
+  CHECK(bank > 4 && registry->find(bank) && registry->find(bank)->name == QStringLiteral("Banka"));
+  CHECK(waitUntil([&] { return changes >= 1; }));
+  result(session.updateContainer(bank, QStringLiteral("Banka 2"), QStringLiteral("red"), QStringLiteral("dollar")));
+  CHECK(waitUntil([&] { return registry->color(bank) == QColor("#ff613d"); }) && registry->find(bank)->name == QStringLiteral("Banka 2"));
+  // Refused before anything is sent: an invalid name or color.
+  CHECK(result(session.createContainer(QStringLiteral(" "), QStringLiteral("green"), QStringLiteral("dollar")), "rejected")
+            .value("code") == "invalid-argument");
+  CHECK(result(session.updateContainer(bank, QStringLiteral("x"), QStringLiteral("#fff"), QStringLiteral("dollar")), "rejected")
+            .value("code") == "invalid-argument");
+
+  // A container with an open tab is not removed; once the tab is gone it is.
+  View *work = session.view(result(session.createView(QUrl(QStringLiteral("http://fake.test/work")), false, {}, {}, 2))
+                                .value("tabId").toString());
+  loaded(work, "work");
+  CHECK(result(session.removeContainer(2), "rejected").value("code") == "container-in-use");
+  result(work->close());
+  CHECK(waitUntil([&] { return work->lifecycleState() == View::State::Closed; }));
+  result(session.removeContainer(2));
+  CHECK(waitUntil([&] { return !registry->find(2); }));
+  CHECK(result(session.removeContainer(0), "rejected").value("code") == "not-found");
+  // A tab asked for in a container that does not exist opens in none.
+  View *stale = session.view(result(session.createView(QUrl(QStringLiteral("http://fake.test/stale")), false, {}, {}, 2))
+                                 .value("tabId").toString());
+  CHECK(stale && stale->userContextId() == 0);
+  std::cout << "PASS container list sync, create, update, remove (in use refused), unknown container opens as none"
+            << std::endl;
+
+  // The host going away empties the list (a new session syncs it again).
+  stale->load(QUrl(QStringLiteral("http://fake.test/exit")));
+  CHECK(waitUntil([&] { return session.state() != GeckoSession::State::Ready; }));
+  CHECK(!registry->loaded() && registry->containers().isEmpty());
+  std::cout << "PASS the container list empties with the session" << std::endl;
+}
+
+// containers-changed as the IPC server checks it: only with containers-v1,
+// exactly {containers}, each container as ContainerRegistry::parseList.
+void checkContainersChangedEvent(const QString &base) {
+  const QJsonObject good{{"userContextId", 3}, {"name", "x"}, {"color", "green"}, {"icon", "circle"}};
+  QJsonObject badColor = good;
+  badColor.insert("color", "#fff");
+  const QList<QPair<QJsonObject, bool>> cases{
+      {QJsonObject{{"containers", QJsonArray{good}}}, true},
+      {QJsonObject{{"containers", QJsonArray{}}}, true},
+      {QJsonObject{{"containers", QJsonArray{badColor}}}, false},
+      {QJsonObject{{"containers", QJsonArray{good}}, {"extra", 1}}, false},
+      {QJsonObject{}, false}};
+  for (int i = 0; i <= cases.size(); ++i) {
+    const bool negotiated = i < cases.size();
+    IpcFixture f(base + QStringLiteral("/changed%1").arg(i));
+    IpcClient client(f.server.socketPath());
+    QJsonObject hello = f.hello();
+    if (negotiated) hello.insert("features", QJsonArray{"containers-v1"});
+    client.send(hello);
+    const QJsonObject welcome = client.next();
+    int received = 0;
+    QObject::connect(&f.server, &GeckoIpcServer::messageReceived, [&](const QJsonObject &) { ++received; });
+    QJsonObject event = negotiated ? cases.at(i).first : QJsonObject{{"containers", QJsonArray{good}}};
+    event.insert("type", "containers-changed");
+    event.insert("sessionId", welcome.value("sessionId"));
+    event.insert("sequence", 1);
+    client.send(event);
+    if (negotiated && cases.at(i).second) CHECK(waitUntil([&] { return received == 1; }) && f.closedReason.isEmpty());
+    else CHECK(f.closed("invalid containers-changed event") && received == 0);
+  }
+  std::cout << "PASS containers-changed validation" << std::endl;
+}
+
 // Browser shortcuts: the names both sides accept, the host keeping the keys
 // of the set it was given (and only those) from its pages, the test-only key
 // input only when asked for, and a malformed report ending the session.
@@ -3014,6 +3361,22 @@ void checkUserJsPreferences(const QString &base) {
   const QJsonObject defaultDrm = GeckoHostProcess::livePreferencesFor(freshIni, nullptr, false);
   CHECK(defaultDrm.value(QStringLiteral("media.eme.enabled")).toBool(true) == false);
   CHECK(defaultDrm.value(QStringLiteral("media.gmp-widevinecdm.enabled")).toBool(true) == false);
+  // PDFs open in DaliNira by default; the Downloads switch turns the viewer off.
+  CHECK(defaultDrm.value(QStringLiteral("pdfjs.disabled")).toBool(true) == false);
+  CHECK(GeckoHostProcess::livePreferencesFor(base + QStringLiteral("/no-such.ini"), nullptr, false)
+            .value(QStringLiteral("pdfjs.disabled")).toBool(true) == false);
+  {
+    QSettings pdfOff(freshIni, QSettings::IniFormat);
+    pdfOff.setValue(QStringLiteral("downloads/openPdfInViewer"), false);
+    pdfOff.sync();
+  }
+  CHECK(GeckoHostProcess::livePreferencesFor(freshIni, nullptr, false)
+            .value(QStringLiteral("pdfjs.disabled")).toBool(false) == true);
+  {
+    QSettings pdfOn(freshIni, QSettings::IniFormat);
+    pdfOn.remove(QStringLiteral("downloads/openPdfInViewer"));
+    pdfOn.sync();
+  }
   {
     QSettings enabledPrefs(freshIni, QSettings::IniFormat);
     enabledPrefs.setValue(QStringLiteral("content/protectedContentEnabled"), true);
@@ -3867,6 +4230,18 @@ int main(int argc, char *argv[]) {
   }
   Paths paths{makeFakeRuntime(base + QStringLiteral("/gre")), makePrivateDirectory(base + QStringLiteral("/runtime")),
               makePrivateDirectory(base + QStringLiteral("/ipc"))};
+  if (args == QStringList{QStringLiteral("--print-request-protocol")}) {
+    checkPrintRequestProtocol(makePrivateDirectory(base + QStringLiteral("/print")));
+    return 0;
+  }
+  if (args == QStringList{QStringLiteral("--tiling-protocol")}) {
+    checkTilingProtocol(makePrivateDirectory(base + QStringLiteral("/tiling")));
+    return 0;
+  }
+  if (args == QStringList{QStringLiteral("--containers-protocol")}) {
+    checkContainersProtocol(makePrivateDirectory(base + QStringLiteral("/containers")), paths);
+    return 0;
+  }
   std::cout << "=== GECKO ADAPTER ===" << std::endl;
   checkRuntimeValidation(base + QStringLiteral("/validation"));
   checkUserJsPreferences(makePrivateDirectory(base + QStringLiteral("/userjs-prefs")));

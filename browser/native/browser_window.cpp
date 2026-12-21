@@ -36,6 +36,7 @@
 #include "engine/x11_top_level_geometry.h"
 #include "engine/gecko/gecko_session.h"
 #include "engine/gecko/gecko_engine_view.h"
+#include "tiling/tile_controller.h"
 #include "engine/gecko/gecko_presentation_surface.h"
 #include "tor/tor_jailed_gecko_host.h"
 #include "tor/tor_new_tab_page.h"
@@ -66,6 +67,7 @@
 #include "layout/bookmark_bar_controller.h"
 #include "layout/browser_layout_controller.h"
 #include "layout/browser_side_panel_controller.h"
+#include "layout/side_panel_icon_strip.h"
 #include "layout/navigation_controls_controller.h"
 #include "layout/browser_side_panel.h"
 #include "layout/extensions_toolbar.h"
@@ -516,10 +518,37 @@ void BrowserWindow::showLinkContextMenu(const QUrl &linkUrl, const QString &link
   // 1. Bağlantıyı yeni sekmede aç
   QAction *openTabAct = menu.addAction(BrowserIcons::icon(BrowserIcon::NewTab), I18n::text(QStringLiteral("context.open_link_tab")));
   openTabAct->setObjectName(QStringLiteral("contextOpenLinkTabAction"));
-  connect(openTabAct, &QAction::triggered, this, [this, openUrl] {
+  // A link opened from a container tab stays in its container (as a page's
+  // own new tab does).
+  const int sourceIndex = tabStrip() ? tabStrip()->currentIndex() : -1;
+  const int sourceContainer = tabContainerId(sourceIndex);
+  connect(openTabAct, &QAction::triggered, this, [this, openUrl, sourceContainer] {
     int nextSlot = tabStrip() ? tabStrip()->currentIndex() + 1 : -1;
-    addNewTab(openUrl, nextSlot, false, QString{}, false);
+    addNewTab(openUrl, nextSlot, false, QString{}, false, sourceContainer);
   });
+
+  // 1a. Bağlantıyı bölünmüş sekmede aç: a new tile beside this page (only
+  // where tiling is available; disabled while it cannot take another tile).
+  if (tiles_ && tiles_->isAvailable()) {
+    QAction *openSplitAct = menu.addAction(BrowserIcons::icon(BrowserIcon::Grid),
+                                           I18n::text(QStringLiteral("context.open_link_split")));
+    openSplitAct->setObjectName(QStringLiteral("contextOpenLinkSplitAction"));
+    openSplitAct->setEnabled(canOpenInNewTile());
+    connect(openSplitAct, &QAction::triggered, this, [this, openUrl, sourceContainer] {
+      openUrlInNewTile(openUrl, sourceContainer);
+    });
+  }
+
+  // 1b. Bağlantıyı kutuda aç
+  if (containerMenusAvailable(sourceIndex)) {
+    QMenu *containerSub = menu.addMenu(I18n::text(QStringLiteral("context.open_link_container")));
+    containerSub->setObjectName(QStringLiteral("contextOpenLinkInContainerMenu"));
+    containerSub->setStyleSheet(menu.styleSheet());
+    addContainerChoices(containerSub, -1, [this, openUrl](int containerId) {
+      int nextSlot = tabStrip() ? tabStrip()->currentIndex() + 1 : -1;
+      addNewTab(openUrl, nextSlot, false, QString{}, false, containerId);
+    });
+  }
 
   // 2. Bağlantıyı yeni pencerede aç
   QAction *openWinAct = menu.addAction(BrowserIcons::icon(BrowserIcon::Window), I18n::text(QStringLiteral("context.open_link_window")));
@@ -596,7 +625,9 @@ void BrowserWindow::showSelectionContextMenu(const QString &selectedText, const 
                                         I18n::text(QStringLiteral("context.search_for")).arg(engine, truncated));
     connect(searchAct, &QAction::triggered, this, [this, selectedText] {
       int nextSlot = tabStrip() ? tabStrip()->currentIndex() + 1 : -1;
-      addNewTab(QUrl(QStringLiteral("dalinira://newtab/")), nextSlot);
+      // From this page: its container, never the workspace default.
+      const int source = tabStrip() ? tabContainerId(tabStrip()->currentIndex()) : 0;
+      addNewTab(QUrl(QStringLiteral("dalinira://newtab/")), nextSlot, false, QString{}, true, source);
       navigateFromUserInput(selectedText);
     });
 
@@ -1066,6 +1097,17 @@ void BrowserWindow::setupUi() {
   zoomButton_->hide();
   navLayout->addWidget(zoomButton_);
 
+  // Tab tiling: shown while a tile group is (its layouts + Döşemeyi kaldır).
+  tileButton_ = new QToolButton(navBar_);
+  tileButton_->setObjectName(QStringLiteral("toolbar-tile-button"));
+  tileButton_->setIcon(BrowserIcons::icon(BrowserIcon::Cards));
+  tileButton_->setToolTip(I18n::text(QStringLiteral("toolbar.tile")));
+  tileButton_->setPopupMode(QToolButton::InstantPopup);
+  tileButton_->setMenu(new QMenu(tileButton_));
+  configureNavigationButton(tileButton_);
+  tileButton_->hide();
+  navLayout->addWidget(tileButton_);
+
   // Find in page has no toolbar button: it is not an extension. It opens
   // from Ctrl+F and the main menu ("Find in page…").
 
@@ -1151,6 +1193,7 @@ void BrowserWindow::setupUi() {
           &dalinira::layout::ToolbarFeatureNotifier::visibilityChanged, this,
           [this] { applyToolbarFeatureVisibility(); });
   connectExtensionUpdateNotices();
+  connectContainerRegistry();
 
   rootLayout->addWidget(navBar_);
 
@@ -1206,12 +1249,18 @@ void BrowserWindow::setupUi() {
   sidePanel_ = new dalinira::layout::BrowserSidePanel(bodyContainer_);
   sidePanel_->hide();
   sidePanel_->setBookmarksEnabled(dalinira::layout::sidePanelBookmarksVisible());
+  sidePanel_->setTranslucentEnabled(dalinira::layout::sidePanelTranslucentEnabled());
+  sidePanel_->setWallpaperGlassEnabled(dalinira::layout::sidePanelWallpaperGlassEnabled());
+  sidePanel_->setOpacityPercent(dalinira::layout::sidePanelOpacity());
+  sidePanel_->setBlurPercent(dalinira::layout::sidePanelBlur());
 
   pageStack_ = new QStackedWidget(bodyContainer_);
   pageStack_->setObjectName(QStringLiteral("pageStack"));
   pageStack_->setStyleSheet(QStringLiteral("#pageStack { background-color: #07111f; }"));
   bodyLayout_->addWidget(pageStack_, 1);
   sidePanel_->setBackdropPageArea(pageStack_);
+  sidePanel_->setLiveBackdropSource(liveGlassSource(dalinira::engine::EngineView::kSidePanelBackdropSlot));
+  createTileController();
 
   rootLayout->addWidget(bodyContainer_, 1);
   bodyContainer_->installEventFilter(this);
@@ -1221,15 +1270,30 @@ void BrowserWindow::setupUi() {
       this, bodyContainer_, bodyLayout_, sidePanel_, pageStack_, topBar_, tabStrip_, navBar_, this);
   if (currentWorkspaceEngine_ == dalinira::engine::EngineType::Gecko)
     layoutController_->setNativeOverlayHost(this);
+  if (auto *strip = dynamic_cast<dalinira::layout::LiveGlassStrip *>(layoutController_->windowControlsStrip()))
+    strip->glass()->setSource(liveGlassSource(dalinira::engine::EngineView::kWindowControlsBackdropSlot));
   const QPointer<BrowserProfileService> panelProfile(services_.profileService);
   sidePanelController_ = new dalinira::layout::BrowserSidePanelController(
       sidePanel_, layoutController_, [panelProfile] {
         return panelProfile && panelProfile->newTabBackgroundStore()
             ? panelProfile->newTabBackgroundStore()->managedImagePath() : QString();
       }, this);
+  sidePanelController_->setGalleryPathProvider([panelProfile](const QString &imageId) {
+    return panelProfile && panelProfile->newTabBackgroundStore()
+        ? panelProfile->newTabBackgroundStore()->galleryImagePath(imageId) : QString();
+  });
+  // Icons while hidden: the strip beside the page (placed by the layout
+  // controller), fed with the panel's own tabs.
+  iconStrip_ = new dalinira::layout::SidePanelIconStrip(bodyContainer_);
+  layoutController_->setIconStrip(iconStrip_);
+  layoutController_->setIconStripEnabled(dalinira::layout::sidePanelIconStripEnabled());
+  layoutController_->setCompactTopBarEnabled(dalinira::layout::compactTopBarEnabled());
+  sidePanelController_->setIconStrip(iconStrip_);
+  connect(iconStrip_, &dalinira::layout::SidePanelIconStrip::tabSelected, this, &BrowserWindow::switchTab);
   dalinira::layout::NavigationControlsController::Controls controls;
   controls.navigationBar = navBar_;
   controls.topBar = topBar_;
+  controls.tabStrip = tabStrip_;
   controls.address = omnibox_;
   controls.back = backBtn_;
   controls.forward = forwardBtn_;
@@ -1288,6 +1352,49 @@ void BrowserWindow::setupUi() {
   connect(sidePanel_, &dalinira::layout::BrowserSidePanel::tabHovered, this, &BrowserWindow::onTabHovered);
   connect(sidePanel_, &dalinira::layout::BrowserSidePanel::tabHoverLeave, this, &BrowserWindow::onTabHoverLeave);
   connect(sidePanel_, &dalinira::layout::BrowserSidePanel::tabMoved, this, &BrowserWindow::moveTab);
+  // In side-panel layouts, dragging a tab from the panel onto the page area
+  // previews a split drop zone and tiles the tab there instead of detaching
+  // it into a new window. Classic top-strip dragging keeps its detach flow.
+  const auto isSidePanelMode = [this] {
+    return layoutController_ && layoutController_->currentMode() != dalinira::layout::BrowserLayoutMode::Classic;
+  };
+  const auto sidePanelPageDropPoint = [this](const QPoint &globalPosition, QPoint *pagePos) -> bool {
+    if (!pageStack_ || !pageStack_->isVisible()) return false;
+    if (sidePanel_ && sidePanel_->isVisible() &&
+        sidePanel_->rect().contains(sidePanel_->mapFromGlobal(globalPosition)))
+      return false;
+    const QPoint local = pageStack_->mapFromGlobal(globalPosition);
+    if (!pageStack_->rect().contains(local)) return false;
+    if (pagePos) *pagePos = local;
+    return true;
+  };
+  connect(sidePanel_, &dalinira::layout::BrowserSidePanel::tabDragMoved,
+          this, [this, isSidePanelMode, sidePanelPageDropPoint](int index, const QPoint &globalPosition) {
+    if (!tiles_) return;
+    QPoint pagePos;
+    if (!isSidePanelMode() || index < 0 || index >= tabs_.size() ||
+        !sidePanelPageDropPoint(globalPosition, &pagePos)) {
+      tiles_->clearDropPreview();
+      return;
+    }
+    tiles_->updateDropPreview(tabs_[index].id, pagePos);
+  });
+  connect(sidePanel_, &dalinira::layout::BrowserSidePanel::tabDragActiveChanged, this, [this](bool active) {
+    if (!active && tiles_) tiles_->clearDropPreview();
+  });
+  sidePanel_->setPageDropHandler(
+      [this, isSidePanelMode, sidePanelPageDropPoint](int index, const QPoint &globalPosition) {
+    if (tiles_) tiles_->clearDropPreview();
+    if (!isSidePanelMode()) return false;
+    QPoint pagePos;
+    if (tiles_ && index >= 0 && index < tabs_.size() && sidePanelPageDropPoint(globalPosition, &pagePos)) {
+      const quint64 tabId = tabs_[index].id;
+      QTimer::singleShot(0, this, [this, tabId, pagePos] {
+        if (tiles_) tiles_->applyDrop(tabId, pagePos);
+      });
+    }
+    return true;
+  });
   connect(sidePanel_, &dalinira::layout::BrowserSidePanel::tabDetachRequested,
           this, [this](int index, const QPoint &globalPosition) {
     if (index < 0 || index >= tabs_.size() || !canMoveTabToAnotherWindow(tabs_[index].id)) return;
@@ -1332,6 +1439,8 @@ void BrowserWindow::setupUi() {
   connect(sidePanel_, &dalinira::layout::BrowserSidePanel::newTabRequested, this, [this] {
     openConfiguredNewTab();
   });
+  connect(sidePanel_, &dalinira::layout::BrowserSidePanel::newTabContextMenuRequested,
+          this, &BrowserWindow::showNewTabButtonContextMenu);
   connect(sidePanel_, &dalinira::layout::BrowserSidePanel::bookmarksRequested, this, [this] {
     auto *menu = new QMenu(this);
     menu->setObjectName(QStringLiteral("sidebarBookmarksMenu"));
@@ -1345,12 +1454,16 @@ void BrowserWindow::setupUi() {
   connect(sidePanel_, &dalinira::layout::BrowserSidePanel::quickAccessRemoveRequested, this, [this](const QUrl &url) {
     if (services_.profileService) services_.profileService->removeQuickAccess(url, currentEngineScope());
   });
+  connect(sidePanel_, &dalinira::layout::BrowserSidePanel::quickAccessMenuAboutToShow, this,
+          [this](const QUrl &url, QMenu *menu) { addSavedSiteWorkspacesMenu(menu, url); });
   connect(sidePanel_, &dalinira::layout::BrowserSidePanel::historyRequested, this, [this] {
     showSettings(SettingsPage::Category::History);
   });
   connect(sidePanel_, &dalinira::layout::BrowserSidePanel::settingsRequested, this, [this] {
     showSettings();
   });
+  // After the side panel exists: its workspace row is wired here.
+  connectWorkspaceRegistry();
 
   setCentralWidget(central);
 
@@ -1580,7 +1693,7 @@ void BrowserWindow::setupStyle() {
       "  background-color: rgba(79, 195, 247, 0.22);"
       "  border-radius: %HOVER_RADIUS%px;"
       "}"
-      "#navBar > QToolButton, #extensionsToolbar > QToolButton, #tabSearchBtn {"
+      "#navBar > QToolButton, #topBar > QToolButton[compactToolbarButton=\"true\"], #extensionsToolbar > QToolButton, #tabSearchBtn {"
       "  color: #fbfbfe;"
       "  background: transparent;"
       "  border: none;"
@@ -1592,16 +1705,20 @@ void BrowserWindow::setupStyle() {
       "  font-size: 18px;"
       "  font-weight: bold;"
       "}"
-      "#navBar > QToolButton:hover, #extensionsToolbar > QToolButton:hover, #tabSearchBtn:hover {"
+      "#navBar > QToolButton:hover, #topBar > QToolButton[compactToolbarButton=\"true\"]:hover, #extensionsToolbar > QToolButton:hover, #tabSearchBtn:hover {"
       "  background-color: rgba(255, 255, 255, 0.12);"
       "}"
-      "#navBar > QToolButton:pressed, #extensionsToolbar > QToolButton:pressed, #tabSearchBtn:pressed {"
+      "#navBar > QToolButton:pressed, #topBar > QToolButton[compactToolbarButton=\"true\"]:pressed, #extensionsToolbar > QToolButton:pressed, #tabSearchBtn:pressed {"
       "  background-color: rgba(255, 255, 255, 0.18);"
       "}"
-      "#navBar > QToolButton:checked, #extensionsToolbar > QToolButton:checked, #tabSearchBtn:checked {"
+      "#navBar > QToolButton:checked, #topBar > QToolButton[compactToolbarButton=\"true\"]:checked, #extensionsToolbar > QToolButton:checked, #tabSearchBtn:checked {"
       "  background-color: rgba(138, 180, 248, 0.20);"
       "}"
-      "#navBar > QToolButton:disabled, #extensionsToolbar > QToolButton:disabled, #tabSearchBtn:disabled { color: #5b5b66; }"
+      "#navBar > QToolButton:disabled, #topBar > QToolButton[compactToolbarButton=\"true\"]:disabled, #extensionsToolbar > QToolButton:disabled, #tabSearchBtn:disabled { color: #5b5b66; }"
+      "#topBar > QToolButton[compactToolbarButton=\"true\"] {"
+      "  min-width: 28px; max-width: 28px; min-height: 28px; max-height: 28px;"
+      "  font-size: 16px;"
+      "}"
       // As Chrome: the tab list button is a filled 28 px rounded square, level
       // with the tab bodies (6 px below the strip's top, 34 px high: margins
       // 9 + 3 around 28 in the 40 px bar; min/max-height is the box without margins).
@@ -1635,6 +1752,10 @@ void BrowserWindow::setupStyle() {
       "  border-bottom-right-radius: %PILL_RADIUS%px;"
       "  background-color: #202227;"
       "  padding: 0px 9px;"
+      "}"
+      "#omnibox[compactTopBar=\"true\"] {"
+      "  background-color: #1f2126;"
+      "  border: 1px solid rgba(255, 255, 255, 0.10);"
       "}"
       "#omnibox[sidePanel=\"true\"], #omnibox:focus[sidePanel=\"true\"] {"
       "  border-top-left-radius: %SP_ADDR_RADIUS%px;"
@@ -1685,13 +1806,14 @@ void BrowserWindow::setupStyle() {
         "#bookmark-bar { border-bottom:1px solid #d3dbe5; }"
         "#bookmark-bar[floatingCard=\"true\"] { border:1px solid #c7d1dc; border-radius:10px; }"
         "#bookmark-bar QToolButton,"
-        "#navBar > QToolButton, #extensionsToolbar > QToolButton, #tabSearchBtn { color:#263442; }"
+        "#navBar > QToolButton, #topBar > QToolButton[compactToolbarButton=\"true\"], #extensionsToolbar > QToolButton, #tabSearchBtn { color:#263442; }"
         "#tabSearchBtn { background-color:#ffffff; }"
-        "#navBar > QToolButton:hover, #extensionsToolbar > QToolButton:hover,"
+        "#navBar > QToolButton:hover, #topBar > QToolButton[compactToolbarButton=\"true\"]:hover, #extensionsToolbar > QToolButton:hover,"
         "#tabSearchBtn:hover, #bookmark-bar QToolButton:hover { background-color:rgba(25,70,110,.10); color:#101820; }"
-        "#navBar > QToolButton:pressed, #extensionsToolbar > QToolButton:pressed, #tabSearchBtn:pressed { background-color:rgba(25,70,110,.16); }"
-        "#navBar > QToolButton:checked, #extensionsToolbar > QToolButton:checked, #tabSearchBtn:checked { background-color:rgba(24,115,209,.16); }"
+        "#navBar > QToolButton:pressed, #topBar > QToolButton[compactToolbarButton=\"true\"]:pressed, #extensionsToolbar > QToolButton:pressed, #tabSearchBtn:pressed { background-color:rgba(25,70,110,.16); }"
+        "#navBar > QToolButton:checked, #topBar > QToolButton[compactToolbarButton=\"true\"]:checked, #extensionsToolbar > QToolButton:checked, #tabSearchBtn:checked { background-color:rgba(24,115,209,.16); }"
         "#omnibox { background:#f3f6fa; color:#17212b; border-color:#c1ccd8; selection-color:white; }"
+        "#omnibox[compactTopBar=\"true\"] { background:#ffffff; border-color:#c1ccd8; }"
         "#omnibox:focus { background:#ffffff; border-color:#1873d1; }"
         "#omnibox QToolButton:hover { background-color:rgba(25,70,110,.12); }"
         "#pageStack { background:#ffffff; }")));
@@ -1732,10 +1854,10 @@ void BrowserWindow::setupStyle() {
         "#windowControlsStrip { background-color:%1; }"
         "#navBar, #bookmark-bar { background-color:%2; color:%5; }"
         "#bookmark-bar { border-bottom:1px solid %4; }"
-        "#bookmark-bar QToolButton, #navBar > QToolButton, #extensionsToolbar > QToolButton, #tabSearchBtn { color:%5; }"
+        "#bookmark-bar QToolButton, #navBar > QToolButton, #topBar > QToolButton[compactToolbarButton=\"true\"], #extensionsToolbar > QToolButton, #tabSearchBtn { color:%5; }"
         "#tabSearchBtn { background-color:%2; }"
-        "#navBar > QToolButton:hover, #extensionsToolbar > QToolButton:hover, #tabSearchBtn:hover, #bookmark-bar QToolButton:hover { background-color:%8; color:%5; }"
-        "#navBar > QToolButton:checked, #extensionsToolbar > QToolButton:checked, #tabSearchBtn:checked { background-color:%9; }"
+        "#navBar > QToolButton:hover, #topBar > QToolButton[compactToolbarButton=\"true\"]:hover, #extensionsToolbar > QToolButton:hover, #tabSearchBtn:hover, #bookmark-bar QToolButton:hover { background-color:%8; color:%5; }"
+        "#navBar > QToolButton:checked, #topBar > QToolButton[compactToolbarButton=\"true\"]:checked, #extensionsToolbar > QToolButton:checked, #tabSearchBtn:checked { background-color:%9; }"
         "#omnibox { background-color:%3; color:%5; border-color:%4; selection-background-color:%6; }"
         "#omnibox:focus { background-color:%7; border-color:%6; }"
         "#loadProgressBar::chunk { background-color:%6; }")
@@ -1767,6 +1889,7 @@ void BrowserWindow::setupStyle() {
   if (tabStrip_) tabStrip_->update();
   if (translateAction_) translateAction_->setIcon(BrowserIcons::icon(BrowserIcon::Language));
   if (sidePanel_) sidePanel_->refreshAppearance();
+  if (iconStrip_) iconStrip_->refreshAppearance();
   if (findBar_) findBar_->refreshAppearance();
   if (tabSearchPopup_) tabSearchPopup_->refreshAppearance();
   if (tabGroupPopup_) tabGroupPopup_->refreshAppearance();
@@ -1786,6 +1909,8 @@ void BrowserWindow::setupTabStripSignals() {
   connect(tabStrip_, &dalinira::desktop_tabs::TabStripWidget::newTabRequested, this, [this] {
     openConfiguredNewTab();
   });
+  connect(tabStrip_, &dalinira::desktop_tabs::TabStripWidget::newTabContextMenuRequested,
+          this, &BrowserWindow::showNewTabButtonContextMenu);
 
   connect(tabStrip_, &dalinira::desktop_tabs::TabStripWidget::tabCloseRequested, this, [this](int index) {
     closeTab(index);
@@ -1866,6 +1991,7 @@ void BrowserWindow::retranslateUi() {
   refreshShortcutHints();
   if (zoomButton_) {
     zoomButton_->setToolTip(I18n::text(QStringLiteral("toolbar.zoom")));
+    if (tileButton_) tileButton_->setToolTip(I18n::text(QStringLiteral("toolbar.tile")));
   }
   if (translateAction_) {
     translateAction_->setToolTip(I18n::text(QStringLiteral("toolbar.translate_page")));
@@ -1943,14 +2069,701 @@ int BrowserWindow::openConfiguredNewTab(int insertIndex) {
   return addNewTab(dalinira::startup::resolveNewTabUrl(QSettings(), isIncognito()), insertIndex);
 }
 
+bool BrowserWindow::canOpenInNewTile(const dalinira::engine::EngineView *source) const {
+  if (!tiles_ || !tiles_->isAvailable()) return false;
+  const int current = tabStrip_ ? tabStrip_->currentIndex() : -1;
+  const int index = source ? indexOfEngineView(source) : current;
+  if (index < 0 || index >= tabs_.size() || tabs_[index].isInternal || tabs_[index].isTor) return false;
+  // The new tile joins the source's group (the shown one for the current
+  // tab) or pairs with the source tab.
+  const auto group = index == current ? tiles_->shownGroup() : tiles_->groupOf(tabs_[index].id);
+  if (!group) return true;
+  const auto *tileGroup = tiles_->group(*group);
+  return tileGroup && tileGroup->tabIds.size() < dalinira::tiling::kMaxTiles;
+}
+
+bool BrowserWindow::openUrlInNewTile(const QUrl &url, int containerId) {
+  if (!canOpenInNewTile()) return false;
+  // Created in the background: openInTile tiles it with the current tab and
+  // then activates it.
+  const int created = addNewTab(url, -1, false, {}, false, containerId);
+  if (created < 0 || created >= tabs_.size()) return false;
+  return tiles_->openInTile(tabs_[created].id);
+}
+
+bool BrowserWindow::openNewTiledTab() {
+  return openUrlInNewTile(dalinira::startup::resolveNewTabUrl(QSettings(), isIncognito()));
+}
+
+namespace {
+dalinira::engine::ContainerRegistry *geckoContainerRegistryForWorkspaces();
+}  // namespace
+
 int BrowserWindow::addNewTab(const QUrl &url, int insertIndex, bool initiallyPinned,
-                             const QString &initialTitle, bool activate) {
-  return addPageTab(url, insertIndex, initiallyPinned, initialTitle, activate, nullptr);
+                             const QString &initialTitle, bool activate, int containerId) {
+  if (containerId == kWorkspaceDefaultContainer) containerId = workspaceDefaultContainer();
+  return addPageTab(url, insertIndex, initiallyPinned, initialTitle, activate, nullptr, containerId);
+}
+
+dalinira::core::WorkspaceRegistry *BrowserWindow::workspaceRegistry() const {
+  return services_.profileService ? services_.profileService->workspaces() : nullptr;
+}
+
+bool BrowserWindow::workspacesActive() const {
+  const auto *registry = workspaceRegistry();
+  return registry && registry->enabled() && !isIncognito() && !webApp_;
+}
+
+QUuid BrowserWindow::activeWorkspace() const {
+  return workspacesActive() ? workspaceRegistry()->resolve(activeWorkspace_) : QUuid();
+}
+
+QUuid BrowserWindow::tabWorkspace(int index) const {
+  if (!workspacesActive() || index < 0 || index >= tabs_.size()) return {};
+  return workspaceRegistry()->resolve(tabs_[index].workspaceId);
+}
+
+bool BrowserWindow::tabVisibleInWorkspace(int index) const {
+  return !workspacesActive() || tabWorkspace(index) == activeWorkspace();
+}
+
+int BrowserWindow::workspaceDefaultContainer() const { return workspaceDefaultContainer(activeWorkspace()); }
+
+int BrowserWindow::workspaceDefaultContainer(const QUuid &workspaceId) const {
+  if (!workspacesActive()) return 0;
+  const auto workspace = workspaceRegistry()->find(workspaceRegistry()->resolve(workspaceId));
+  const int id = workspace ? workspace->defaultContainer : 0;
+  // A container deleted since counts as none; before the host sent its list
+  // (startup), the stored id is trusted.
+  const auto *containers = id > 0 ? geckoContainerRegistryForWorkspaces() : nullptr;
+  if (id <= 0 || !containers || !containers->loaded()) return std::max(id, 0);
+  return containers->find(id) ? id : 0;
+}
+
+int BrowserWindow::nextVisibleTab(int from, int step) const {
+  const int count = tabs_.size();
+  if (count == 0) return -1;
+  if (from < 0 || from >= count) from = step > 0 ? count - 1 : 0;
+  for (int n = 1; n <= count; ++n) {
+    const int i = ((from + n * step) % count + count) % count;
+    if (tabVisibleInWorkspace(i)) return i;
+  }
+  return -1;
+}
+
+void BrowserWindow::applyWorkspaceVisibility() {
+  if (tabStrip_)
+    for (int i = 0; i < tabs_.size(); ++i) tabStrip_->setTabHidden(i, !tabVisibleInWorkspace(i));
+  updateSidePanelTabs();
+  refreshWorkspaceUi();
+}
+
+bool BrowserWindow::moveTabToWorkspace(uint64_t tabId, const QUuid &target, bool reopenInTargetContainer) {
+  const int index = findIndexByTabId(tabId);
+  auto *registry = workspaceRegistry();
+  if (index < 0 || !workspacesActive() || !registry->find(target) || tabWorkspace(index) == target) return false;
+  if (reopenInTargetContainer) {
+    // Spec rule 1: the same page anew in the target's container; this tab stays.
+    const int opened = addNewTab(tabActionUrl(index), -1, false, QString{}, false, workspaceDefaultContainer(target));
+    if (opened < 0 || opened >= tabs_.size()) return false;
+    tabs_[opened].workspaceId = target;
+    applyWorkspaceVisibility();
+    return true;
+  }
+  removeTabFromGroup(tabId);  // a folder keeps one workspace
+  const int moved = findIndexByTabId(tabId);
+  if (moved < 0) return false;
+  const QUuid source = tabWorkspace(moved);
+  const bool siteThere = targetShowsSavedSite(moved, target);
+  // Re-tag first: changing the site's list refreshes the grid, which must
+  // find the owner already in the target.
+  tabs_[moved].workspaceId = target;
+  carrySavedSite(moved, source, target, siteThere);
+  lastActiveTabByWorkspace_.insert(target, tabId);
+  applyWorkspaceVisibility();
+  replaceHiddenCurrentTab();
+  return true;
+}
+
+bool BrowserWindow::targetShowsSavedSite(int index, const QUuid &target) const {
+  if (index < 0 || index >= tabs_.size() || tabs_[index].quickAccessUrl.isEmpty() || !services_.profileService)
+    return false;
+  for (const auto &item : services_.profileService->quickAccessItems(currentEngineScope()))
+    if (item.url == tabs_[index].quickAccessUrl) return savedSiteShownIn(item, target);
+  return false;
+}
+
+void BrowserWindow::carrySavedSite(int index, const QUuid &source, const QUuid &target, bool targetShowsSite) {
+  if (index < 0 || index >= tabs_.size() || tabs_[index].quickAccessUrl.isEmpty() || !services_.profileService) return;
+  if (targetShowsSite) {
+    // The target has its own owner for the site: this tab arrives as an
+    // ordinary one and the source keeps the site.
+    tabs_[index].quickAccessUrl = QUrl{};
+    return;
+  }
+  // The site swaps the source workspace for the target in its list.
+  const QUrl site = tabs_[index].quickAccessUrl;
+  services_.profileService->setQuickAccessShownIn(site, target, true, currentEngineScope());
+  services_.profileService->setQuickAccessShownIn(site, source, false, currentEngineScope());
+}
+
+bool BrowserWindow::moveGroupToWorkspace(const QUuid &groupId, const QUuid &target, bool reopenInTargetContainer) {
+  auto *registry = workspaceRegistry();
+  if (!groupModel_ || !workspacesActive() || !registry->find(target)) return false;
+  const auto group = groupModel_->group(groupId);
+  if (!group) return false;
+  QList<uint64_t> members;
+  for (const auto &tab : tabs_)
+    if (tab.groupId == groupId) members.append(tab.id);
+  if (members.isEmpty() || groupWorkspace(groupId) == target) return false;
+  if (reopenInTargetContainer) {
+    // Spec rule 8: the same pages anew in the target's container, in a new
+    // folder with the same name and color; the original folder stays.
+    const int container = workspaceDefaultContainer(target);
+    const QUuid copy = groupModel_->createGroup(group->name, group->color);
+    for (const uint64_t id : members) {
+      const int index = findIndexByTabId(id);
+      if (index < 0) continue;
+      const int opened = addNewTab(tabActionUrl(index), -1, false, QString{}, false, container);
+      if (opened < 0 || opened >= tabs_.size()) continue;
+      tabs_[opened].workspaceId = target;
+      assignTabToGroup(tabs_[opened].id, copy);
+    }
+    applyWorkspaceVisibility();
+    return true;
+  }
+  // Every tab moves as it is; the folder (name, color, order) goes along.
+  for (const uint64_t id : members) {
+    const int index = findIndexByTabId(id);
+    if (index < 0) continue;
+    const QUuid source = tabWorkspace(index);
+    const bool siteThere = targetShowsSavedSite(index, target);
+    tabs_[index].workspaceId = target;
+    carrySavedSite(index, source, target, siteThere);
+  }
+  lastActiveTabByWorkspace_.insert(target, members.last());
+  applyWorkspaceVisibility();
+  replaceHiddenCurrentTab();
+  return true;
+}
+
+QString BrowserWindow::containerDisplayName(int containerId) const {
+  if (containerId <= 0) return I18n::text(QStringLiteral("containers.none"));
+  const auto *containers = geckoContainerRegistryForWorkspaces();
+  const auto container = containers ? containers->find(containerId) : std::nullopt;
+  if (container) return container->name;
+  // Missing from a loaded list = deleted (counts as none); before the list
+  // is in, the stored id is kept and shown by number.
+  if (containers && containers->loaded()) return I18n::text(QStringLiteral("containers.none"));
+  return I18n::text(QStringLiteral("containers.unknown")).arg(containerId);
+}
+
+void BrowserWindow::moveGroupToWorkspaceInteractively(const QUuid &groupId, const QUuid &target) {
+  auto *registry = workspaceRegistry();
+  const auto workspace = registry ? registry->find(target) : std::nullopt;
+  if (!workspace || !groupModel_ || !groupModel_->hasGroup(groupId)) return;
+  const int to = workspaceDefaultContainer(target);
+  bool otherContainer = false;
+  for (int i = 0; i < tabs_.size(); ++i)
+    if (tabs_[i].groupId == groupId && tabContainerId(i) != to) otherContainer = true;
+  if (!otherContainer) {
+    moveGroupToWorkspace(groupId, target, false);
+    return;
+  }
+  const QString toName = containerDisplayName(to);
+  QMessageBox box(QMessageBox::Question, I18n::text(QStringLiteral("workspaces.move_title")),
+                  I18n::text(QStringLiteral("workspaces.move_group_question")).arg(workspace->name, toName),
+                  QMessageBox::NoButton, this);
+  box.setObjectName(QStringLiteral("workspaceMoveContainerConfirm"));
+  box.setTextFormat(Qt::PlainText);
+  QAbstractButton *keep = box.addButton(I18n::text(QStringLiteral("workspaces.move_keep")), QMessageBox::AcceptRole);
+  keep->setObjectName(QStringLiteral("workspaceMoveKeepButton"));
+  QAbstractButton *reopen =
+      box.addButton(I18n::text(QStringLiteral("workspaces.move_reopen")).arg(toName), QMessageBox::ActionRole);
+  reopen->setObjectName(QStringLiteral("workspaceMoveReopenButton"));
+  box.setDefaultButton(box.addButton(QMessageBox::Cancel));
+  box.exec();
+  if (box.clickedButton() == keep) moveGroupToWorkspace(groupId, target, false);
+  else if (box.clickedButton() == reopen) moveGroupToWorkspace(groupId, target, true);
+}
+
+void BrowserWindow::showGroupMoveToWorkspaceMenu(const QUuid &groupId, const QPoint &globalPos) {
+  auto *registry = workspaceRegistry();
+  if (!workspacesActive() || !groupModel_ || !groupModel_->hasGroup(groupId)) return;
+  QMenu menu(this);
+  menu.setObjectName(QStringLiteral("groupMoveToWorkspaceMenu"));
+  const QUuid current = groupWorkspace(groupId);
+  for (const auto &workspace : registry->workspaces()) {
+    if (workspace.id == current) continue;
+    QAction *move = menu.addAction(dalinira::core::WorkspaceRegistry::displayIcon(workspace) + QStringLiteral("  ") +
+                                   workspace.name);
+    move->setData(workspace.id);
+  }
+  if (menu.isEmpty()) return;
+  QAction *chosen = menu.exec(globalPos.isNull() ? QCursor::pos() : globalPos);
+  if (chosen) moveGroupToWorkspaceInteractively(groupId, chosen->data().toUuid());
+}
+
+void BrowserWindow::moveTabToWorkspaceInteractively(uint64_t tabId, const QUuid &target) {
+  const int index = findIndexByTabId(tabId);
+  auto *registry = workspaceRegistry();
+  const auto workspace = registry ? registry->find(target) : std::nullopt;
+  if (index < 0 || !workspace) return;
+  const int from = tabContainerId(index);
+  const int to = workspaceDefaultContainer(target);
+  if (from == to) {
+    moveTabToWorkspace(tabId, target, false);
+    return;
+  }
+  const auto containerName = [this](int id) { return containerDisplayName(id); };
+  QMessageBox box(QMessageBox::Question, I18n::text(QStringLiteral("workspaces.move_title")),
+                  I18n::text(QStringLiteral("workspaces.move_question"))
+                      .arg(containerName(from), workspace->name, containerName(to)),
+                  QMessageBox::NoButton, this);
+  box.setObjectName(QStringLiteral("workspaceMoveContainerConfirm"));
+  box.setTextFormat(Qt::PlainText);
+  QAbstractButton *keep = box.addButton(I18n::text(QStringLiteral("workspaces.move_keep")), QMessageBox::AcceptRole);
+  keep->setObjectName(QStringLiteral("workspaceMoveKeepButton"));
+  QAbstractButton *reopen =
+      box.addButton(I18n::text(QStringLiteral("workspaces.move_reopen")).arg(containerName(to)), QMessageBox::ActionRole);
+  reopen->setObjectName(QStringLiteral("workspaceMoveReopenButton"));
+  box.setDefaultButton(box.addButton(QMessageBox::Cancel));
+  box.exec();
+  if (box.clickedButton() == keep) moveTabToWorkspace(tabId, target, false);
+  else if (box.clickedButton() == reopen) moveTabToWorkspace(tabId, target, true);
+}
+
+void BrowserWindow::replaceHiddenCurrentTab() {
+  const int current = tabStrip_ ? tabStrip_->currentIndex() : -1;
+  if (current < 0 || tabVisibleInWorkspace(current)) return;
+  // The current tab went to another workspace: the next shown one here, else
+  // a New Tab (selecting the hidden tab would switch workspaces).
+  const int next = nextVisibleTab(current, 1);
+  if (next >= 0) switchTab(next);
+  else openConfiguredNewTab();
+}
+
+QUuid BrowserWindow::groupWorkspace(const QUuid &groupId) const {
+  const auto *registry = workspaceRegistry();
+  if (!registry || groupId.isNull()) return {};
+  for (const auto &tab : tabs_)
+    if (tab.groupId == groupId) return registry->resolve(tab.workspaceId);
+  return {};
+}
+
+void BrowserWindow::refreshWorkspaceUi() {
+  const bool active = workspacesActive();
+  const auto *registry = workspaceRegistry();
+  const QUuid current = activeWorkspace();
+  updateWorkspaceShortcuts();
+  if (sidePanel_) {
+    QList<dalinira::layout::SidePanelWorkspaceInfo> row;
+    if (active)
+      for (const auto &workspace : registry->workspaces())
+        row.append({workspace.id, dalinira::core::WorkspaceRegistry::displayIcon(workspace), workspace.name,
+                    dalinira::engine::ContainerRegistry::colorCode(workspace.color), workspace.id == current});
+    sidePanel_->setWorkspaces(row);
+  }
+  if (!workspaceButton_) return;
+  const bool classic = currentLayoutMode() == dalinira::layout::BrowserLayoutMode::Classic;
+  workspaceButton_->setVisible(active && classic);
+  if (!active) return;
+  QMenu *menu = workspaceButton_->menu();
+  menu->clear();
+  for (const auto &workspace : registry->workspaces()) {
+    QAction *action = menu->addAction(
+        dalinira::core::WorkspaceRegistry::displayIcon(workspace) + QLatin1Char(' ') + workspace.name);
+    action->setCheckable(true);
+    action->setChecked(workspace.id == current);
+    action->setData(workspace.id);
+    const QUuid id = workspace.id;
+    connect(action, &QAction::triggered, this, [this, id] { switchWorkspace(id); });
+  }
+  menu->addSeparator();
+  connect(menu->addAction(I18n::text(QStringLiteral("workspaces.new"))), &QAction::triggered, this,
+          [this] { createWorkspaceInteractively(); });
+  if (const auto workspace = registry->find(current))
+    workspaceButton_->setText(dalinira::core::WorkspaceRegistry::displayIcon(*workspace) + QLatin1Char(' ') +
+                              workspace->name);
+}
+
+void BrowserWindow::handleWorkspaceRemoved(const QUuid &id, const QUuid &fallback) {
+  // Its tabs move to the fallback workspace; none closes.
+  for (auto &tab : tabs_)
+    if (tab.workspaceId == id) tab.workspaceId = fallback;
+  if (lastActiveTabByWorkspace_.contains(id)) lastActiveTabByWorkspace_.remove(id);
+  // Its New Tab shortcuts: a list it alone held goes to the fallback (the
+  // first workspace). Every window runs this; the second finds nothing.
+  dalinira::newtab::shortcuts::dropStoredWorkspace(id, fallback);
+  syncNewTabViews();
+  if (activeWorkspace_ == id) {
+    activeWorkspace_ = fallback;
+    applyWorkspaceVisibility();
+    const int current = tabStrip_ ? tabStrip_->currentIndex() : -1;
+    if (current >= 0 && tabVisibleInWorkspace(current)) switchTab(current);
+    else if (const int shown = nextVisibleTab(-1, 1); shown >= 0) switchTab(shown);
+    return;
+  }
+  applyWorkspaceVisibility();
+}
+
+void BrowserWindow::createWorkspaceInteractively() {
+  auto *registry = workspaceRegistry();
+  if (!registry || !workspacesActive()) return;
+  QInputDialog dialog(this);
+  dialog.setObjectName(QStringLiteral("workspaceNameDialog"));
+  dialog.setWindowTitle(I18n::text(QStringLiteral("workspaces.name_title")));
+  dialog.setLabelText(I18n::text(QStringLiteral("workspaces.name_label")));
+  dialog.setTextValue(QString());
+  if (dialog.exec() != QDialog::Accepted) return;
+  // The next color in the container palette, as Firefox picks for a new one.
+  const QStringList colors = dalinira::core::WorkspaceRegistry::colorNames();
+  const QString color = colors.value(registry->workspaces().size() % colors.size());
+  if (const auto created = registry->add(dialog.textValue().trimmed(), QString(), color, 0))
+    switchWorkspace(created->id);
+}
+
+void BrowserWindow::showWorkspaceMenu(const QUuid &id, const QPoint &globalPos) {
+  auto *registry = workspaceRegistry();
+  if (!registry || !workspacesActive()) return;
+  const auto workspace = registry->find(id);
+  if (!workspace) return;
+  QMenu menu(this);
+  menu.setObjectName(QStringLiteral("workspaceMenu"));
+  QAction *rename = menu.addAction(I18n::text(QStringLiteral("workspaces.rename")));
+  rename->setObjectName(QStringLiteral("workspaceRenameAction"));
+  connect(rename, &QAction::triggered, this, [this, id] {
+    auto *registry = workspaceRegistry();
+    const auto workspace = registry ? registry->find(id) : std::nullopt;
+    if (!workspace) return;
+    QInputDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("workspaceNameDialog"));
+    dialog.setWindowTitle(I18n::text(QStringLiteral("workspaces.rename")));
+    dialog.setLabelText(I18n::text(QStringLiteral("workspaces.name_label")));
+    dialog.setTextValue(workspace->name);
+    if (dialog.exec() != QDialog::Accepted) return;
+    auto renamed = *workspace;
+    renamed.name = dialog.textValue().trimmed();
+    registry->update(renamed);
+  });
+  // The default container for new tabs in this workspace.
+  QMenu *containers = menu.addMenu(I18n::text(QStringLiteral("workspaces.default_container")));
+  containers->setObjectName(QStringLiteral("workspaceContainerMenu"));
+  QList<std::pair<int, QString>> choices{{0, I18n::text(QStringLiteral("containers.none"))}};
+  if (const auto *containerRegistry = geckoContainerRegistryForWorkspaces())
+    for (const auto &container : containerRegistry->containers()) choices.append({container.id, container.name});
+  // A stored container the engine has not listed (yet) stays chosen, by number.
+  const auto *listed = geckoContainerRegistryForWorkspaces();
+  if ((!listed || !listed->loaded()) &&
+      std::none_of(choices.begin(), choices.end(), [&](const auto &c) { return c.first == workspace->defaultContainer; }))
+    choices.append({workspace->defaultContainer, containerDisplayName(workspace->defaultContainer)});
+  for (const auto &[containerId, name] : choices) {
+    QAction *choice = containers->addAction(name);
+    choice->setCheckable(true);
+    choice->setChecked(workspace->defaultContainer == containerId);
+    choice->setData(containerId);
+    connect(choice, &QAction::triggered, this, [this, id, containerId = containerId] {
+      auto *registry = workspaceRegistry();
+      auto changed = registry ? registry->find(id) : std::nullopt;
+      if (!changed) return;
+      changed->defaultContainer = containerId;
+      registry->update(*changed);
+    });
+  }
+  menu.addSeparator();
+  QAction *remove = menu.addAction(I18n::text(QStringLiteral("workspaces.delete")));
+  remove->setObjectName(QStringLiteral("workspaceDeleteAction"));
+  remove->setEnabled(registry->workspaces().size() > 1);
+  connect(remove, &QAction::triggered, this, [this, id] {
+    auto *registry = workspaceRegistry();
+    const auto workspace = registry ? registry->find(id) : std::nullopt;
+    if (!workspace || registry->workspaces().size() <= 1) return;
+    // The first workspace takes the tabs (the second when deleting the first).
+    QUuid fallback = registry->first().id;
+    if (fallback == id) fallback = registry->next(id, 1);
+    const auto fallbackInfo = registry->find(fallback);
+    int count = 0;
+    for (QWidget *widget : QApplication::topLevelWidgets())
+      if (auto *window = qobject_cast<BrowserWindow *>(widget))
+        for (int i = 0; i < window->tabCount(); ++i)
+          if (window->tabWorkspace(i) == id) ++count;
+    QMessageBox box(QMessageBox::Warning, I18n::text(QStringLiteral("workspaces.delete")),
+                    I18n::text(QStringLiteral("workspaces.delete_confirm"))
+                        .arg(workspace->name, fallbackInfo ? fallbackInfo->name : QString())
+                        .arg(count),
+                    QMessageBox::NoButton, this);
+    box.setObjectName(QStringLiteral("workspaceDeleteConfirm"));
+    QAbstractButton *yes = box.addButton(I18n::text(QStringLiteral("workspaces.delete")), QMessageBox::DestructiveRole);
+    yes->setObjectName(QStringLiteral("workspaceDeleteConfirmButton"));
+    box.setDefaultButton(box.addButton(QMessageBox::Cancel));
+    box.exec();
+    if (box.clickedButton() == yes) registry->remove(id);
+  });
+  QAction *edit = menu.addAction(I18n::text(QStringLiteral("workspaces.edit_in_settings")));
+  edit->setObjectName(QStringLiteral("workspaceEditSettingsAction"));
+  connect(edit, &QAction::triggered, this, [this] { showSettings(SettingsPage::Category::Containers); });
+  menu.exec(globalPos);
+}
+
+void BrowserWindow::switchWorkspace(const QUuid &id) {
+  if (!workspacesActive()) return;
+  const QUuid target = workspaceRegistry()->resolve(id);
+  const QUuid current = activeWorkspace();
+  if (target == current) return;
+  const int currentIndex = tabStrip_ ? tabStrip_->currentIndex() : -1;
+  if (currentIndex >= 0 && currentIndex < tabs_.size() && tabVisibleInWorkspace(currentIndex))
+    lastActiveTabByWorkspace_.insert(current, tabs_[currentIndex].id);
+  activeWorkspace_ = target;
+  applyWorkspaceVisibility();
+  syncNewTabViews();  // the New Tab shows this workspace's shortcuts
+  // Only the remembered tab loads; the others keep sleeping or waiting.
+  int pick = findIndexByTabId(lastActiveTabByWorkspace_.value(target, 0));
+  if (pick >= 0 && !tabVisibleInWorkspace(pick)) pick = -1;
+  for (int i = 0; pick < 0 && i < tabs_.size(); ++i)
+    if (tabVisibleInWorkspace(i)) pick = i;
+  if (pick >= 0) switchTab(pick);
+  else openConfiguredNewTab();
+}
+
+void BrowserWindow::connectWorkspaceRegistry() {
+  auto *registry = workspaceRegistry();
+  if (!registry) return;
+  connect(registry, &dalinira::core::WorkspaceRegistry::enabledChanged, this, [this](bool) {
+    // On: the first workspace is active, every unassigned tab is in it.
+    // Off: every tab is shown; assignments are kept for the next time.
+    activeWorkspace_ = QUuid();
+    lastActiveTabByWorkspace_.clear();
+    applyWorkspaceVisibility();
+    syncNewTabViews();
+  });
+  connect(registry, &dalinira::core::WorkspaceRegistry::changed, this, [this] { applyWorkspaceVisibility(); });
+  connect(registry, &dalinira::core::WorkspaceRegistry::removed, this, &BrowserWindow::handleWorkspaceRemoved);
+  // The panel's row and the classic button.
+  if (sidePanel_) {
+    using dalinira::layout::BrowserSidePanel;
+    connect(sidePanel_, &BrowserSidePanel::workspaceActivated, this, &BrowserWindow::switchWorkspace);
+    connect(sidePanel_, &BrowserSidePanel::workspaceContextMenuRequested, this, &BrowserWindow::showWorkspaceMenu);
+    connect(sidePanel_, &BrowserSidePanel::newWorkspaceRequested, this, &BrowserWindow::createWorkspaceInteractively);
+  }
+  if (tabStrip_ && topBar_) {
+    if (auto *topLayout = qobject_cast<QHBoxLayout *>(topBar_->layout())) {
+      workspaceButton_ = new QToolButton(topBar_);
+      workspaceButton_->setObjectName(QStringLiteral("workspaceButton"));
+      workspaceButton_->setPopupMode(QToolButton::InstantPopup);
+      workspaceButton_->setToolButtonStyle(Qt::ToolButtonTextOnly);
+      workspaceButton_->setMenu(new QMenu(workspaceButton_));
+      workspaceButton_->setCursor(Qt::PointingHandCursor);
+      workspaceButton_->hide();
+      topLayout->insertWidget(topLayout->indexOf(tabStrip_), workspaceButton_, 0, Qt::AlignVCenter);
+    }
+  }
+  refreshWorkspaceUi();
+}
+
+int BrowserWindow::tabContainerId(int index) const {
+  if (index < 0 || index >= tabs_.size()) return 0;
+  const BrowserTabInfo &info = tabs_[index];
+  if (info.isTor || !info.engineView) return 0;
+  return info.engineView->containerId();
+}
+
+namespace {
+dalinira::engine::GeckoSession *geckoSessionForContainers() {
+  auto *backend = qobject_cast<dalinira::engine::GeckoBackend *>(
+      dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+  return backend ? backend->session() : nullptr;
+}
+dalinira::engine::ContainerRegistry *geckoContainerRegistry() {
+  auto *session = geckoSessionForContainers();
+  return session ? session->containerRegistry() : nullptr;
+}
+dalinira::engine::ContainerRegistry *geckoContainerRegistryForWorkspaces() { return geckoContainerRegistry(); }
+}  // namespace
+
+// Tab tiling: the window's tabs as the tile controller sees them. Only
+// regular Gecko tabs tile (a Tor tab lives in another engine session).
+void BrowserWindow::createTileController() {
+  using dalinira::engine::GeckoEngineView;
+  const auto geckoView = [this](quint64 tabId) -> GeckoEngineView * {
+    const int index = findIndexByTabId(tabId);
+    if (index < 0 || tabs_[index].isTor) return nullptr;
+    return qobject_cast<GeckoEngineView *>(tabs_[index].engineView.data());
+  };
+  dalinira::tiling::TileController::Host host;
+  host.session = [] { return geckoSessionForContainers(); };
+  host.windowId = [this, geckoView] {
+    const int index = tabStrip_ ? tabStrip_->currentIndex() : -1;
+    auto *view = index >= 0 && index < tabs_.size() ? geckoView(tabs_[index].id) : nullptr;
+    return view ? view->hostWindowId() : QString();
+  };
+  host.hostTabId = [geckoView](quint64 tabId) {
+    auto *view = geckoView(tabId);
+    return view ? view->hostTabId() : QString();
+  };
+  host.currentTab = [this]() -> quint64 {
+    const int index = tabStrip_ ? tabStrip_->currentIndex() : -1;
+    return index >= 0 && index < tabs_.size() ? tabs_[index].id : 0;
+  };
+  host.activateTab = [this](quint64 tabId) {
+    const int index = findIndexByTabId(tabId);
+    if (index >= 0) switchTab(index);
+  };
+  host.pageArea = [this]() -> QWidget * { return pageStack_; };
+  host.allowed = [this] { return !isIncognito() && !isWebAppWindow(); };
+  // Settings and the like (internal pages) and Tor tabs never take a tile; a
+  // restored tab whose page is not loaded yet still does.
+  host.tileable = [this](quint64 tabId) {
+    const int index = findIndexByTabId(tabId);
+    return index >= 0 && !tabs_[index].isInternal && !tabs_[index].isTor;
+  };
+  tiles_ = new dalinira::tiling::TileController(std::move(host), this);
+  connect(tiles_, &dalinira::tiling::TileController::activeTileChanged, this, [this] { updateFindBarPosition(); });
+  connect(tiles_, &dalinira::tiling::TileController::groupsChanged, this, [this] {
+    syncTilingChrome();
+    // Tiling started or ended for the current tab: a lone New Tab holds the
+    // panel again, a tiled one releases it. Queued: a closing tab leaves its
+    // group before the window has picked its next current tab.
+    QTimer::singleShot(0, this, [this] { updateSidePanelAutoHide(); });
+    // New Tab pages show "Open link in split tab" only while it can tile.
+    for (auto *nt : findChildren<GeckoNewTabController *>()) nt->scheduleRefresh();
+  });
+  connect(tiles_, &dalinira::tiling::TileController::activeTileChanged, this, [this] {
+    syncTilingChrome();
+    // Every tile of the shown group shows its page: a restored tile waiting
+    // to load loads now.
+    if (const auto shown = tiles_->shownGroup())
+      if (const auto *group = tiles_->group(*shown))
+        for (quint64 id : group->tabIds) loadDeferredTab(findIndexByTabId(id));
+  });
+}
+
+void BrowserWindow::closeTabsInContainer(int id) {
+  if (id <= 0) return;
+  // Forced: no leave-page prompt, and not remembered for reopening (the
+  // container and its data are going away).
+  // Disposing of a Gecko widget keeps its host document, so each one is
+  // closed at the host too, as discarded (no beforeunload check).
+  auto *session = geckoSessionForContainers();
+  for (int i = tabs_.size() - 1; i >= 0; --i) {
+    if (tabContainerId(i) != id) continue;
+    if (auto *gecko = qobject_cast<dalinira::engine::GeckoEngineView *>(tabs_[i].engineView.data()); gecko && session)
+      if (auto *hostView = session->view(gecko->hostTabId()))
+        hostView->close(true, hostView->documentId());
+    closeTabNow(i, false, true);
+  }
+  // A window that held only this container's tabs stays, with a New Tab.
+  if (tabs_.isEmpty()) addNewTab();
+}
+
+// Settings' delete: the container's tabs close in every window, its
+// reopen-closed entries are forgotten, then the host deletes it with its
+// cookies and site data. The host refuses while a tab still uses it, so a
+// refusal waits for the closed tabs to leave the host and retries once.
+void BrowserWindow::deleteContainerEverywhere(int id, QPointer<BrowserProfileService> profile,
+                                              std::function<void(bool)> done) {
+  for (QWidget *widget : QApplication::topLevelWidgets())
+    if (auto *window = qobject_cast<BrowserWindow *>(widget)) window->closeTabsInContainer(id);
+  if (profile) profile->forgetClosedTabsInContainer(id);
+  auto *session = geckoSessionForContainers();
+  auto *request = session ? session->removeContainer(id) : nullptr;
+  if (!request) {
+    if (done) done(false);
+    return;
+  }
+  const QPointer<dalinira::engine::GeckoSession> guarded(session);
+  QObject::connect(request, &dalinira::engine::GeckoRequest::finished, request,
+                   [guarded, id, done](const QString &status, const QJsonObject &reply) {
+    if (status == QLatin1String("completed")) {
+      if (done) done(true);
+      return;
+    }
+    if (reply.value(QStringLiteral("code")).toString() != QLatin1String("container-in-use") || !guarded) {
+      if (done) done(false);
+      return;
+    }
+    QTimer::singleShot(750, guarded, [guarded, id, done] {
+      auto *retry = guarded ? guarded->removeContainer(id) : nullptr;
+      if (!retry) {
+        if (done) done(false);
+        return;
+      }
+      QObject::connect(retry, &dalinira::engine::GeckoRequest::finished, retry,
+                       [done](const QString &again, const QJsonObject &) {
+        if (done) done(again == QLatin1String("completed"));
+      });
+    });
+  });
+}
+
+std::optional<dalinira::engine::ContainerInfo> BrowserWindow::tabContainer(int index) const {
+  const int id = tabContainerId(index);
+  const auto *registry = id > 0 ? geckoContainerRegistry() : nullptr;
+  return registry ? registry->find(id) : std::nullopt;
+}
+
+void BrowserWindow::applyContainerMark(int index) {
+  if (!tabStrip_ || index < 0 || index >= tabs_.size()) return;
+  const auto container = tabContainer(index);
+  tabStrip_->setTabContainerColor(
+      index, container ? dalinira::engine::ContainerRegistry::colorCode(container->color) : QColor());
+}
+
+void BrowserWindow::refreshContainerMarks() {
+  for (int i = 0; i < tabs_.size(); ++i) applyContainerMark(i);
+  updateSidePanelTabs();
+}
+
+bool BrowserWindow::containerMenusAvailable(int index) const {
+  if (index < 0 || index >= tabs_.size() || isIncognito() || isWebAppWindow()) return false;
+  const BrowserTabInfo &tab = tabs_[index];
+  if (tab.isTor || tab.isInternal || !qobject_cast<dalinira::engine::GeckoEngineView *>(tab.engineView.data()))
+    return false;
+  auto *backend = qobject_cast<dalinira::engine::GeckoBackend *>(
+      dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
+  auto *session = backend ? backend->session() : nullptr;
+  return session && session->supportsContainers() && !session->containerRegistry()->containers().isEmpty();
+}
+
+// "No container" first, then every container but `exceptId`, each with its
+// color; `open` gets the chosen id (0: none).
+void BrowserWindow::addContainerChoices(QMenu *menu, int exceptId, const std::function<void(int)> &open) {
+  const auto *registry = geckoContainerRegistry();
+  if (!registry) return;
+  const auto add = [&](int id, const QString &name, const QColor &color) {
+    QPixmap dot(12, 12);
+    dot.fill(Qt::transparent);
+    if (color.isValid()) {
+      QPainter painter(&dot);
+      painter.setRenderHint(QPainter::Antialiasing);
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(color);
+      painter.drawEllipse(QRectF(1, 1, 10, 10));
+    }
+    QAction *action = menu->addAction(QIcon(dot), QString(name).replace(QLatin1Char('&'), QStringLiteral("&&")));
+    action->setData(id);
+    connect(action, &QAction::triggered, this, [open, id] { open(id); });
+  };
+  if (exceptId != 0) add(0, I18n::text(QStringLiteral("containers.none")), QColor());
+  for (const auto &container : registry->containers())
+    if (container.id != exceptId)
+      add(container.id, container.name, dalinira::engine::ContainerRegistry::colorCode(container.color));
+}
+
+// The container list is shared by every window (one Gecko session): a
+// rename, recolor or delete shows on every open tab at once.
+void BrowserWindow::connectContainerRegistry() {
+  if (auto *registry = geckoContainerRegistry())
+    connect(registry, &dalinira::engine::ContainerRegistry::changed, this, &BrowserWindow::refreshContainerMarks);
+}
+
+int BrowserWindow::duplicateTab(int index) {
+  if (index < 0 || index >= tabs_.size()) return -1;
+  return addNewTab(tabActionUrl(index), index + 1, false, QString{}, true, tabContainerId(index));
 }
 
 int BrowserWindow::addPageTab(const QUrl &url, int insertIndex, bool initiallyPinned,
                              const QString &initialTitle, bool activate,
-                             const dalinira::core::InstalledWebApp *app) {
+                             const dalinira::core::InstalledWebApp *app, int containerId) {
   // Only registered platforms can enter a Web App window through Quick Access.
   // Other new tabs belong to a normal browser window.
   // A page-opened tab is first adopted here (the engine created it in this
@@ -1995,6 +2808,8 @@ int BrowserWindow::addPageTab(const QUrl &url, int insertIndex, bool initiallyPi
         : backend->createView(pageStack_);
     // An engine without private pages (Gecko) refuses a private view.
     if (!engineView) return -1;
+    // Before the event loop runs: the host tab is created with it.
+    if (containerId > 0 && !isIncognito()) engineView->setContainerId(containerId);
     const uint64_t tabId = s_tabIdSequence.fetch_add(1);
     BrowserTabInfo info;
     info.id = tabId;
@@ -2043,9 +2858,11 @@ int BrowserWindow::addPageTab(const QUrl &url, int insertIndex, bool initiallyPi
     const int index = (insertIndex >= 0 && insertIndex <= tabs_.size())
         ? insertIndex : tabs_.size();
 
+    info.workspaceId = activeWorkspace();  // null when off: the first workspace
     tabs_.insert(index, info);
     pageStack_->insertWidget(index, engineView);
     tabStrip_->insertTab(index, tabId, info.title, info.icon, info.isPinned);
+    applyContainerMark(index);
     if (info.isPinned && services_.tabManager && services_.tabManager->performanceManager())
       services_.tabManager->performanceManager()->setTabPinned(info.uuid, true);
 
@@ -2472,6 +3289,14 @@ void BrowserWindow::wireEngineViewSignals(dalinira::engine::EngineView *engineVi
     if (!on || currentEngineView() == engineView) setPageFullScreen(on, engineView);
   });
 
+  connect(engineView, &dalinira::engine::EngineView::printRequested, this,
+          [this, engineView] { onPagePrintRequested(engineView); });
+  connect(engineView, &dalinira::engine::EngineView::pdfSaveRequested, this,
+          [this](const QString &exportedFile, const QString &suggestedName) {
+            if (services_.profileService) services_.profileService->saveExportedFile(exportedFile, suggestedName);
+            else QFile::remove(exportedFile);
+          });
+
   connect(engineView, &dalinira::engine::EngineView::windowCloseRequested, this, [this, tabId] {
     closeTabForWindowClose(tabId);
   });
@@ -2517,14 +3342,23 @@ void BrowserWindow::wireEngineViewSignals(dalinira::engine::EngineView *engineVi
       // on to a normal browser window.
       const bool needsTransfer = leavesApp && owner == this;
       int insertSlot = -1;
+      // A tab opened by another workspace's (hidden) tab joins that
+      // workspace in the background: the active workspace stays.
+      const int openerIndex = owner == this ? findIndexByTabId(tabId) : -1;
+      const bool openerHidden = openerIndex >= 0 && !tabVisibleInWorkspace(openerIndex);
+      if (openerHidden) activate = false;
       if (owner == this && !activate && !needsTransfer) {
-        const int openerIdx = findIndexByTabId(tabId);
-        if (openerIdx >= 0) insertSlot = openerIdx + 1;
+        if (openerIndex >= 0) insertSlot = openerIndex + 1;
       }
       int index = -1;
       {
         QScopedValueRollback<bool> adopting(owner->adoptingEnginePopup_, true);
-        index = owner->addNewTab(QUrl(QStringLiteral("about:blank")), insertSlot, false, {}, activate && !needsTransfer);
+        // The adopted host tab already has its opener's container: 0 sets none.
+        index = owner->addNewTab(QUrl(QStringLiteral("about:blank")), insertSlot, false, {}, activate && !needsTransfer, 0);
+      }
+      if (const int opener = findIndexByTabId(tabId); owner == this && index >= 0 && opener >= 0) {
+        tabs_[index].workspaceId = tabs_[opener].workspaceId;
+        if (openerHidden) applyWorkspaceVisibility();
       }
       backend->adoptHostTab({});
       if (needsTransfer && index >= 0 && index < tabs_.size()) {
@@ -2634,6 +3468,7 @@ int BrowserWindow::addInternalTab(QWidget *page, const QString &title, const QIc
   info.content = page;
   info.isInternal = true;
   info.internalId = internalId;
+  info.workspaceId = activeWorkspace();
   info.uuid = services_.tabManager
       ? services_.tabManager->registerInternalTab(page, this, title, internalId, {true, true, false, false})
       : QUuid::createUuid();
@@ -2656,6 +3491,8 @@ int BrowserWindow::reusableNewTabIndex() const {
   const BrowserTabInfo &info = tabs_[index];
   if (info.isInternal || info.isPinned || info.isTransferProxy || info.transferPending || info.isLoading)
     return -1;
+  // A tiled New Tab stays in its tile: Settings and the like open beside it.
+  if (tiles_ && tiles_->groupOf(info.id)) return -1;
   QUrl url = info.url;
   bool hasHistory = false;
   if (auto *engineView = info.engineView.data()) {
@@ -2730,7 +3567,9 @@ void BrowserWindow::closeTabNow(int index, bool rememberClosed, bool keepWindowO
   const auto *activePlatform = activeWebAppTab();
   const uint64_t activePlatformId = activePlatform ? activePlatform->id : 0;
   if (activePlatformId == tabs_[index].id && webAppPanel_) webAppPanel_->closePanel();
+  const int closedContainer = tabContainerId(index);  // reopened in the same container
   BrowserTabInfo info = tabs_.takeAt(index);
+  if (tiles_) tiles_->tabLeft(info.id);
   // The page that holds element fullscreen is going away: give the window
   // back (browser F11 fullscreen has no owner and is kept).
   if (pageFullScreenOwner_ && pageFullScreenOwner_ == info.engineView.data())
@@ -2744,16 +3583,25 @@ void BrowserWindow::closeTabNow(int index, bool rememberClosed, bool keepWindowO
     }
   }
   if (rememberClosed && !webApp_ && !info.isTor && services_.profileService && !info.url.isEmpty() && info.url.isValid()) {
-    services_.profileService->rememberClosedTab(info.url, info.title);
+    services_.profileService->rememberClosedTab(info.url, info.title, closedContainer);
   }
   if (services_.tabManager && !info.uuid.isNull()) {
     services_.tabManager->remove(info.uuid);
   }
 
-  const int previousIndex = activePlatformId ? findIndexByTabId(activePlatformId) : -1;
-  const int newIndex = !tabs_.isEmpty()
+  int previousIndex = activePlatformId ? findIndexByTabId(activePlatformId) : -1;
+  if (previousIndex >= 0 && !tabVisibleInWorkspace(previousIndex)) previousIndex = -1;
+  int newIndex = !tabs_.isEmpty()
       ? (previousIndex >= 0 ? previousIndex : std::min(index, static_cast<int>(tabs_.size()) - 1))
       : -1;
+  // The next tab comes from the active workspace: the one after, else before.
+  // Its last tab closed while others remain: a New Tab opens there.
+  bool workspaceEmptied = false;
+  if (newIndex >= 0 && !tabVisibleInWorkspace(newIndex)) {
+    const int after = nextVisibleTab(index - 1, 1);
+    newIndex = after >= index ? after : nextVisibleTab(index, -1);
+    workspaceEmptied = newIndex < 0;
+  }
   if (info.content) {
     if (info.engineView) {
       if (services_.profileService && services_.profileService->siteProtection()) {
@@ -2782,6 +3630,8 @@ void BrowserWindow::closeTabNow(int index, bool rememberClosed, bool keepWindowO
 
   if (tabs_.isEmpty()) {
     if (!keepWindowOpen) close();
+  } else if (workspaceEmptied) {
+    openConfiguredNewTab();
   } else {
     switchTab(newIndex);
   }
@@ -2798,6 +3648,13 @@ void BrowserWindow::switchTab(int index) {
   if (suggestionCompleter_ && suggestionCompleter_->popup()) suggestionCompleter_->popup()->hide();
   if (hoverCard_) hoverCard_->hideCard();
   if (index < 0 || index >= tabs_.size()) return;
+  // Another workspace's tab (tab search, a pinned tile, an open-tab
+  // redirect): its workspace becomes active, with this tab selected.
+  if (!tabVisibleInWorkspace(index)) {
+    lastActiveTabByWorkspace_.insert(tabWorkspace(index), tabs_[index].id);
+    switchWorkspace(tabWorkspace(index));
+    return;
+  }
   // The page the user is leaving, for its hover card preview.
   if (tabStrip_ && tabStrip_->currentIndex() != index) captureTabHoverPreview(tabStrip_->currentIndex());
 
@@ -2869,6 +3726,7 @@ void BrowserWindow::switchTab(int index) {
   }
 
   updateOmniboxLeadingIcon();
+  if (tiles_) tiles_->tabActivated(info.id);
 
   updateGeckoPermissionPrompt();
 
@@ -3219,6 +4077,7 @@ uint64_t BrowserWindow::insertTransferProxy(const BrowserTabInfo &from, int inde
 
 BrowserTabInfo BrowserWindow::takeTransferProxy(int index) {
   BrowserTabInfo proxy = tabs_.takeAt(index);
+  if (tiles_) tiles_->tabLeft(proxy.id);
   if (proxy.content) {
     pageStack_->removeWidget(proxy.content);
     proxy.content->deleteLater();
@@ -3349,6 +4208,7 @@ bool BrowserWindow::moveTabTo(int sourceIndex, BrowserWindow *destination, int t
   }
 
   BrowserTabInfo info = tabs_.takeAt(sourceIndex);
+  if (tiles_) tiles_->tabLeft(info.id);
   if (info.groupId.has_value() && groupModel_) {
     const QUuid oldGid = *info.groupId;
     groupModel_->removeTabFromGroup(info.id);
@@ -3392,6 +4252,8 @@ void BrowserWindow::adoptTab(BrowserTabInfo info, int targetIndex) {
   if (info.icon.isNull()) {
     info.icon = BrowserIcons::appIcon();
   }
+  // A tab moved in joins this window's active workspace.
+  info.workspaceId = activeWorkspace();
 
   tabs_.insert(idx, info);
   if (info.content) {
@@ -3401,6 +4263,7 @@ void BrowserWindow::adoptTab(BrowserTabInfo info, int targetIndex) {
   }
 
   tabStrip_->insertTab(idx, info.id, info.title, info.icon, info.isPinned);
+  applyContainerMark(idx);
   if (info.isTor) tabStrip_->setTabTor(idx, true);
   syncTabManagerOrder();
   if (info.groupId.has_value() && groupModel_ && groupModel_->hasGroup(*info.groupId)) {
@@ -3430,6 +4293,28 @@ uint64_t BrowserWindow::findTabIdByIndex(int index) const {
     return tabs_[index].id;
   }
   return 0;
+}
+
+dalinira::layout::LiveGlass::Source BrowserWindow::liveGlassSource(int slot) const {
+  return [stack = QPointer<QStackedWidget>(pageStack_), slot](const QRect &globalRect,
+                                                             QRect *sampleGlobal) -> QImage {
+    if (sampleGlobal) *sampleGlobal = QRect();
+    if (!stack) return {};
+    QImage best;
+    for (auto *view : stack->findChildren<dalinira::engine::EngineView *>()) {
+      QRect local;
+      if (view->isVisible() && !globalRect.isEmpty())
+        local = QRect(view->mapFromGlobal(globalRect.topLeft()), globalRect.size()).intersected(view->rect());
+      view->setBackdropSampleRect(slot, local);
+      if (local.isEmpty() || !best.isNull()) continue;
+      QRect shown;
+      const QImage sample = view->backdropSample(slot, &shown);
+      if (sample.isNull() || shown.isEmpty()) continue;
+      best = sample;
+      if (sampleGlobal) *sampleGlobal = QRect(view->mapToGlobal(shown.topLeft()), shown.size());
+    }
+    return best;
+  };
 }
 
 dalinira::engine::EngineView *BrowserWindow::currentEngineView() const {
@@ -4360,6 +5245,7 @@ void BrowserWindow::applyAppearanceToAllWindows(const QString &themeString) {
   for (QWidget *widget : QApplication::topLevelWidgets()) {
     if (auto *window = qobject_cast<BrowserWindow *>(widget)) {
       window->setupStyle();
+      window->scheduleSidePanelBackdrop();
       const auto settingsPages = window->findChildren<SettingsPage *>();
       for (SettingsPage *page : settingsPages) {
         page->refreshAppearance();
@@ -4416,9 +5302,11 @@ void BrowserWindow::applyLayoutMode(dalinira::layout::BrowserLayoutMode mode) {
   if (webApp_) return;
   if (tabSearchBtn_) tabSearchBtn_->setVisible(mode == dalinira::layout::BrowserLayoutMode::Classic);
   if (!sidePanelController_) return;
+  if (layoutController_) layoutController_->setCompactTopBarEnabled(dalinira::layout::compactTopBarEnabled());
   sidePanelController_->applyLayoutMode(mode, dalinira::onboarding::OnboardingManager::animationsEnabled());
   placeNavigationControls(mode != dalinira::layout::BrowserLayoutMode::Classic);
   updateSidePanelTabs();
+  refreshWorkspaceUi();
   updateBookmarkBarVisibility();
   updateBookmarkButtonState();
   for (auto *page : findChildren<SettingsPage *>()) {
@@ -4438,7 +5326,11 @@ void BrowserWindow::updateSidePanelAutoHide() {
   if (index >= 0 && index < tabs_.size()) {
     page.tabId = tabs_[index].id;
     page.view = tabs_[index].engineView;
-    page.newTab = isCurrentTabNewTab();
+    // A tiled New Tab is one pane among others: picking it (a click in the
+    // pane, the panel, a new tile) holds nothing, so the panel neither docks
+    // (relaying out every tile) nor glides away when another pane is picked.
+    // Only the edge and the panel's own commands show it, as on a website.
+    page.newTab = isCurrentTabNewTab() && !(tiles_ && tiles_->groupOf(tabs_[index].id));
     page.loading = isCurrentTabLoading();
   }
   sidePanelController_->setActivePage(page);
@@ -4464,6 +5356,83 @@ void BrowserWindow::applySidePanelBookmarksToAllWindows(bool visible) {
       window->sidePanel_->setBookmarksEnabled(visible);
 }
 
+void BrowserWindow::applySidePanelIconStripToAllWindows(bool enabled) {
+  dalinira::layout::setSidePanelIconStripEnabled(enabled);
+  for (QWidget *widget : QApplication::topLevelWidgets())
+    if (auto *window = qobject_cast<BrowserWindow *>(widget); window && window->layoutController_)
+      window->layoutController_->setIconStripEnabled(enabled);
+}
+
+void BrowserWindow::applySidePanelTranslucencyToAllWindows(bool enabled) {
+  dalinira::layout::setSidePanelTranslucentEnabled(enabled);
+  if (!enabled) dalinira::layout::setSidePanelWallpaperGlassEnabled(false);
+  for (QWidget *widget : QApplication::topLevelWidgets()) {
+    auto *window = qobject_cast<BrowserWindow *>(widget);
+    if (!window) continue;
+    if (window->sidePanel_) {
+      window->sidePanel_->setTranslucentEnabled(enabled);
+      if (!enabled) window->sidePanel_->setWallpaperGlassEnabled(false);
+    }
+    window->scheduleSidePanelBackdrop();
+    for (auto *page : window->findChildren<SettingsPage *>()) page->syncLayoutSelection();
+    for (auto *nt : window->findChildren<GeckoNewTabController *>()) nt->scheduleRefresh();
+  }
+}
+
+void BrowserWindow::applySidePanelWallpaperGlassToAllWindows(bool enabled) {
+  dalinira::layout::setSidePanelWallpaperGlassEnabled(enabled);
+  if (enabled && !dalinira::layout::sidePanelTranslucentEnabled()) {
+    dalinira::layout::setSidePanelTranslucentEnabled(true);
+  }
+  for (QWidget *widget : QApplication::topLevelWidgets()) {
+    auto *window = qobject_cast<BrowserWindow *>(widget);
+    if (!window) continue;
+    if (window->sidePanel_) {
+      if (enabled) window->sidePanel_->setTranslucentEnabled(true);
+      window->sidePanel_->setWallpaperGlassEnabled(enabled);
+    }
+    window->scheduleSidePanelBackdrop();
+    for (auto *page : window->findChildren<SettingsPage *>()) page->syncLayoutSelection();
+    for (auto *nt : window->findChildren<GeckoNewTabController *>()) nt->scheduleRefresh();
+  }
+}
+
+void BrowserWindow::applySidePanelOpacityToAllWindows(int percent) {
+  dalinira::layout::setSidePanelOpacity(percent);
+  for (QWidget *widget : QApplication::topLevelWidgets()) {
+    auto *window = qobject_cast<BrowserWindow *>(widget);
+    if (!window) continue;
+    if (window->sidePanel_) window->sidePanel_->setOpacityPercent(percent);
+    for (auto *page : window->findChildren<SettingsPage *>()) page->syncLayoutSelection();
+    for (auto *nt : window->findChildren<GeckoNewTabController *>()) nt->scheduleRefresh();
+  }
+}
+
+void BrowserWindow::applySidePanelBlurToAllWindows(int percent) {
+  dalinira::layout::setSidePanelBlur(percent);
+  for (QWidget *widget : QApplication::topLevelWidgets()) {
+    auto *window = qobject_cast<BrowserWindow *>(widget);
+    if (!window) continue;
+    if (window->sidePanel_) window->sidePanel_->setBlurPercent(percent);
+    for (auto *page : window->findChildren<SettingsPage *>()) page->syncLayoutSelection();
+    for (auto *nt : window->findChildren<GeckoNewTabController *>()) nt->scheduleRefresh();
+  }
+}
+
+void BrowserWindow::applyCompactTopBarToAllWindows(bool enabled) {
+  dalinira::layout::setCompactTopBarEnabled(enabled);
+  for (QWidget *widget : QApplication::topLevelWidgets()) {
+    auto *window = qobject_cast<BrowserWindow *>(widget);
+    if (!window || !window->layoutController_ || window->webApp_) continue;
+    window->layoutController_->setCompactTopBarEnabled(enabled);
+    if (window->currentLayoutMode() == dalinira::layout::BrowserLayoutMode::Classic) {
+      window->placeNavigationControls(false);
+      window->updateBookmarkBarVisibility();
+    }
+    for (auto *page : window->findChildren<SettingsPage *>()) page->syncLayoutSelection();
+  }
+}
+
 void BrowserWindow::applySidePanelAutoHideToAllWindows(bool enabled) {
   dalinira::layout::setSidePanelAutoHideEnabled(enabled);
   for (QWidget *widget : QApplication::topLevelWidgets()) {
@@ -4482,11 +5451,22 @@ void BrowserWindow::applySidePanelAutoHideToAllWindows(bool enabled) {
 // puts them back in the toolbar. The widgets themselves move: their state
 // (enabled, reload/stop, add-site) and connections stay as they are.
 void BrowserWindow::placeNavigationControls(bool inSidePanel) {
-  if (navigationControls_) navigationControls_->setInSidePanel(inSidePanel, isWebFullScreen_);
+  if (!navigationControls_) return;
+  using Placement = dalinira::layout::NavigationControlsController::Placement;
+  if (inSidePanel) {
+    navigationControls_->setPlacement(Placement::SidePanel, isWebFullScreen_);
+  } else {
+    const bool compact = !webApp_ && dalinira::layout::compactTopBarEnabled();
+    navigationControls_->setPlacement(compact ? Placement::CompactTopBar : Placement::ClassicToolbar, isWebFullScreen_);
+  }
 }
 
 bool BrowserWindow::navigationInSidePanel() const {
   return navigationControls_ && navigationControls_->inSidePanel();
+}
+
+bool BrowserWindow::isCompactTopBarActive() const {
+  return navigationControls_ && navigationControls_->inCompactTopBar();
 }
 
 void BrowserWindow::updateSidePanelTabs() {
@@ -4498,6 +5478,13 @@ void BrowserWindow::updateSidePanelTabs() {
     const auto &tab = tabs_[i];
     dalinira::layout::SidePanelTabInfo info{tab.id, tab.title, tab.icon, tab.isLoading, isTabSleeping(i)};
     info.pinned = tab.isPinned;
+    // Another workspace's tab keeps its row (row indices stay tab indices),
+    // hidden.
+    if (!tabVisibleInWorkspace(i)) info.hidden = info.workspaceHidden = true;
+    if (const auto container = tabContainer(i)) {
+      info.containerColor = dalinira::engine::ContainerRegistry::colorCode(container->color);
+      info.containerName = container->name;
+    }
     if (groupModel_)
       if (const auto group = groupModel_->groupIdForTab(tab.id)) info.groupId = *group;
     rows.push_back({info, tab.engineView, tab.quickAccessUrl});
@@ -4563,6 +5550,36 @@ SettingsPage *BrowserWindow::createSettingsPage(SettingsPage::Category category)
       return app && openWebAppWindow(services_, *app);
     };
   }
+  if (!isIncognito() && !isWebAppWindow()) {
+    hooks.containerRegistry = [] { return geckoContainerRegistry(); };
+    hooks.addContainer = [](const QString &name, const QString &color) {
+      if (auto *session = geckoSessionForContainers()) session->createContainer(name, color, QStringLiteral("circle"));
+    };
+    hooks.updateContainer = [](int id, const QString &name, const QString &color, const QString &icon) {
+      if (auto *session = geckoSessionForContainers()) session->updateContainer(id, name, color, icon);
+    };
+    hooks.containerTabCount = [](int id) {
+      int count = 0;
+      for (QWidget *widget : QApplication::topLevelWidgets())
+        if (auto *window = qobject_cast<BrowserWindow *>(widget))
+          for (int i = 0; i < window->tabCount(); ++i) count += window->tabContainerId(i) == id ? 1 : 0;
+      return count;
+    };
+    hooks.deleteContainer = [profile = QPointer<BrowserProfileService>(services_.profileService)](
+                                int id, std::function<void(bool)> done) {
+      deleteContainerEverywhere(id, profile, std::move(done));
+    };
+    hooks.workspaceRegistry = [profile = QPointer<BrowserProfileService>(services_.profileService)] {
+      return profile ? profile->workspaces() : nullptr;
+    };
+    hooks.workspaceTabCount = [](const QUuid &id) {
+      int count = 0;
+      for (QWidget *widget : QApplication::topLevelWidgets())
+        if (auto *window = qobject_cast<BrowserWindow *>(widget))
+          for (int i = 0; i < window->tabCount(); ++i) count += window->tabWorkspace(i) == id ? 1 : 0;
+      return count;
+    };
+  }
   hooks.searchEngine = [this] { return currentSearchEngine(); };
   hooks.setSearchEngine = [this](const QString &engine) { setSearchEngine(engine); };
   hooks.syncNewTabs = [] {
@@ -4599,6 +5616,11 @@ SettingsPage *BrowserWindow::createSettingsPage(SettingsPage::Category category)
   hooks.setTheme = &BrowserWindow::applyAppearanceToAllWindows;
   hooks.setSidePanelAutoHide = &BrowserWindow::applySidePanelAutoHideToAllWindows;
   hooks.setSidePanelBookmarks = &BrowserWindow::applySidePanelBookmarksToAllWindows;
+  hooks.setSidePanelIconStrip = &BrowserWindow::applySidePanelIconStripToAllWindows;
+  hooks.setSidePanelTranslucent = &BrowserWindow::applySidePanelTranslucencyToAllWindows;
+  hooks.setSidePanelOpacity = &BrowserWindow::applySidePanelOpacityToAllWindows;
+  hooks.setSidePanelBlur = &BrowserWindow::applySidePanelBlurToAllWindows;
+  hooks.setCompactTopBar = &BrowserWindow::applyCompactTopBarToAllWindows;
   hooks.reopenOnboarding = [this] {
     dalinira::onboarding::OnboardingManager::instance().reopenOnboarding();
     saveSessionNow();
@@ -4625,6 +5647,12 @@ SettingsPage *BrowserWindow::createSettingsPage(SettingsPage::Category category)
                          I18n::text(QStringLiteral("onboarding.restart_failed")));
   };
   hooks.performanceManager = [this] { return services_.tabManager ? services_.tabManager->performanceManager() : nullptr; };
+  // Settings › Features: the profile's audio effects (a private window's
+  // temporary controller is not the user's setting).
+  if (!isIncognito()) {
+    hooks.audioEffects = [this] { return services_.audioEffects; };
+    hooks.openAudioEffects = [this] { showAudioEffects(); };
+  }
 
   auto *page = new SettingsPage(services_.profileService, std::move(hooks));
   page->setFocusProxy(page->findChild<QLineEdit *>(QStringLiteral("settings-search")));
@@ -4923,6 +5951,7 @@ int BrowserWindow::addTorTab(const QUrl &url, const QString &hostTabId, bool act
   info.icon = BrowserIcons::appIcon();
   info.content = page;
   info.isTor = true;
+  info.workspaceId = activeWorkspace();
   dalinira::engine::GeckoEngineView *view = nullptr;
   if (backend) {
     if (!hostTabId.isEmpty()) backend->adoptHostTab(hostTabId);
@@ -6208,6 +7237,10 @@ void BrowserWindow::restoreSession(const QVector<SavedTab> &savedTabs) {
   // until it is selected (the "never sleep" list is about not putting a
   // loaded page to sleep, so it does not load tabs at startup either).
   QScopedValueRollback<bool> restoring(restoringSession_, true);
+  // Tab tiling: each saved group's tabs, by slot (restored once all exist).
+  struct RestoredTile { int slot; uint64_t tabId; bool active; };
+  QHash<QUuid, QVector<RestoredTile>> tileMembers;
+  QHash<QUuid, const SavedTab *> tileFirst;
   // TabLayoutModel reserves the first N slots for pinned-tab geometry. Restore
   // pinned tabs first (stable within each class), and insert each item with its
   // final presentation state so a normal tab is never placed in a pinned slot.
@@ -6217,10 +7250,19 @@ void BrowserWindow::restoreSession(const QVector<SavedTab> &savedTabs) {
       int idx = -1;
       {
         QScopedValueRollback<bool> defer(deferRestoredLoad_, !tab.active);
-        idx = addNewTab(tab.url, -1, tab.pinned, tab.title);
+        idx = addNewTab(tab.url, -1, tab.pinned, tab.title, true, tab.containerId);
       }
       if (idx >= 0 && idx < tabs_.size()) tabs_[idx].quickAccessUrl = tab.quickAccessUrl;
+      // Its saved workspace; one that no longer exists is the first.
+      if (idx >= 0 && idx < tabs_.size()) {
+        const auto *registry = workspaceRegistry();
+        tabs_[idx].workspaceId = registry && registry->find(tab.workspaceId) ? tab.workspaceId : QUuid();
+      }
       if (idx >= 0 && idx < tabs_.size() && tab.active) activeTabId = tabs_[idx].id;
+      if (idx >= 0 && idx < tabs_.size() && !tab.tileGroupId.isNull() && tab.tileSlot >= 0) {
+        tileMembers[tab.tileGroupId].append({tab.tileSlot, tabs_[idx].id, tab.tileActive});
+        if (!tileFirst.contains(tab.tileGroupId)) tileFirst.insert(tab.tileGroupId, &tab);
+      }
       if (idx >= 0 && idx < tabs_.size() && tab.groupId.has_value() && !tab.groupId->isNull()) {
         tabs_[idx].groupId = *tab.groupId;
         if (groupModel_) {
@@ -6236,12 +7278,35 @@ void BrowserWindow::restoreSession(const QVector<SavedTab> &savedTabs) {
   if (tabs_.isEmpty()) {
     ensureInitialTab();
   }
+  // Groups with fewer than 2 surviving tabs are dropped (restoreGroup).
+  if (tiles_) {
+    for (auto it = tileMembers.begin(); it != tileMembers.end(); ++it) {
+      auto members = it.value();
+      std::stable_sort(members.begin(), members.end(),
+                       [](const RestoredTile &x, const RestoredTile &y) { return x.slot < y.slot; });
+      const SavedTab *first = tileFirst.value(it.key());
+      dalinira::tiling::TileGroup group;
+      group.id = it.key();
+      group.layout = dalinira::tiling::layoutFromName(first->tileLayout).value_or(dalinira::tiling::TileLayout::Columns);
+      group.ratios = first->tileRatios;
+      for (const auto &member : members) {
+        group.tabIds.append(member.tabId);
+        if (member.active) group.activeTabId = member.tabId;
+      }
+      tiles_->restoreGroup(group);
+    }
+  }
   if (tabStrip_) {
     tabStrip_->update();
   }
   restoringSession_ = false;
   // Selecting the tab loads it if it is waiting (no active tab was saved).
   const int activeIndex = findIndexByTabId(activeTabId);
+  // The window opens on the saved active tab's workspace.
+  if (workspacesActive()) {
+    if (activeIndex >= 0) activeWorkspace_ = tabWorkspace(activeIndex);
+    applyWorkspaceVisibility();
+  }
   if (activeIndex >= 0) {
     switchTab(activeIndex);
   } else if (!tabs_.isEmpty()) {
@@ -8274,6 +9339,8 @@ void BrowserWindow::showTabGroupPopup(const QUuid &groupId, const QPoint &global
             this, &BrowserWindow::addTabToGroup);
     connect(tabGroupPopup_, &dalinira::desktop_tabs::TabGroupPopup::moveGroupToNewWindowRequested,
             this, &BrowserWindow::moveGroupToNewWindow);
+    connect(tabGroupPopup_, &dalinira::desktop_tabs::TabGroupPopup::moveGroupToWorkspaceRequested,
+            this, &BrowserWindow::showGroupMoveToWorkspaceMenu);
     connect(tabGroupPopup_, &dalinira::desktop_tabs::TabGroupPopup::closeGroupRequested,
             this, &BrowserWindow::closeTabGroup);
     connect(tabGroupPopup_, &dalinira::desktop_tabs::TabGroupPopup::ungroupRequested,
@@ -8291,6 +9358,7 @@ void BrowserWindow::showTabGroupPopup(const QUuid &groupId, const QPoint &global
     }
   }
 
+  tabGroupPopup_->setWorkspaceMoveAvailable(workspacesActive() && workspaceRegistry()->workspaces().size() > 1);
   tabGroupPopup_->showForGroup(groupId, targetPos);
 }
 
@@ -8325,6 +9393,9 @@ void BrowserWindow::assignTabToGroup(uint64_t tabId, const QUuid &groupId) {
   int last = -1;
   for (int i = 0; i < tabs_.size(); ++i)
     if (i != index && tabs_[i].groupId == groupId) last = i;
+  // A folder's tabs share one workspace: joining it means joining its workspace.
+  const QUuid folderWorkspace =
+      workspacesActive() && tabs_[index].groupId != groupId ? groupWorkspace(groupId) : QUuid();
   tabs_[index].groupId = groupId;
   groupModel_->setTabGroup(tabId, groupId);
   if (last >= 0) {
@@ -8333,8 +9404,18 @@ void BrowserWindow::assignTabToGroup(uint64_t tabId, const QUuid &groupId) {
     const int target = index > last ? last + 1 : last;
     if (target != index) tabStrip_->moveTab(index, target);
   }
+  // Only after the move: moving selects the tab, and a tab of another
+  // workspace would switch the window there.
+  index = findIndexByTabId(tabId);
+  if (index >= 0 && !folderWorkspace.isNull() && tabWorkspace(index) != folderWorkspace)
+    tabs_[index].workspaceId = folderWorkspace;
   tabStrip_->update();
-  updateSidePanelTabs();
+  if (!folderWorkspace.isNull()) {
+    applyWorkspaceVisibility();
+    replaceHiddenCurrentTab();
+  } else {
+    updateSidePanelTabs();
+  }
 }
 
 void BrowserWindow::removeTabFromGroup(uint64_t tabId) {
@@ -8367,6 +9448,7 @@ void BrowserWindow::moveGroupToNewWindow(const QUuid &groupId) {
     if (idx < 0 || idx >= tabs_.size()) continue;
 
     BrowserTabInfo info = tabs_.takeAt(idx);
+    if (tiles_) tiles_->tabLeft(info.id);
     if (info.content) {
       info.content->disconnect(this);
       pageStack_->removeWidget(info.content);
@@ -8399,13 +9481,18 @@ void BrowserWindow::moveGroupToNewWindow(const QUuid &groupId) {
 void BrowserWindow::closeTabGroup(const QUuid &groupId) {
   if (!groupModel_ || groupId.isNull()) return;
   const QList<uint64_t> memberTabIds = groupModel_->tabsInGroup(groupId);
+  // Only this workspace's tabs: the group stays for its tabs in another one.
+  bool keepGroup = false;
   for (uint64_t tid : memberTabIds) {
     const int idx = findIndexByTabId(tid);
-    if (idx >= 0) {
-      closeTab(idx);
+    if (idx < 0) continue;
+    if (!tabVisibleInWorkspace(idx)) {
+      keepGroup = true;
+      continue;
     }
+    closeTab(idx);
   }
-  groupModel_->removeGroup(groupId);
+  if (!keepGroup) groupModel_->removeGroup(groupId);
   tabStrip_->update();
 }
 
@@ -8437,7 +9524,8 @@ void BrowserWindow::onTabHovered(int index, const QPoint &globalPos, const QRect
     if (hoverCard_) hoverCard_->hideCard();
     return;
   }
-  if (dalinira::desktop_tabs::TabDragController::instance().isActive()) {
+  // A drag, or an open popup menu (the tab's context menu): no card on top.
+  if (dalinira::desktop_tabs::TabDragController::instance().isActive() || QApplication::activePopupWidget()) {
     if (hoverCard_) hoverCard_->hideCard();
     return;
   }
@@ -8549,9 +9637,11 @@ void BrowserWindow::onThrobberTick() {
           TabThrobber::renderThrobberIcon(throbber.frameStep(), pal, isActive, dpr, 16, centerIcon);
       tabStrip_->setTabIcon(i, throbberIcon);
       if (sidePanel_) sidePanel_->setTabIcon(i, throbberIcon);
+      if (iconStrip_) iconStrip_->setTabIcon(i, throbberIcon);
     } else {
       tabStrip_->setTabIcon(i, tabs_[i].icon);
       if (sidePanel_) sidePanel_->setTabIcon(i, tabs_[i].icon);
+      if (iconStrip_) iconStrip_->setTabIcon(i, tabs_[i].icon);
     }
   }
 }
@@ -9595,7 +10685,10 @@ void BrowserWindow::enterWebAppMode(const dalinira::core::InstalledWebApp &app) 
   setProperty("daliniraWebAppWindow", true);
   // The classic arrangement for this window only (the browser's layout
   // choice stays as it is): no side panel, the caption buttons in the top bar.
-  if (layoutController_) layoutController_->setLayoutMode(dalinira::layout::BrowserLayoutMode::Classic, false);
+  if (layoutController_) {
+    layoutController_->setCompactTopBarEnabled(false);
+    layoutController_->setLayoutMode(dalinira::layout::BrowserLayoutMode::Classic, false);
+  }
   placeNavigationControls(false);
   if (sidePanel_) sidePanel_->hide();
   // No tabs, address bar or bookmarks bar. Zero-sized as well as hidden:
@@ -9867,7 +10960,7 @@ void BrowserWindow::closeOtherTabs(int index) {
   if (index < 0 || index >= tabs_.size()) return;
   const uint64_t keepId = tabs_[index].id;
   for (int i = tabs_.size() - 1; i >= 0; --i) {
-    if (tabs_[i].id != keepId && !tabs_[i].isPinned) {
+    if (tabs_[i].id != keepId && !tabs_[i].isPinned && tabVisibleInWorkspace(i)) {
       closeTab(i);
     }
   }
@@ -9876,7 +10969,7 @@ void BrowserWindow::closeOtherTabs(int index) {
 void BrowserWindow::closeTabsToRight(int index) {
   if (index < 0 || index >= tabs_.size()) return;
   for (int i = tabs_.size() - 1; i > index; --i) {
-    if (!tabs_[i].isPinned) {
+    if (!tabs_[i].isPinned && tabVisibleInWorkspace(i)) {
       closeTab(i);
     }
   }
@@ -9890,7 +10983,7 @@ void BrowserWindow::restoreLastClosedTab() {
   if (isIncognito() || !services_.profileService) return;
   const auto closed = services_.profileService->takeMostRecentClosedTab();
   if (!closed.has_value()) return;
-  addNewTab(closed->url);
+  addNewTab(closed->url, -1, false, QString{}, true, closed->containerId);
 }
 
 

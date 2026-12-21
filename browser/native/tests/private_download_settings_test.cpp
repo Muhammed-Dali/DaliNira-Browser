@@ -5,6 +5,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QMap>
 #include <QTemporaryDir>
@@ -76,5 +77,39 @@ int main(int argc, char **argv) {
   CHECK(QFileInfo(normal.nativeDownloads().first().path).absolutePath() == QFileInfo(folder.path()).absoluteFilePath());
   CHECK(privateProfile.nativeDownloads().size() == 1);
   std::cout << "PASS normal download path unchanged" << std::endl;
+
+  // The PDF viewer's download button: its export file moves to the folder.
+  {
+    QTemporaryDir exports;
+    CHECK(exports.isValid());
+    const auto exported = [&](const QString &name) {
+      const QString path = exports.filePath(name);
+      QFile file(path);
+      if (!file.open(QIODevice::WriteOnly)) return QString();
+      file.write("%PDF-1.7\n");
+      return path;
+    };
+    const QString first = exported(QStringLiteral("0123456789abcdef0123456789abcdef.pdf"));
+    const QString saved = normal.saveExportedFile(first, QStringLiteral("../../evil.pdf"));
+    CHECK(!saved.isEmpty());
+    CHECK(QFileInfo(saved).absolutePath() == QFileInfo(folder.path()).absoluteFilePath());
+    CHECK(!QFileInfo(saved).fileName().contains(QLatin1Char('/')) && QFileInfo(saved).isFile());
+    CHECK(!QFileInfo::exists(first));
+    CHECK(normal.nativeDownloads().first().path == saved);
+    const QString second = exported(QStringLiteral("11111111111111111111111111111111.pdf"));
+    const QString again = normal.saveExportedFile(second, QStringLiteral("../../evil.pdf"));
+    CHECK(!again.isEmpty() && again != saved && QFileInfo(saved).isFile() && QFileInfo(again).isFile());
+    std::cout << "PASS a viewer download lands in the downloads folder, sanitized, never overwriting" << std::endl;
+
+    CHECK(normal.saveExportedFile(exports.filePath(QStringLiteral("missing.pdf")), QStringLiteral("x.pdf")).isEmpty());
+    const QString target = exported(QStringLiteral("target.pdf"));
+    const QString link = exports.filePath(QStringLiteral("22222222222222222222222222222222.pdf"));
+    CHECK(QFile::link(target, link));
+    const qsizetype count = normal.nativeDownloads().size();
+    CHECK(normal.saveExportedFile(link, QStringLiteral("link.pdf")).isEmpty());
+    CHECK(!QFileInfo::exists(QDir(folder.path()).filePath(QStringLiteral("link.pdf"))));
+    CHECK(normal.nativeDownloads().size() == count);
+    std::cout << "PASS a missing or linked export file is refused" << std::endl;
+  }
   return 0;
 }

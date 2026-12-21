@@ -24,6 +24,18 @@ struct SavedTab final {
   // Fully sleeping (discarded) when the session was saved.
   bool sleeping = false;
   QUrl quickAccessUrl;
+  // The tab's container (separate cookies and site data); 0 = none.
+  int containerId = 0;
+  // The tab's workspace; null = the first workspace (also an unknown one).
+  QUuid workspaceId;
+  // Tab tiling: its tile group (null: not tiled), its slot 0..3 in it, and
+  // the group's layout name (columns/rows/grid) and divider ratios (empty:
+  // even). tileActive: the group's active tile.
+  QUuid tileGroupId;
+  int tileSlot = -1;
+  QString tileLayout;
+  QVector<double> tileRatios;
+  bool tileActive = false;
 };
 
 // Persists the open tabs of the browsing workspace.

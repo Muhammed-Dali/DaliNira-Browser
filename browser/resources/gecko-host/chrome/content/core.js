@@ -459,6 +459,14 @@ const DngCore = (() => {
         typeof msg.again !== "boolean" || !Number.isSafeInteger(msg.findSequence) || msg.findSequence < 1) {
       throw new Error("invalid-argument");
     }
+    // A PDF in the viewer (pdf.js): its own search, its results through
+    // reportFindResult (DaliNiraPdfjsParent.sys.mjs).
+    const viewer = DngPdfViewer.viewerFor(t.browser);
+    if (viewer) {
+      t.find = { text: msg.text, sequence: msg.findSequence, documentId: DngTabs.documentId(t), found: false };
+      DngPdfViewer.find(viewer, msg);
+      return;
+    }
     const finder = t.browser.finder;
     if (!t.findListener) {
       t.findListener = {
@@ -474,8 +482,7 @@ const DngCore = (() => {
           // a found match is never reported as none (the next count follows).
           if (t.find.found && total === 0) return;
           const current = Math.min(Math.max(Number(result.current) || 0, 0), total);
-          report("find-result", { tabId: t.id, documentId: t.find.documentId, findSequence: t.find.sequence,
-            current, total, found: !!t.find.found && total > 0 });
+          reportFindResult(t, { current, total, found: !!t.find.found && total > 0 });
         },
         onHighlightFinished() {},
         onCurrentSelection() {},
@@ -489,7 +496,14 @@ const DngCore = (() => {
   }
   function clearFind(t) {
     t.find = null;
+    DngPdfViewer.clearFind(t.browser);
     try { t.browser.finder.removeSelection(false); } catch (e) {}
+  }
+  // The current find's result for DaliNira's find bar (current document only).
+  function reportFindResult(t, { current, total, found }) {
+    if (!t.find || t.find.documentId !== DngTabs.documentId(t)) return;
+    report("find-result", { tabId: t.id, documentId: t.find.documentId, findSequence: t.find.sequence,
+      current, total, found: !!found && total > 0 });
   }
 
   // ---- Favicons -----------------------------------------------------------
@@ -619,7 +633,7 @@ const DngCore = (() => {
     forwardDownload(uri, "", "", -1, t.browser.browsingContext.id);
   }
   return { feature: FEATURE, get enabled() { return enabled; }, install, negotiate, poll, retire,
-    setZoom, find, clearFind, endFind, answerPermission, stopCapture, receiveFavicon, receiveMedia, hasPendingPermission, saveLink,
+    setZoom, find, clearFind, endFind, reportFindResult, answerPermission, stopCapture, receiveFavicon, receiveMedia, hasPendingPermission, saveLink,
     confirmNavigation, retireNavigation, permitUnload };
 })();
 // The favicon parent actor reaches it through its window (DngNewTab alike).

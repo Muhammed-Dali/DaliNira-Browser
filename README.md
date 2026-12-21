@@ -19,6 +19,11 @@
 </p>
 
 <p align="center">
+  <a href="docs/FEATURES.md"><img src="https://img.shields.io/badge/See_all_features-and_what_to_turn_on_after_installing-7B61FF?style=for-the-badge" alt="See all features and what to turn on after installing"></a>
+</p>
+
+<p align="center">
+  <a href="docs/FEATURES.md">Features</a> ·
   <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases">Releases</a> ·
   <a href="https://muhammed-dali.github.io/DaliNira-Browser/">Website</a> ·
   <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/latest">Release notes</a> ·
@@ -56,6 +61,13 @@ WebKitGTK engines of earlier releases have been removed.
   a compressor and more, plus microphone noise suppression.
 - **Opt-in DRM playback** with Google Widevine for protected streaming. It is
   off by default and allowed per site.
+
+- **Split view, workspaces and containers:** up to four tabs side by side,
+  separate spaces for your tabs, and containers for signing in with several
+  accounts at once.
+
+Many features are off until you turn them on. **[See all features and what to
+turn on after installing →](docs/FEATURES.md)**
 
 Release details are in
 [GitHub Releases](https://github.com/Muhammed-Dali/DaliNira-Browser/releases/latest)
@@ -180,8 +192,8 @@ Lang Password is an opt-in local password vault (`dalinira://passwords`).
 Records are encrypted with AES-256-GCM using a PBKDF2-HMAC-SHA256 key
 (600,000 iterations), and the wrap key can be bound to the desktop keyring
 (Secret Service). A one-time recovery key restores access if the master
-password is forgotten. The vault is never synchronized to a server. Filling
-saved logins into Gecko pages is not available yet.
+password is forgotten. The vault is never synchronized to a server. Once the
+vault is set up, saved logins can be filled into sign-in forms.
 
 ### Tor network integration
 
@@ -271,6 +283,9 @@ only after you turn DRM on.
 Technical details are in [docs/DRM_WIDEVINE.md](docs/DRM_WIDEVINE.md).
 
 ## Features
+
+The complete list, with the features you have to turn on yourself, is in
+**[docs/FEATURES.md](docs/FEATURES.md)**.
 
 ### Browser customization
 

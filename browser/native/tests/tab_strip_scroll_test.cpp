@@ -170,6 +170,42 @@ int main(int argc, char **argv) {
     CHECK(g[4].audioIconRect.isEmpty() && !g[4].isRecording);
   }
 
+  // Hidden tabs (another workspace's): they keep their index but take no
+  // width, are never hit, and the visible tabs lay out as if they were gone.
+  {
+    auto items = makeItems(1, 5);  // 0 pinned, 1..5 unpinned
+    items[0].hidden = true;        // a hidden pinned tab takes no pinned width
+    items[2].hidden = true;
+    items[4].hidden = true;
+    const auto visible = makeItems(0, 3);
+    const auto g = model.computeLayout(1000, items, 3, -1, -1, std::nullopt, QFont(), 0);
+    const auto v = model.computeLayout(1000, visible, 1, -1, -1, std::nullopt, QFont(), 0);
+    CHECK(g.size() == 6);
+    for (int hidden : {0, 2, 4}) {
+      CHECK(g[hidden].isHidden && g[hidden].tabIndex == hidden);
+      CHECK(g[hidden].logicalRect.width() == 0 && g[hidden].visualRect.isEmpty());
+    }
+    CHECK(!g[1].isHidden && g[1].tabIndex == 1 && g[3].tabIndex == 3 && g[5].tabIndex == 5);
+    CHECK(g[1].logicalRect == v[0].logicalRect && g[3].logicalRect == v[1].logicalRect &&
+          g[5].logicalRect == v[2].logicalRect);
+    CHECK(g[3].isActive && !g[1].isActive);
+    CHECK(model.computePinnedWidth(items) == 0);
+    CHECK(model.computeContentWidth(1000, items) == model.computeContentWidth(1000, visible));
+    CHECK(model.computeViewportWidth(1000, items) == model.computeViewportWidth(1000, visible));
+    for (int x = 0; x < 1000; x += 7) {
+      const int hit = model.hitTestTabIndex(g, QPoint(x, 10));
+      CHECK(hit != 0 && hit != 2 && hit != 4);
+    }
+    CHECK(model.hitTestTabIndex(g, g[3].logicalRect.center()) == 3);
+    // Drag slots name real indices and never land on a hidden tab.
+    const int slot = model.computeInsertionSlot(1000, items, 1, g[5].logicalRect.center(), 0);
+    CHECK(slot == 5);
+    const int external = model.computeExternalInsertionIndex(1000, items, false, g[3].logicalRect.topLeft(), 0);
+    CHECK(external == 3);
+    // A scroll reveal of a hidden tab changes nothing.
+    CHECK(model.computeRevealOffset(1000, items, 2, 0) == 0);
+  }
+
   std::cout << (g_failures ? "FAILED" : "PASS") << " tab strip scroll model failures=" << g_failures << '\n';
   return g_failures ? 1 : 0;
 }

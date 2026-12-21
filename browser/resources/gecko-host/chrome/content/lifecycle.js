@@ -95,10 +95,12 @@ const DngLifecycle = (() => {
     t.lifecycleWake = (async () => {
       // Native session-store binds the permanent key when the context is
       // created; assigning it after insertion breaks the next flush cycle.
-      const browser = createBrowser(saved.page.uri, { display: t.display, permanentKey: saved.key });
+      // The tab's own container: a woken tab never changes cookie jar.
+      const browser = createBrowser(saved.page.uri, { display: t.display, permanentKey: saved.key,
+        userContextId: t.userContextId });
       t.browser = browser;
       if (t.audioBootstrap) DngPageOperations.configureAudio(t, t.audioBootstrap);
-      const presented = DngTabs.isActive(t) && t.presented !== false;
+      const presented = (DngTabs.isActive(t) && t.presented !== false) || DngTabs.isTiled(t);
       browser.style.visibility = presented ? "visible" : "hidden";
       browser.preserveLayers(presented);
       browser.docShellIsActive = presented;
@@ -125,6 +127,7 @@ const DngLifecycle = (() => {
           SessionStoreHelper.buildRestoreData(saved.data.formdata, saved.data.scroll));
         t.lifecycleDiscarded = false;
         t.lifecycleRestoring = true;
+        DngTabs.syncSleepingTiles(t.display);
         const complete = () => { if (t.lifecycleRestore === restore) t.lifecycleRestore = null; };
         restoring.then(complete, e => {
           if (DngTabs.tabs.get(t.id) === t && t.browser === browser && !restore.interrupted)
@@ -142,6 +145,7 @@ const DngLifecycle = (() => {
           t.lifecycleDiscarded = true;
           t.lifecycleRestoring = false;
           t.lifecycleRestore = null;
+          DngTabs.syncSleepingTiles(t.display);
           publish(t);
         }
         throw e;
@@ -152,6 +156,7 @@ const DngLifecycle = (() => {
   function canSleep(t, browser) {
     const principal = browser.browsingContext?.currentWindowGlobal?.documentPrincipal;
     const media = browser.browsingContext?.mediaController;
+    // An unfocused tiled pane may sleep too (its slot shows a click-to-wake surface).
     return !(DngTabs.isActive(t) && t.presented !== false) && !t.recovering && !t.lifecycleRestoring &&
       !pageState(browser).loading && t.progress.phase === "stop" && !media?.isAudible && !media?.isPlaying &&
       !DngCore.hasPendingPermission(t) && principal?.isContentPrincipal &&
@@ -201,6 +206,7 @@ const DngLifecycle = (() => {
       t.lifecycleRoots = [];
       await until(() => bc.isDiscarded && !browser.frameLoader && !browser.browsingContext);
       if (t.lifecycleEpoch !== epoch) throw Error("stale-document");
+      DngTabs.syncSleepingTiles(t.display);
       publish(t);
     } finally { t.lifecycleBusy = false; }
   }

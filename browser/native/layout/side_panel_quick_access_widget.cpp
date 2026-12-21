@@ -74,6 +74,8 @@ QToolButton *SidePanelQuickAccessWidget::createButton(const QString &key) {
     }
     QMenu menu(button);
     auto *remove = menu.addAction(dalinira::i18n::I18n::text(QStringLiteral("bookmark.remove_shortcut")).arg(button->text()));
+    // The window may add more (direct connection, before the menu shows).
+    emit menuAboutToShow(button->property("quickAccessUrl").toUrl(), &menu);
     if (menu.exec(button->mapToGlobal(pos)) == remove) emit removeRequested(button->property("quickAccessUrl").toUrl());
   });
   button->installEventFilter(this);

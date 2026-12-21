@@ -732,6 +732,9 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QPushButton#audio-effects-presets-browser { color: #04222a; background: #2fc4ea; border: 0; border-radius: 8px; padding: 8px 18px; font-weight: 700; }
     QPushButton#audio-effects-presets-browser:hover { background: #55d4f4; }
     QPushButton#audio-effects-reset:hover { background: #25393f; border-color: #6fc3da; }
+    QFrame#audio-effects-siteprofiles-whitelist { background: #0b0e10; border: 1px solid #1a262c; border-radius: 10px; }
+    QLabel#audio-effects-siteprofiles-whitelist-title { color: #f3f6f8; font-size: 14px; font-weight: 700; }
+    QLabel#audio-effects-siteprofiles-whitelist-desc { color: #9ba7af; font-size: 12px; }
     QLineEdit#audio-effects-site-input { color: #e4edf1; background: #14191c; border: 1px solid #293439; border-radius: 5px; padding: 7px 10px; }
     QPushButton[siteButton="true"] { color: #e4edf1; background: #1b2429; border: 1px solid #293439; border-radius: 5px; padding: 6px 14px; }
     QPushButton[siteButton="true"]:hover { background: #24313a; }
@@ -3120,6 +3123,41 @@ void AudioEffectsPage::createSiteProfilesPage() {
   headerLayout->addLayout(heading, 1);
   layout->addWidget(header);
 
+  auto *whitelistWrap = new QWidget(content);
+  auto *whitelistWrapLayout = new QVBoxLayout(whitelistWrap);
+  whitelistWrapLayout->setContentsMargins(20, 18, 20, 0);
+  whitelistWrapLayout->setSpacing(0);
+  auto *whitelistCard = new QFrame(whitelistWrap);
+  whitelistCard->setObjectName(QStringLiteral("audio-effects-siteprofiles-whitelist"));
+  auto *whitelistCardLayout = new QVBoxLayout(whitelistCard);
+  whitelistCardLayout->setContentsMargins(16, 12, 16, 12);
+  whitelistCardLayout->setSpacing(12);
+  auto *whitelistHeader = new QHBoxLayout;
+  whitelistHeader->setSpacing(14);
+  auto *whitelistText = new QVBoxLayout;
+  whitelistText->setSpacing(4);
+  auto *whitelistTitle = label(I18n::text(QStringLiteral("audio.site_whitelist_mode")), whitelistCard,
+                               QStringLiteral("audio-effects-siteprofiles-whitelist-title"));
+  whitelistTitle->setWordWrap(true);
+  auto *whitelistDesc = label(I18n::text(QStringLiteral("audio.site_whitelist_mode_desc")), whitelistCard,
+                              QStringLiteral("audio-effects-siteprofiles-whitelist-desc"));
+  whitelistDesc->setWordWrap(true);
+  whitelistText->addWidget(whitelistTitle);
+  whitelistText->addWidget(whitelistDesc);
+  siteWhitelistToggle_ = new GlowToggleSwitch(whitelistCard);
+  siteWhitelistToggle_->setObjectName(QStringLiteral("audio-effects-site-whitelist-toggle"));
+  siteWhitelistToggle_->setAccessibleName(I18n::text(QStringLiteral("audio.site_whitelist_mode")));
+  siteWhitelistToggle_->setAccessibleDescription(I18n::text(QStringLiteral("audio.site_whitelist_mode_desc")));
+  siteWhitelistToggle_->setChecked(controller_ && controller_->siteWhitelistMode());
+  whitelistHeader->addLayout(whitelistText, 1);
+  whitelistHeader->addWidget(siteWhitelistToggle_, 0, Qt::AlignVCenter);
+  whitelistCardLayout->addLayout(whitelistHeader);
+  connect(siteWhitelistToggle_, &QCheckBox::toggled, this, [this](bool checked) {
+    if (controller_) controller_->setSiteWhitelistMode(checked);
+  });
+  whitelistWrapLayout->addWidget(whitelistCard);
+  layout->addWidget(whitelistWrap);
+
   auto *controls = new QWidget(content);
   controls->setObjectName(QStringLiteral("audio-effects-siteprofiles-controls"));
   auto *grid = new QGridLayout(controls);
@@ -3454,6 +3492,10 @@ void AudioEffectsPage::updateFromController() {
     dialogueDial_->setValue(qRound(controller_->dialogueStrengthPercent()));
     if (auto *effectDial = dynamic_cast<EffectDial *>(dialogueDial_)) effectDial->refreshColor();
     dialogueValue_->setText(QStringLiteral("%1%").arg(controller_->dialogueStrengthPercent(), 0, 'f', 0));
+  }
+  if (siteWhitelistToggle_) {
+    const QSignalBlocker block(siteWhitelistToggle_);
+    siteWhitelistToggle_->setChecked(controller_->siteWhitelistMode());
   }
   if (controller_->customSites() != shownCustomSites_) rebuildCustomSiteRows();
   for (auto combo = siteProfileCombos_.cbegin(); combo != siteProfileCombos_.cend(); ++combo) {

@@ -1,6 +1,7 @@
 #ifndef DALINIRA_DESKTOP_TABS_TAB_DRAG_TYPES_H_
 #define DALINIRA_DESKTOP_TABS_TAB_DRAG_TYPES_H_
 
+#include <QColor>
 #include <QIcon>
 #include <QPoint>
 #include <QRect>
@@ -77,6 +78,8 @@ struct TabGeometry {
   bool isLoading = false;
   bool isSleeping = false;
   bool isTor = false;
+  bool isHidden = false;  // another workspace's tab: empty rects, not drawn or hit
+  QColor containerColor;  // the tab's container; invalid = none
   QString title;
   QIcon icon;
 };

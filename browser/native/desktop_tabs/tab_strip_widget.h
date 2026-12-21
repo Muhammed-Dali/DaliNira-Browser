@@ -54,6 +54,19 @@ class TabStripWidget : public QWidget {
   // A Tor tab is drawn with a distinct violet accent bar and "TOR" badge so
   // Tor tabs are visually unmistakable from normal DaliNira tabs.
   void setTabTor(int index, bool isTor);
+  // The tab's container color (a line along its bottom); invalid = none.
+  // Another workspace's tab: it keeps its index but takes no room, is not
+  // drawn and cannot be hit.
+  void setTabHidden(int index, bool hidden);
+  bool isTabHidden(int index) const;
+  void setTabContainerColor(int index, const QColor &color);
+  QColor tabContainerColor(int index) const;
+  // Tab tiling: the tile group a tab is in (null: none), drawn as an accent
+  // underline; and the Ctrl+click selection (at most 4 tabs, in click order).
+  void setTabTileGroup(int index, const QUuid &group);
+  QUuid tabTileGroup(int index) const;
+  QVector<quint64> selectedTabIds() const;
+  void clearSelection();
   bool isTabTor(int index) const;
   void setTabLoading(int index, bool loading);
   void setTabData(int index, const QVariant &data);
@@ -125,6 +138,7 @@ class TabStripWidget : public QWidget {
   void setGroupModel(TabGroupModel *model);
   TabGroupModel *groupModel() const { return groupModel_; }
   QRect groupChipRect(const QUuid &groupId) const;
+  QRect newTabButtonRect() const;
 
   QSize sizeHint() const override;
   QSize minimumSizeHint() const override;
@@ -133,12 +147,14 @@ class TabStripWidget : public QWidget {
   void currentChanged(int index);
   void tabCloseRequested(int index);
   void newTabRequested();
+  void newTabContextMenuRequested(QPoint globalPos);
   void tabMoved(int fromIndex, int toIndex);
   void tabHovered(int index, QPoint globalPos, QRect globalTabRect);
   void tabHoverLeave();
   void dragInitiated(int index, QPoint globalPos, QPoint offsetInTab, QSize tabSize);
   void tabContextMenuRequested(int index, QPoint globalPos);
   void groupChipClicked(const QUuid &groupId, const QPoint &globalPosBelowChip);
+  void selectionChanged();
 
  protected:
   void paintEvent(QPaintEvent *event) override;
@@ -160,6 +176,9 @@ class TabStripWidget : public QWidget {
 
  private:
   QVector<TabModelItem> items_;
+  static constexpr int kMaxSelectedTabs = 4;
+  QVector<uint64_t> selectedTabs_;
+  void toggleSelected(uint64_t tabId);
   int activeIndex_ = -1;
   int hoveredIndex_ = -1;
   int pressedIndex_ = -1;

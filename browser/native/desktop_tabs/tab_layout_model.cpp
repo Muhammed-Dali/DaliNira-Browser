@@ -4,6 +4,40 @@
 
 namespace dalinira::desktop_tabs {
 
+namespace {
+
+// Another workspace's tabs take no room: the width math runs on the visible
+// tabs only, and indices are mapped between the two lists.
+struct VisibleTabs {
+  QVector<TabModelItem> items;
+  QVector<int> original;  // visible index -> item index
+  bool any = false;       // some item is hidden
+  // An item index to a visible index: a hidden item maps to the next visible
+  // one (or the last); out of range stays out of range.
+  int toVisible(int index, int count) const {
+    if (index < 0) return -1;
+    if (index >= count) return items.size();
+    for (int v = 0; v < original.size(); ++v)
+      if (original[v] >= index) return v;
+    return std::max(0, static_cast<int>(original.size()) - 1);
+  }
+};
+
+VisibleTabs visibleTabs(const QVector<TabModelItem> &items) {
+  VisibleTabs view;
+  for (int i = 0; i < items.size(); ++i) {
+    if (items[i].hidden) {
+      view.any = true;
+      continue;
+    }
+    view.items.append(items[i]);
+    view.original.append(i);
+  }
+  return view;
+}
+
+}  // namespace
+
 TabLayoutModel::TabLayoutModel(LayoutMetrics metrics)
     : metrics_(metrics) {}
 
@@ -31,6 +65,7 @@ int TabLayoutModel::computeUnpinnedTabWidth(int availableWidth, int pinnedCount,
 int TabLayoutModel::computePreferredTotalWidth(const QVector<TabModelItem> &items) const {
   int total = 0;
   for (const auto &item : items) {
+    if (item.hidden) continue;
     total += item.isPinned ? metrics_.pinnedTabWidth : metrics_.preferredTabWidth;
   }
   total += metrics_.newTabButtonWidth + metrics_.newTabButtonGap + 4;
@@ -49,6 +84,35 @@ QVector<TabGeometry> TabLayoutModel::computeLayout(
   QVector<TabGeometry> result;
   const int count = items.size();
   if (count <= 0) return result;
+
+  if (const VisibleTabs view = visibleTabs(items); view.any) {
+    const auto visibleIndex = [&](int index) {
+      return index >= 0 && index < count && items[index].hidden ? -1 : view.toVisible(index, count);
+    };
+    const auto visible = computeLayout(availableWidth, view.items, visibleIndex(activeIndex),
+                                       visibleIndex(draggedIndex), view.toVisible(insertionSlot, count),
+                                       draggedTabTopLeft, font, scrollOffset);
+    result.resize(count);
+    // A hidden tab sits, empty, where the next visible tab starts.
+    int nextLeft = visible.isEmpty() ? 0 : visible.last().logicalRect.right() + 1;
+    for (int i = count - 1, v = static_cast<int>(visible.size()) - 1; i >= 0; --i) {
+      auto &geom = result[i];
+      if (v >= 0 && view.original[v] == i) {
+        geom = visible[v--];
+        geom.tabIndex = i;
+        nextLeft = geom.logicalRect.left();
+        continue;
+      }
+      geom.tabIndex = i;
+      geom.tabId = items[i].tabId;
+      geom.title = items[i].title;
+      geom.icon = items[i].icon;
+      geom.isPinned = items[i].isPinned;
+      geom.isHidden = true;
+      geom.logicalRect = geom.visualRect = QRect(nextLeft, 0, 0, metrics_.tabHeight);
+    }
+    return result;
+  }
 
   result.resize(count);
 
@@ -102,6 +166,7 @@ QVector<TabGeometry> TabLayoutModel::computeLayout(
     geom.isLoading = items[i].isLoading;
     geom.isSleeping = items[i].isSleeping;
     geom.isTor = items[i].isTor;
+    geom.containerColor = items[i].containerColor;
     geom.isActive = (i == activeIndex);
     geom.isDragged = (i == draggedIndex);
 
@@ -197,6 +262,7 @@ void TabLayoutModel::computeSubRects(TabGeometry &geom, const QFontMetrics &fm) 
 int TabLayoutModel::hitTestTabIndex(const QVector<TabGeometry> &geometries, const QPoint &point) const {
   // First check dragged tab if active
   for (const auto &g : geometries) {
+    if (g.isHidden) continue;
     if (g.isDragged && g.visualRect.contains(point)) {
       return g.tabIndex;
     }
@@ -204,7 +270,7 @@ int TabLayoutModel::hitTestTabIndex(const QVector<TabGeometry> &geometries, cons
 
   // Next check active tab (rendered on top)
   for (const auto &g : geometries) {
-    if (g.isActive && !g.isDragged && g.visualRect.contains(point)) {
+    if (g.isActive && !g.isHidden && !g.isDragged && g.visualRect.contains(point)) {
       return g.tabIndex;
     }
   }
@@ -212,7 +278,7 @@ int TabLayoutModel::hitTestTabIndex(const QVector<TabGeometry> &geometries, cons
   // Check from right to left
   for (int i = geometries.size() - 1; i >= 0; --i) {
     const auto &g = geometries[i];
-    if (!g.isActive && !g.isDragged && g.visualRect.contains(point)) {
+    if (!g.isActive && !g.isHidden && !g.isDragged && g.visualRect.contains(point)) {
       return g.tabIndex;
     }
   }
@@ -234,6 +300,12 @@ int TabLayoutModel::computeInsertionSlot(
     const QPoint &draggedLocalPoint,
     int scrollOffset) const {
   const int count = items.size();
+  if (const VisibleTabs view = visibleTabs(items); view.any) {
+    if (draggedIndex < 0 || draggedIndex >= count || items[draggedIndex].hidden) return draggedIndex;
+    const int slot = computeInsertionSlot(availableWidth, view.items, view.toVisible(draggedIndex, count),
+                                          draggedLocalPoint, scrollOffset);
+    return view.original.value(slot, draggedIndex);
+  }
   if (count <= 1) return 0;
 
   int pinnedCount = 0;
@@ -281,6 +353,12 @@ int TabLayoutModel::computeExternalInsertionIndex(
     const QPoint &draggedLocalPoint,
     int scrollOffset) const {
   const int count = items.size();
+  if (const VisibleTabs view = visibleTabs(items); view.any) {
+    const int index = computeExternalInsertionIndex(availableWidth, view.items, draggedTabPinned,
+                                                    draggedLocalPoint, scrollOffset);
+    if (index < view.original.size()) return view.original[index];
+    return view.original.isEmpty() ? count : view.original.last() + 1;
+  }
   if (count == 0) return 0;
 
   int pinnedCount = 0;
@@ -312,9 +390,16 @@ namespace {
 int countPinned(const QVector<TabModelItem> &items) {
   int pinned = 0;
   for (const auto &item : items) {
-    if (item.isPinned) ++pinned;
+    if (item.isPinned && !item.hidden) ++pinned;
   }
   return pinned;
+}
+int countVisible(const QVector<TabModelItem> &items) {
+  int visible = 0;
+  for (const auto &item : items) {
+    if (!item.hidden) ++visible;
+  }
+  return visible;
 }
 }  // namespace
 
@@ -329,7 +414,7 @@ int TabLayoutModel::computeViewportWidth(int availableWidth, const QVector<TabMo
 
 int TabLayoutModel::computeContentWidth(int availableWidth, const QVector<TabModelItem> &items) const {
   const int pinned = countPinned(items);
-  const int unpinned = items.size() - pinned;
+  const int unpinned = countVisible(items) - pinned;
   if (unpinned <= 0) return 0;
   return unpinned * computeUnpinnedTabWidth(availableWidth, pinned, unpinned);
 }
@@ -345,6 +430,11 @@ int TabLayoutModel::clampScrollOffset(int offset, int availableWidth, const QVec
 int TabLayoutModel::computeRevealOffset(int availableWidth, const QVector<TabModelItem> &items,
                                         int activeIndex, int currentOffset, int margin) const {
   const int clamped = clampScrollOffset(currentOffset, availableWidth, items);
+  if (const VisibleTabs view = visibleTabs(items); view.any) {
+    if (activeIndex < 0 || activeIndex >= items.size() || items[activeIndex].hidden) return clamped;
+    return computeRevealOffset(availableWidth, view.items, view.toVisible(activeIndex, items.size()),
+                               currentOffset, margin);
+  }
   const int pinned = countPinned(items);
   if (activeIndex < pinned || activeIndex >= items.size()) return clamped;  // fixed, or no tab
 

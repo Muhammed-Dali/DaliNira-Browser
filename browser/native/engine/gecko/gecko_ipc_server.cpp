@@ -1,4 +1,5 @@
 #include "engine/gecko/gecko_ipc_server.h"
+#include "engine/gecko/container_registry.h"
 
 #include <QDir>
 #include <QFile>
@@ -49,7 +50,7 @@ bool constantTimeEquals(const QByteArray &a, const QByteArray &b) {
 // Messages the host may send after authentication.
 const QSet<QString> &hostMessageTypes() {
   static const QSet<QString> types = {
-      QStringLiteral("internal-action"), QStringLiteral("window-tagged"), QStringLiteral("window-closed"), QStringLiteral("tab-moved"), QStringLiteral("state"), QStringLiteral("progress"),
+      QStringLiteral("internal-action"), QStringLiteral("tile-focus"), QStringLiteral("print-requested"), QStringLiteral("pdf-save"), QStringLiteral("window-tagged"), QStringLiteral("window-closed"), QStringLiteral("tab-moved"), QStringLiteral("state"), QStringLiteral("progress"),
       QStringLiteral("load-error"), QStringLiteral("geometry"), QStringLiteral("focus"), QStringLiteral("content-painted"),
       QStringLiteral("ack"), QStringLiteral("error"), QStringLiteral("content-crashed"),
       QStringLiteral("recovered"), QStringLiteral("tab-created"), QStringLiteral("tab-closed"),
@@ -65,7 +66,7 @@ const QSet<QString> &hostMessageTypes() {
       QStringLiteral("extensions-list"), QStringLiteral("tracker-blocked"),
       QStringLiteral("extension-install"), QStringLiteral("extension-sidebar"),
       QStringLiteral("drm-status"), QStringLiteral("drm-event"),
-      QStringLiteral("media-session"),
+      QStringLiteral("media-session"), QStringLiteral("containers-changed"),
   };
   return types;
 }
@@ -702,7 +703,12 @@ bool GeckoIpcServer::validWindowReport(const QString &type, const QJsonObject &m
     if (type == QLatin1String("active-tab-changed")) return tabWindows_.value(tabId) == windowId;
     return true;
   }
+  // tiling-v1: a tab of the window that reports it.
+  if (type == QLatin1String("tile-focus")) return tiling_ && open && tabWindows_.value(tabId) == windowId;
   if (type == QLatin1String("tab-closed")) return !multiWindow_ || tabWindows_.contains(tabId);
+  // A tab the host announced (its id names its window).
+  if (type == QLatin1String("print-requested") || type == QLatin1String("pdf-save"))
+    return !multiWindow_ || tabWindows_.contains(tabId);
   if (type == QLatin1String("tab-moved")) {
     static const QRegularExpression documentPattern(QStringLiteral("^[0-9]{1,64}$"));
     const QJsonValue from = msg.value(QStringLiteral("fromWindowId"));
@@ -1117,6 +1123,7 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     const QJsonArray features = msg.value(QStringLiteral("features")).toArray();
     internalDocuments_ = features.contains(QStringLiteral("internal-document-v1"));
     coreFeatures_ = features.contains(QStringLiteral("core-features-v1"));
+    containers_ = features.contains(QStringLiteral("containers-v1"));
     contextMenu_ = features.contains(QStringLiteral("context-menu-v1"));
     contextMenuEdit_ = contextMenu_ && features.contains(QStringLiteral("context-menu-edit-v1"));
     fullscreen_ = features.contains(QStringLiteral("fullscreen-v1"));
@@ -1144,9 +1151,11 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     embeddedDisplaySize_ = embeddedDisplay_ && features.contains(QStringLiteral("embedded-display-size-v1"));
     tabMove_ = multiWindow_ && tabMoveRequested_ && features.contains(QStringLiteral("tab-move-v1"));
     privateWindows_ = multiWindow_ && features.contains(QStringLiteral("private-windows-v1"));
+    tiling_ = embeddedDisplay_ && features.contains(QStringLiteral("tiling-v1"));
     QJsonArray accepted;
     if (internalDocuments_) accepted.append(QStringLiteral("internal-document-v1"));
     if (coreFeatures_) accepted.append(QStringLiteral("core-features-v1"));
+    if (containers_) accepted.append(QStringLiteral("containers-v1"));
     if (contextMenu_) accepted.append(QStringLiteral("context-menu-v1"));
     if (contextMenuEdit_) accepted.append(QStringLiteral("context-menu-edit-v1"));
     if (fullscreen_) accepted.append(QStringLiteral("fullscreen-v1"));
@@ -1181,6 +1190,7 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     if (embeddedDisplaySize_) accepted.append(QStringLiteral("embedded-display-size-v1"));
     if (tabMove_) accepted.append(QStringLiteral("tab-move-v1"));
     if (privateWindows_) accepted.append(QStringLiteral("private-windows-v1"));
+    if (tiling_) accepted.append(QStringLiteral("tiling-v1"));
     welcome.insert(QStringLiteral("features"), accepted);
     authenticated_ = true;
     if (helloTimer_) helloTimer_->stop();
@@ -1229,7 +1239,8 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
       QStringLiteral("fullscreen"), QStringLiteral("web-app"), QStringLiteral("login-form-detected"),
       QStringLiteral("login-submitted"), QStringLiteral("login-field-focus"), QStringLiteral("extension-action"),
       QStringLiteral("tracker-blocked"), QStringLiteral("extension-sidebar"), QStringLiteral("drm-event"),
-      QStringLiteral("media-capture")};
+      QStringLiteral("media-capture"), QStringLiteral("tile-focus"), QStringLiteral("print-requested"),
+      QStringLiteral("pdf-save")};
   bool valid = !tabEvents.contains(type) || validTabId(msg.value(QStringLiteral("tabId")));
   const auto stringOrNull = [&](const char *key) {
     const auto value = msg.value(QString::fromLatin1(key));
@@ -1294,6 +1305,13 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
       valid = valid && boolean("enabled") && boundedString("title", 256) &&
               boundedString("badge", 16) && boundedString("icon", 21848) &&
               color(msg.value(QStringLiteral("foreground"))) && color(msg.value(QStringLiteral("background")));
+  } else if (type == QLatin1String("containers-changed")) {
+    // containers-v1 only: the whole list, each container strictly checked.
+    static const QSet<QString> keys = {QStringLiteral("type"), QStringLiteral("sessionId"), QStringLiteral("sequence"),
+                                       QStringLiteral("containers")};
+    valid = containers_ && msg.contains(QStringLiteral("containers")) &&
+            ContainerRegistry::parseList(msg.value(QStringLiteral("containers"))).has_value();
+    for (auto it = msg.begin(); valid && it != msg.end(); ++it) valid = keys.contains(it.key());
   } else if (type == QLatin1String("extension-install")) {
     valid = isValidExtensionInstallEvent(msg);
   } else if (type == QLatin1String("extension-sidebar")) {
@@ -1407,6 +1425,16 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
   } else if (type == QLatin1String("tab-created")) {
     valid = valid && msg.value(QStringLiteral("title")).isString() && msg.value(QStringLiteral("url")).isString() &&
             boolean("loading") && boolean("active") && msg.value(QStringLiteral("source")).isString();
+    // containers-v1: every new tab names its container (an integer
+    // 0..kMaxUserContextId); without the feature, none does.
+    const QJsonValue context = msg.value(QStringLiteral("userContextId"));
+    if (containers_) {
+      const double number = context.toDouble(-1);
+      valid = valid && context.isDouble() && number >= 0 && number <= kMaxUserContextId &&
+              number == static_cast<double>(static_cast<int>(number));
+    } else {
+      valid = valid && !msg.contains(QStringLiteral("userContextId"));
+    }
     if (msg.value(QStringLiteral("source")) == QLatin1String("extension") ||
         msg.contains(QStringLiteral("select")))
       valid = valid && boolean("select");
@@ -1517,6 +1545,19 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     }
   } else if (type == QLatin1String("shortcut")) {
     valid = valid && isValidShortcut(msg.value(QStringLiteral("shortcut")).toString()) && boolean("repeat");
+  } else if (type == QLatin1String("tile-focus")) {
+    valid = valid && tiling_ && msg.size() == 5;  // type, sessionId, sequence, tabId, windowId
+  } else if (type == QLatin1String("print-requested")) {
+    // A page's window.print() or the PDF viewer's print button.
+    valid = valid && pageTools_ && msg.size() == 4;  // type, sessionId, sequence, tabId
+  } else if (type == QLatin1String("pdf-save")) {
+    // The PDF viewer's download button: an export file the host wrote
+    // (<run>/exports/<token>.pdf) and the PDF's suggested name.
+    static const QRegularExpression tokenPattern(QStringLiteral("^[0-9a-f]{32}$"));
+    const QJsonValue name = msg.value(QStringLiteral("suggestedName"));
+    valid = valid && pageTools_ && msg.size() == 6 &&
+            tokenPattern.match(msg.value(QStringLiteral("token")).toString()).hasMatch() && name.isString() &&
+            name.toString().size() <= 255;
   } else if (type == QLatin1String("focus")) {
     valid = boolean("active") && msg.value(QStringLiteral("reason")).isString();
   } else if (type == QLatin1String("geometry")) {

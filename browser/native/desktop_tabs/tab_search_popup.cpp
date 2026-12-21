@@ -617,10 +617,12 @@ void TabSearchPopup::activateSelectedRow() {
     close();
   } else if (it.type == TabSearchItem::Type::ClosedTab) {
     if (parentWindow_) {
-      parentWindow_->addNewTab(it.url);
-      if (parentWindow_->services().profileService) {
-        parentWindow_->services().profileService->takeClosedTab(it.closedIndex);
-      }
+      // Reopened in the container it was closed in.
+      std::optional<ClosedTabEntry> closed;
+      if (parentWindow_->services().profileService)
+        closed = parentWindow_->services().profileService->takeClosedTab(it.closedIndex);
+      parentWindow_->addNewTab(it.url, -1, false, QString{}, true,
+                               closed && closed->url == it.url ? closed->containerId : 0);
     }
     close();
   }

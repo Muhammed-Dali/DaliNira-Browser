@@ -1,5 +1,8 @@
 #include "browser_side_panel.h"
 #include "browser_layout.h"
+#include "browser_layout_controller.h"
+#include "theme_art.h"
+#include "theme_catalog.h"
 #include "core/browser_icons.h"
 #include "core/browser_ui_metrics.h"
 #include "i18n/i18n.h"
@@ -17,6 +20,7 @@ using dalinira::i18n::I18n;
 #include <QApplication>
 #include <QCursor>
 #include <QMouseEvent>
+#include <QImageReader>
 #include <QPainter>
 #include <QRegularExpression>
 #include <QtMath>
@@ -135,10 +139,13 @@ class SidePanelTabList final : public QListWidget {
   std::function<void(int, int)> reorder;
   std::function<void(int)> closeRow;
   std::function<void(bool)> dragActive;
+  std::function<void(int, QPoint)> dragMove;
   std::function<void(int, QPoint)> detach;
   std::function<void(BrowserSidePanel *, int, int)> transfer;
   // A row released outside the list: true when the panel took the drop.
   std::function<bool(int, QPoint)> dropInPanel;
+  // A row released outside the panel: true when the window took or suppressed it.
+  std::function<bool(int, QPoint)> dropOutside;
   // Rows and their widgets get valid geometry now, not at the next event loop turn.
   void settleLayout() { doItemsLayout(); }
 
@@ -151,12 +158,26 @@ class SidePanelTabList final : public QListWidget {
       event->accept();
       return;
     }
+    // A right-click only opens the tab's menu (customContextMenuRequested):
+    // it never selects, so it never switches to that tab (Chrome, Vivaldi).
+    if (event->button() == Qt::RightButton) {
+      event->accept();
+      return;
+    }
     if (event->button() == Qt::LeftButton) {
       pressedRow_ = indexAt(event->position().toPoint()).row();
       // A folder header (UserRole + 2 == "group") is not a tab: no drag.
       if (pressedRow_ >= 0 && item(pressedRow_)->data(Qt::UserRole + 2).toString() == QLatin1String("group"))
         pressedRow_ = -1;
       pressGlobal_ = event->globalPosition().toPoint();
+      if (pressedRow_ >= 0) {
+        // Defer tab selection until release so dragging a background tab onto
+        // the page area keeps the current page visible and splits with it.
+        // The list still takes keyboard focus now, as a normal click would.
+        setFocus(Qt::MouseFocusReason);
+        event->accept();
+        return;
+      }
     }
     QListWidget::mousePressEvent(event);
   }
@@ -182,12 +203,25 @@ class SidePanelTabList final : public QListWidget {
 
     if (dragPreview_)
       dragPreview_->move(globalPosition + QPoint(14, 14));
+    if (dragMove) dragMove(pressedRow_, globalPosition);
     event->accept();
   }
 
   void mouseReleaseEvent(QMouseEvent *event) override {
+    if (event->button() == Qt::RightButton) {
+      event->accept();
+      return;
+    }
     if (event->button() != Qt::LeftButton || !manualDragging_) {
+      const int clickedRow = (event->button() == Qt::LeftButton && !manualDragging_) ? pressedRow_ : -1;
       cancelManualDrag();
+      if (clickedRow >= 0 && clickedRow < count()) {
+        // Released anywhere on the list (it may slip onto the next row, under
+        // the drag distance): the pressed tab. Released off the list: nothing.
+        if (viewport()->rect().contains(event->position().toPoint())) setCurrentRow(clickedRow);
+        event->accept();
+        return;
+      }
       QListWidget::mouseReleaseEvent(event);
       return;
     }
@@ -234,6 +268,9 @@ class SidePanelTabList final : public QListWidget {
 
     // Elsewhere in the panel (the pinned grid) before a detach is considered.
     if (dropInPanel && dropInPanel(sourceRow, globalPosition)) return;
+    // The window's page area (split/tile drop in side-panel mode) takes
+    // precedence over detaching into a new window.
+    if (dropOutside && dropOutside(sourceRow, globalPosition)) return;
     const QRect safeRect(viewport()->mapToGlobal(QPoint(0, 0)) - QPoint(24, 24),
                          viewport()->size() + QSize(48, 48));
     if (!safeRect.contains(globalPosition) && detachCallback) {
@@ -290,7 +327,11 @@ class SidePanelTabList final : public QListWidget {
 };
 
 BrowserSidePanel::BrowserSidePanel(QWidget *parent)
-    : QWidget(parent) {
+    : QWidget(parent),
+      translucentEnabled_(sidePanelTranslucentEnabled()),
+      wallpaperGlassEnabled_(sidePanelWallpaperGlassEnabled()),
+      opacityPercent_(sidePanelOpacity()),
+      blurPercent_(sidePanelBlur()) {
   setObjectName(QStringLiteral("browserSidePanel"));
   // Paint the style sheet background: a plain QWidget subclass does not, and
   // over a page (the revealed overlay) the panel was see-through.
@@ -300,6 +341,20 @@ BrowserSidePanel::BrowserSidePanel(QWidget *parent)
   setupUi();
   updateStyles();
   retranslateUi();
+  auto &art = dalinira::theme::ThemeArt::instance();
+  art.addViewer(this);
+  liveGlass_ = new dalinira::layout::LiveGlass(this);
+  liveGlass_->setActive(isGlassEnabled());
+  connect(&art, &dalinira::theme::ThemeArt::changed, this, [this] {
+    backdropCacheKey_.clear();
+    update();
+  });
+  connect(&art, &dalinira::theme::ThemeArt::frameAdvanced, this, [this] {
+    if (translucentEnabled_ && isVisible()) {
+      backdropCacheKey_.clear();
+      update();
+    }
+  });
 }
 
 void BrowserSidePanel::setupUi() {
@@ -356,6 +411,7 @@ void BrowserSidePanel::setupUi() {
   rootLayout->addWidget(quickAccess_);
   connect(quickAccess_, &SidePanelQuickAccessWidget::activated, this, &BrowserSidePanel::quickAccessActivated);
   connect(quickAccess_, &SidePanelQuickAccessWidget::removeRequested, this, &BrowserSidePanel::quickAccessRemoveRequested);
+  connect(quickAccess_, &SidePanelQuickAccessWidget::menuAboutToShow, this, &BrowserSidePanel::quickAccessMenuAboutToShow);
   connect(quickAccess_, &SidePanelQuickAccessWidget::tabActivated, this, &BrowserSidePanel::tabSelected);
   connect(quickAccess_, &SidePanelQuickAccessWidget::tabContextMenuRequested, this,
           &BrowserSidePanel::tabContextMenuRequested);
@@ -383,7 +439,11 @@ void BrowserSidePanel::setupUi() {
   newTabButton_->setText(QString::fromUtf8("+"));
   newTabButton_->setFixedSize(22, 22);
   newTabButton_->setCursor(Qt::PointingHandCursor);
+  newTabButton_->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(newTabButton_, &QToolButton::clicked, this, &BrowserSidePanel::newTabRequested);
+  connect(newTabButton_, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+    emit newTabContextMenuRequested(newTabButton_->mapToGlobal(pos));
+  });
   tabsHeaderLayout->addWidget(newTabButton_);
 
   rootLayout->addWidget(tabsHeaderWidget);
@@ -391,6 +451,7 @@ void BrowserSidePanel::setupUi() {
   // 3. Tab List
   tabList_ = new SidePanelTabList(this);
   tabList_->setObjectName(QStringLiteral("sidePanelTabList"));
+  tabList_->viewport()->setAutoFillBackground(false);
   tabList_->setSelectionMode(QAbstractItemView::SingleSelection);
   tabList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   tabList_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -428,6 +489,13 @@ void BrowserSidePanel::setupUi() {
     if (active) endTabHover();
     emit tabDragActiveChanged(active);
   };
+  tabList_->dragMove = [this](int row, QPoint globalPosition) {
+    if (const int index = tabIndexForRow(row); index >= 0) emit tabDragMoved(index, globalPosition);
+  };
+  tabList_->dropOutside = [this](int row, QPoint globalPosition) {
+    const int index = tabIndexForRow(row);
+    return index >= 0 && pageDropHandler_ && pageDropHandler_(index, globalPosition);
+  };
   hoverTimer_ = new QTimer(this);
   hoverTimer_->setSingleShot(true);
   connect(hoverTimer_, &QTimer::timeout, this, &BrowserSidePanel::emitTabHover);
@@ -435,6 +503,8 @@ void BrowserSidePanel::setupUi() {
   connect(tabList_, &QListWidget::customContextMenuRequested, this, [this](const QPoint &position) {
     const int row = tabList_->indexAt(position).row();
     if (row < 0) return;
+    // The memory card never stays over the tab's menu.
+    endTabHover();
     const QPoint global = tabList_->viewport()->mapToGlobal(position);
     if (const int index = tabIndexForRow(row); index >= 0) emit tabContextMenuRequested(index, global);
     else emit groupContextMenuRequested(QUuid::fromString(tabList_->item(row)->data(Qt::UserRole + 3).toString()), global);
@@ -467,6 +537,22 @@ void BrowserSidePanel::setupUi() {
   toolsLayout->addWidget(historyButton_);
 
   toolsLayout->addStretch(1);
+  // Workspaces: one round button each, then "+" (hidden while off).
+  workspacesRow_ = new QWidget(toolsWidget);
+  workspacesRow_->setObjectName(QStringLiteral("sidePanelWorkspaces"));
+  auto *workspacesLayout = new QHBoxLayout(workspacesRow_);
+  workspacesLayout->setContentsMargins(0, 0, 0, 0);
+  workspacesLayout->setSpacing(3);
+  newWorkspaceButton_ = new QToolButton(workspacesRow_);
+  newWorkspaceButton_->setObjectName(QStringLiteral("sidePanelNewWorkspaceButton"));
+  newWorkspaceButton_->setText(QStringLiteral("+"));
+  newWorkspaceButton_->setFixedSize(22, 22);
+  newWorkspaceButton_->setCursor(Qt::PointingHandCursor);
+  connect(newWorkspaceButton_, &QToolButton::clicked, this, &BrowserSidePanel::newWorkspaceRequested);
+  workspacesLayout->addWidget(newWorkspaceButton_);
+  workspacesRow_->hide();
+  toolsLayout->addWidget(workspacesRow_);
+  toolsLayout->addStretch(1);
 
   settingsButton_ = createToolBtn(BrowserIcons::icon(BrowserIcon::Settings), QStringLiteral("sidePanelSettingsBtn"));
   connect(settingsButton_, &QToolButton::clicked, this, &BrowserSidePanel::settingsRequested);
@@ -476,69 +562,104 @@ void BrowserSidePanel::setupUi() {
 }
 
 void BrowserSidePanel::updateStyles() {
-  // The persisted appearance, as the window chrome uses: the panel's own
-  // palette follows its style sheet and would keep the previous theme.
-  const bool dark = isDarkAppearance(currentAppearanceTheme());
-  // Flat and compact, as Zen's sidebar: no boxed list, rounded rows, a soft
-  // highlight for the active tab; sleeping tabs are muted.
+  // Follow the active theme (light/dark, built-in/custom DaliNira themes, and
+  // installed Firefox themes) while keeping readable contrast over glass.
+  const bool isLight = applicationUsesLightTheme();
+  const auto theme = dalinira::theme::resolveActiveTheme(isLight);
   using Metrics = dalinira::ui::BrowserChromeMetrics;
-  // Tokens shared with the toolbar buttons (hover shape, button size).
-  const auto tokens = [](QString css) {
-    return css.replace(QStringLiteral("%HOVER_RADIUS%"), QString::number(Metrics::hoverRadius))
-        .replace(QStringLiteral("%BUTTON%"), QString::number(Metrics::sidePanelButtonSize));
+  const auto rgba = [](const QColor &c, qreal alpha) {
+    return QStringLiteral("rgba(%1,%2,%3,%4)")
+        .arg(c.red())
+        .arg(c.green())
+        .arg(c.blue())
+        .arg(QString::number(qBound(0.0, alpha, 1.0), 'f', 2));
   };
-  setStyleSheet(tokens(dark ? QStringLiteral(
-      // A dark, near-black glass panel (Zen's sidebar feel); its own border.
-      "#browserSidePanel { background-color:rgba(6, 8, 11, 0.93); border-left:1px solid rgba(255,255,255,0.07);"
-      "  border-right:1px solid rgba(255,255,255,0.07); }"
-      "#browserSidePanel[floatingCard=\"true\"] { border:1px solid rgba(255,255,255,0.10); border-radius:12px; }"
-      "#sidePanelTopBar QToolButton, #sidePanelNavigation QToolButton, #sidePanelActions QToolButton { color:#e8eef5; background:transparent; border:none; border-radius:%HOVER_RADIUS%px; padding:0;"
-      "  min-width:%BUTTON%px; max-width:%BUTTON%px; min-height:%BUTTON%px; max-height:%BUTTON%px; font-size:16px; font-weight:bold; }"
-      "#sidePanelTopBar QToolButton:hover, #sidePanelNavigation QToolButton:hover, #sidePanelActions QToolButton:hover { background:rgba(255,255,255,0.10); }"
-      "#sidePanelTopBar QToolButton:pressed, #sidePanelNavigation QToolButton:pressed, #sidePanelActions QToolButton:pressed { background:rgba(255,255,255,0.16); }"
-      "#sidePanelTopBar QToolButton:checked, #sidePanelNavigation QToolButton:checked, #sidePanelActions QToolButton:checked { background:rgba(100,181,246,0.22); }"
-      "#sidePanelTopBar QToolButton:disabled, #sidePanelNavigation QToolButton:disabled, #sidePanelActions QToolButton:disabled { color:#5b5b66; }"
-      "#sidePanelTopBar QToolButton:focus, #sidePanelNavigation QToolButton:focus, #sidePanelActions QToolButton:focus { border:1px solid #62a9c8; }"
-      "#sidePanelTabTitle { color:#dfe7ef; font-weight:500; }"
-      "#sidePanelTabTitle[sleeping=\"true\"] { color:#7d8b99; font-style:italic; }"
-      "#sidePanelTabsHeader { color:#8899aa; font-size:11px; letter-spacing:0.5px; }"
+  const QColor baseBg = theme.isDefault
+      ? (isLight ? QColor(0xf3, 0xf6, 0xfa) : QColor(0x09, 0x0b, 0x10))
+      : theme.windowBg;
+  const QColor ink = theme.isDefault
+      ? (isLight ? QColor(0x1f, 0x2b, 0x38) : QColor(0xe8, 0xee, 0xf5))
+      : dalinira::theme::ensureTextContrast(theme.text, baseBg, 4.5);
+  const QColor muted = theme.isDefault
+      ? (isLight ? QColor(0x63, 0x74, 0x87) : QColor(0x88, 0x99, 0xaa))
+      : theme.mutedText;
+  const QColor accent = theme.accent.isValid() ? theme.accent : QColor(0x38, 0xbd, 0xf8);
+  const QColor borderCol = theme.isDefault
+      ? (isLight ? QColor(0xcc, 0xd5, 0xdf) : QColor(255, 255, 255, 20))
+      : theme.border;
+
+  const QString panelBgCss = (translucentEnabled_ || wallpaperGlassEnabled_)
+      ? QStringLiteral("transparent")
+      : baseBg.name(QColor::HexRgb);
+  const QString borderCss = theme.isDefault
+      ? (isLight ? QStringLiteral("#ccd5df") : QStringLiteral("rgba(255,255,255,0.08)"))
+      : rgba(borderCol, isLight ? 0.55 : 0.35);
+  const QString floatingBorderCss = theme.isDefault
+      ? (isLight ? QStringLiteral("#c7d1dc") : QStringLiteral("rgba(255,255,255,0.12)"))
+      : rgba(accent, isLight ? 0.38 : 0.42);
+  const QString hoverBg = theme.isDefault
+      ? (isLight ? QStringLiteral("rgba(25,70,110,0.10)") : QStringLiteral("rgba(255,255,255,0.10)"))
+      : rgba(accent, isLight ? 0.14 : 0.20);
+  const QString pressedBg = theme.isDefault
+      ? (isLight ? QStringLiteral("rgba(25,70,110,0.16)") : QStringLiteral("rgba(255,255,255,0.16)"))
+      : rgba(accent, isLight ? 0.22 : 0.30);
+  const QString rowHoverBg = theme.isDefault
+      ? (isLight ? QStringLiteral("rgba(0,0,0,0.05)") : QStringLiteral("rgba(255,255,255,0.07)"))
+      : rgba(accent, isLight ? 0.10 : 0.14);
+  const QString selectedBg = theme.isDefault
+      ? (isLight ? QStringLiteral("rgba(24,115,209,0.18)") : QStringLiteral("rgba(100,181,246,0.22)"))
+      : rgba(accent, isLight ? 0.22 : 0.28);
+  const QString focusBorder = accent.name(QColor::HexRgb);
+  const QString disabledColor = isLight ? QStringLiteral("#8f9ba8") : QStringLiteral("#5b5b66");
+
+  setStyleSheet(QStringLiteral(
+      "#browserSidePanel { background-color:%1; border-left:1px solid %2; border-right:1px solid %2; }"
+      "#browserSidePanel[floatingCard=\"true\"] { border:1px solid %3; border-radius:12px; }"
+      "#sidePanelTopBar QToolButton, #sidePanelNavigation QToolButton, #sidePanelActions QToolButton {"
+      "  color:%4; background:transparent; border:none; border-radius:%5px; padding:0;"
+      "  min-width:%6px; max-width:%6px; min-height:%6px; max-height:%6px; font-size:16px; font-weight:bold; }"
+      "#sidePanelTopBar QToolButton:hover, #sidePanelNavigation QToolButton:hover, #sidePanelActions QToolButton:hover { background:%7; }"
+      "#sidePanelTopBar QToolButton:pressed, #sidePanelNavigation QToolButton:pressed, #sidePanelActions QToolButton:pressed { background:%8; }"
+      "#sidePanelTopBar QToolButton:checked, #sidePanelNavigation QToolButton:checked, #sidePanelActions QToolButton:checked { background:%9; }"
+      "#sidePanelTopBar QToolButton:disabled, #sidePanelNavigation QToolButton:disabled, #sidePanelActions QToolButton:disabled { color:%10; }"
+      "#sidePanelTopBar QToolButton:focus, #sidePanelNavigation QToolButton:focus, #sidePanelActions QToolButton:focus { border:1px solid %11; }"
+      "#sidePanelTabTitle { color:%4; font-weight:500; }"
+      "#sidePanelTabTitle[sleeping=\"true\"] { color:%12; font-style:italic; }"
+      "#sidePanelTabsHeader { color:%12; font-size:11px; letter-spacing:0.5px; }"
       "#sidePanelNewTabButton, #sidePanelTabClose {"
-      "  background:transparent; color:#8899aa; border:none; border-radius:6px; font-size:13px; }"
-      "#sidePanelNewTabButton:hover, #sidePanelTabClose:hover { background:rgba(255,255,255,0.10); color:#ffffff; }"
-      "#sidePanelNewTabButton:focus, #sidePanelTabClose:focus { border:1px solid #62a9c8; }"
-      "#sidePanelTabList { background:transparent; border:none; color:#cdd9e5; outline:none; padding:0; }"
-      "#sidePanelTabList:focus { border:1px solid #2f4a63; border-radius:8px; }"
+      "  background:transparent; color:%12; border:none; border-radius:6px; font-size:13px; }"
+      "#sidePanelNewTabButton:hover, #sidePanelTabClose:hover { background:%7; color:%4; }"
+      "#sidePanelNewTabButton:focus, #sidePanelTabClose:focus { border:1px solid %11; }"
+      "#sidePanelTabList { background:transparent; border:none; color:%4; outline:none; padding:0; }"
+      "#sidePanelTabList:focus { border:1px solid %11; border-radius:8px; }"
       "#sidePanelTabList::item { height:32px; padding:0 4px; border-radius:8px; margin:1px 2px; }"
-      "#sidePanelTabList::item:hover { background:rgba(255,255,255,0.06); }"
-      "#sidePanelTabList::item:selected { background:rgba(100,181,246,0.20); }"
+      "#sidePanelTabList::item:hover { background:%13; }"
+      "#sidePanelTabList::item:selected { background:%9; }"
       "QToolButton#sidePanelBookmarksBtn, QToolButton#sidePanelHistoryBtn, QToolButton#sidePanelSettingsBtn {"
       "  background:transparent; border:none; border-radius:6px; }"
       "QToolButton#sidePanelBookmarksBtn:hover, QToolButton#sidePanelHistoryBtn:hover,"
-      "QToolButton#sidePanelSettingsBtn:hover { background:rgba(255,255,255,0.10); }") : QStringLiteral(
-      "#browserSidePanel { background:#f3f6fa; border-left:1px solid #ccd5df; border-right:1px solid #ccd5df; }"
-      "#browserSidePanel[floatingCard=\"true\"] { border:1px solid #c7d1dc; border-radius:12px; }"
-      "#sidePanelTopBar QToolButton, #sidePanelNavigation QToolButton, #sidePanelActions QToolButton { color:#263442; background:transparent; border:none; border-radius:%HOVER_RADIUS%px; padding:0;"
-      "  min-width:%BUTTON%px; max-width:%BUTTON%px; min-height:%BUTTON%px; max-height:%BUTTON%px; font-size:16px; font-weight:bold; }"
-      "#sidePanelTopBar QToolButton:hover, #sidePanelNavigation QToolButton:hover, #sidePanelActions QToolButton:hover { background:rgba(25,70,110,0.10); }"
-      "#sidePanelTopBar QToolButton:pressed, #sidePanelNavigation QToolButton:pressed, #sidePanelActions QToolButton:pressed { background:rgba(25,70,110,0.16); }"
-      "#sidePanelTopBar QToolButton:checked, #sidePanelNavigation QToolButton:checked, #sidePanelActions QToolButton:checked { background:#d9eaff; }"
-      "#sidePanelTopBar QToolButton:focus, #sidePanelNavigation QToolButton:focus, #sidePanelActions QToolButton:focus { border:1px solid #1873d1; }"
-      "#sidePanelTabTitle { color:#1f2b38; font-weight:500; }"
-      "#sidePanelTabTitle[sleeping=\"true\"] { color:#7a8796; font-style:italic; }"
-      "#sidePanelTabsHeader { color:#637487; font-size:11px; }"
-      "#sidePanelNewTabButton, #sidePanelTabClose { background:transparent; color:#637487; border:none; border-radius:6px; }"
-      "#sidePanelNewTabButton:hover, #sidePanelTabClose:hover { background:#dce5ef; color:#17212b; }"
-      "#sidePanelNewTabButton:focus, #sidePanelTabClose:focus { border:1px solid #1873d1; }"
-      "#sidePanelTabList { background:transparent; border:none; outline:none; padding:0; }"
-      "#sidePanelTabList:focus { border:1px solid #9cc4ea; border-radius:8px; }"
-      "#sidePanelTabList::item { height:32px; padding:0 4px; border-radius:8px; margin:1px 2px; }"
-      "#sidePanelTabList::item:hover { background:rgba(0,0,0,0.05); }"
-      "#sidePanelTabList::item:selected { background:#d9eaff; }"
-      "QToolButton#sidePanelBookmarksBtn, QToolButton#sidePanelHistoryBtn, QToolButton#sidePanelSettingsBtn {"
-      "  background:transparent; border:none; border-radius:6px; }"
-      "QToolButton#sidePanelBookmarksBtn:hover, QToolButton#sidePanelHistoryBtn:hover,"
-      "QToolButton#sidePanelSettingsBtn:hover { background:#dce5ef; }")));
+      "QToolButton#sidePanelSettingsBtn:hover { background:%7; }")
+      .arg(panelBgCss, borderCss, floatingBorderCss, ink.name(QColor::HexRgb),
+           QString::number(Metrics::hoverRadius), QString::number(Metrics::sidePanelButtonSize),
+           hoverBg, pressedBg, selectedBg, disabledColor, focusBorder,
+           muted.name(QColor::HexRgb), rowHoverBg));
+  backdropCacheKey_.clear();
   updatePinButton();
+  for (QToolButton *button : std::as_const(workspaceButtons_)) styleWorkspaceButton(button);
+  update();
+}
+
+void BrowserSidePanel::styleWorkspaceButton(QToolButton *button) const {
+  // The active ring contrasts with the panel: white on the dark glass, the
+  // title ink on the light panel (white vanished there).
+  const bool dark = isDarkAppearance(currentAppearanceTheme());
+  const QColor color = button->property("workspaceColor").value<QColor>();
+  const QString ring = dark ? QStringLiteral("#ffffff") : QStringLiteral("#1f2b38");
+  const QString hover = dark ? QStringLiteral("rgba(255,255,255,0.55)") : QStringLiteral("rgba(31,43,56,0.45)");
+  button->setStyleSheet(QStringLiteral(
+      "QToolButton { background:%1; color:#0b1722; border-radius:11px; font-weight:600; border:2px solid %2; }"
+      "QToolButton:hover { border-color:%3; }")
+      .arg(color.name(), button->isChecked() ? ring : QStringLiteral("transparent"), hover));
 }
 
 void BrowserSidePanel::refreshAppearance() { updateStyles(); }
@@ -554,7 +675,43 @@ void BrowserSidePanel::retranslateUi() {
   settingsButton_->setToolTip(I18n::text(QStringLiteral("menu.settings")));
   for (QToolButton *button : {bookmarksButton_, historyButton_, settingsButton_})
     button->setAccessibleName(button->toolTip());
+  newWorkspaceButton_->setToolTip(I18n::text(QStringLiteral("workspaces.new")));
+  newWorkspaceButton_->setAccessibleName(newWorkspaceButton_->toolTip());
   updatePinButton();
+}
+
+void BrowserSidePanel::setWorkspaces(const QList<SidePanelWorkspaceInfo> &workspaces) {
+  // A click may rebuild the row from inside its own button: deleted later.
+  for (QToolButton *button : std::as_const(workspaceButtons_)) {
+    button->hide();
+    button->deleteLater();
+  }
+  workspaceButtons_.clear();
+  auto *layout = qobject_cast<QHBoxLayout *>(workspacesRow_->layout());
+  for (const SidePanelWorkspaceInfo &workspace : workspaces) {
+    auto *button = new QToolButton(workspacesRow_);
+    button->setObjectName(QStringLiteral("sidePanelWorkspaceButton"));
+    button->setProperty("workspaceId", workspace.id);
+    button->setText(workspace.icon);
+    button->setToolTip(workspace.name);
+    button->setAccessibleName(workspace.name);
+    button->setCheckable(true);
+    button->setChecked(workspace.active);
+    button->setFixedSize(22, 22);
+    button->setCursor(Qt::PointingHandCursor);
+    button->setContextMenuPolicy(Qt::CustomContextMenu);
+    // The workspace's color; the active one outlined (styleWorkspaceButton).
+    button->setProperty("workspaceColor", workspace.color.isValid() ? workspace.color : QColor(QStringLiteral("#37adff")));
+    styleWorkspaceButton(button);
+    const QUuid id = workspace.id;
+    connect(button, &QToolButton::clicked, this, [this, id] { emit workspaceActivated(id); });
+    connect(button, &QToolButton::customContextMenuRequested, this, [this, button, id](const QPoint &pos) {
+      emit workspaceContextMenuRequested(id, button->mapToGlobal(pos));
+    });
+    layout->insertWidget(layout->indexOf(newWorkspaceButton_), button);
+    workspaceButtons_.append(button);
+  }
+  workspacesRow_->setVisible(!workspaces.isEmpty());
 }
 
 void BrowserSidePanel::setChromeControls(const QList<QWidget *> &leading, const QList<QWidget *> &trailing) {
@@ -761,8 +918,11 @@ void BrowserSidePanel::setPanelOnRight(bool right) {
 // while the panel is pinned open.
 void BrowserSidePanel::updatePinButton() {
   if (!pinButton_) return;
-  const bool dark = isDarkAppearance(currentAppearanceTheme());
-  const QColor ink = dark ? QColor(0xe8, 0xee, 0xf5) : QColor(0x26, 0x34, 0x42);
+  const bool isLight = applicationUsesLightTheme();
+  const auto theme = dalinira::theme::resolveActiveTheme(isLight);
+  const QColor ink = theme.isDefault
+      ? (isLight ? QColor(0x26, 0x34, 0x42) : QColor(0xe8, 0xee, 0xf5))
+      : theme.text;
   QIcon icon;
   for (const int size : {18, 36}) {
     QPixmap pixmap(size, size);
@@ -802,58 +962,268 @@ void BrowserSidePanel::setNewTabBackdrop(const NewTabBackdrop &backdrop) {
   update();
 }
 
-// Docked beside the New Tab page: the page's own background (gradient, image
-// or colour, and its dim layer), continued from the page edge, softened, under
-// a tinted glass - semi-transparent in look, readable, and the same on both
-// engines (the page is never composited through the panel).
+void BrowserSidePanel::setWallpaperBackdrop(const NewTabBackdrop &backdrop) {
+  if (wallpaperBackdrop_ == backdrop) return;
+  wallpaperBackdrop_ = backdrop;
+  if (wallpaperGlassEnabled_) {
+    backdropCacheKey_.clear();
+    update();
+  }
+}
+
+void BrowserSidePanel::setTranslucentEnabled(bool enabled) {
+  if (translucentEnabled_ == enabled) return;
+  translucentEnabled_ = enabled;
+  updateStyles();
+  liveGlass_->setActive(isGlassEnabled());
+  emit glassAppearanceChanged();
+}
+
+void BrowserSidePanel::setLiveBackdropSource(LiveBackdropSource source) {
+  liveGlass_->setSource(std::move(source));
+}
+
+bool BrowserSidePanel::hasLiveBackdrop() const { return liveGlass_->hasSample(); }
+
+void BrowserSidePanel::pollLiveBackdrop() { liveGlass_->poll(); }
+
+void BrowserSidePanel::setWallpaperGlassEnabled(bool enabled) {
+  if (wallpaperGlassEnabled_ == enabled) return;
+  wallpaperGlassEnabled_ = enabled;
+  updateStyles();
+  liveGlass_->setActive(isGlassEnabled());
+  emit glassAppearanceChanged();
+}
+
+void BrowserSidePanel::setOpacityPercent(int percent) {
+  const int clamped = std::clamp(percent, kMinSidePanelOpacity, kMaxSidePanelOpacity);
+  if (opacityPercent_ == clamped) return;
+  opacityPercent_ = clamped;
+  backdropCacheKey_.clear();
+  update();
+  emit glassAppearanceChanged();
+}
+
+void BrowserSidePanel::setBlurPercent(int percent) {
+  const int clamped = std::clamp(percent, kMinSidePanelBlur, kMaxSidePanelBlur);
+  if (blurPercent_ == clamped) return;
+  blurPercent_ = clamped;
+  backdropCacheKey_.clear();
+  update();
+  emit glassAppearanceChanged();
+}
+
+// Translucent frosted-glass sidebar:
+//  - When Wallpaper Glass mode is selected (first hexagon card in Customize
+//    New Tab): detaches the sidebar surface from theme background colors and
+//    directly reflects the active New Tab wallpaper/gradient/color behind the
+//    vertical tabs with user-adjustable opacity and blur.
+//  - Otherwise: follows the active DaliNira/Firefox theme (and blends the
+//    active New Tab backdrop when translucentEnabled_ is on).
 void BrowserSidePanel::paintEvent(QPaintEvent *event) {
-  if (!backdrop_.valid || !pageArea_ || property("floatingCard").toBool()) {
+  if (!translucentEnabled_ && !wallpaperGlassEnabled_) {
     QWidget::paintEvent(event);
     return;
   }
-  const QRect page(mapFromGlobal(pageArea_->mapToGlobal(QPoint(0, 0))), pageArea_->size());
-  const bool dark = isDarkAppearance(currentAppearanceTheme());
-  const QString key = QStringLiteral("%1x%2|%3,%4,%5x%6|%7").arg(width()).arg(height()).arg(page.x()).arg(page.y())
-                          .arg(page.width()).arg(page.height()).arg(dark);
+  const bool isLight = applicationUsesLightTheme();
+  const auto theme = dalinira::theme::resolveActiveTheme(isLight);
+  const bool floating = property("floatingCard").toBool();
+  const auto &themeArt = dalinira::theme::ThemeArt::instance();
+  const bool hasThemeArt = !wallpaperGlassEnabled_ && !themeArt.isEmpty();
+  const NewTabBackdrop &effectiveBackdrop = backdrop_.valid
+      ? backdrop_
+      : (wallpaperGlassEnabled_ && wallpaperBackdrop_.valid ? wallpaperBackdrop_ : backdrop_);
+  const bool hasWallpaperBackdrop = effectiveBackdrop.valid;
+  // A wallpaper is laid out over the whole window once (as the New Tab page
+  // shows it) and the panel draws the part it covers: sliding the panel in
+  // and out only moves the source rectangle, it never rebuilds the image.
+  // Theme art and gradients do not depend on where the panel is.
+  QWidget *reference = window();
+  const QSize imageSize = (hasWallpaperBackdrop && reference ? reference->size() : size()).expandedTo(QSize(1, 1));
+  const QPoint sourceOffset = hasWallpaperBackdrop && reference ? mapTo(reference, QPoint(0, 0)) : QPoint();
+
+  QString artKey;
+  if (hasThemeArt) {
+    artKey = themeArt.key();
+    for (int f : themeArt.frameIndexes()) artKey += QLatin1Char(':') + QString::number(f);
+  }
+  const QString key = QStringLiteral("%1x%2|%3|%4|%5|%6|%7|%8|%9|%10|%11|%12|%13|%14")
+      .arg(imageSize.width()).arg(imageSize.height())
+      .arg(isLight).arg(wallpaperGlassEnabled_ ? QStringLiteral("wpglass") : theme.id)
+      .arg(theme.windowBg.name(QColor::HexArgb))
+      .arg(theme.gradientStart.name(QColor::HexArgb)).arg(theme.gradientEnd.name(QColor::HexArgb))
+      .arg(opacityPercent_).arg(blurPercent_).arg(floating).arg(artKey)
+      .arg(hasWallpaperBackdrop ? effectiveBackdrop.imagePath : QString())
+      .arg(hasWallpaperBackdrop ? effectiveBackdrop.cssImage : QString())
+      .arg(hasWallpaperBackdrop ? effectiveBackdrop.baseColor.name(QColor::HexArgb) : QString());
+
   if (key != backdropCacheKey_ || backdropCache_.isNull()) {
-    QImage image(size().expandedTo(QSize(1, 1)), QImage::Format_ARGB32_Premultiplied);
-    image.fill(backdrop_.baseColor.isValid() ? backdrop_.baseColor : QColor(0x07, 0x11, 0x1f));
-    QPainter painter(&image);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform);
-    QLinearGradient gradient;
-    if (cssLinearGradient(backdrop_.cssImage, QRectF(page), &gradient)) {
-      painter.fillRect(image.rect(), gradient);
-    } else if (!backdrop_.imagePath.isEmpty()) {
-      const QImage source(backdrop_.imagePath);
-      if (!source.isNull()) {
-        // background-size: cover, centred in the page area; the panel shows
-        // the same picture continued past the page edge.
-        const auto cover = [&source](const QRect &box) {
-          const qreal scale = std::max(box.width() / qreal(source.width()), box.height() / qreal(source.height()));
-          const QSizeF scaled(source.width() * scale, source.height() * scale);
-          return QRectF(QPointF(box.center()) - QPointF(scaled.width() / 2, scaled.height() / 2), scaled);
-        };
-        painter.drawImage(cover(page.united(rect())), source);
-        painter.drawImage(cover(page), source);
+    QImage image(imageSize, QImage::Format_ARGB32_Premultiplied);
+    const QColor defaultSurface = isLight ? QColor(0xea, 0xf0, 0xf7) : QColor(0x0b, 0x10, 0x1a);
+    const QColor themeBase = (theme.isDefault || wallpaperGlassEnabled_) ? defaultSurface : theme.windowBg;
+    image.fill(themeBase);
+
+    bool drewWallpaperOrArt = false;
+    {
+      QPainter painter(&image);
+      painter.setRenderHint(QPainter::SmoothPixmapTransform);
+      if (hasWallpaperBackdrop) {
+        const QRect fullBox = image.rect();
+        image.fill(effectiveBackdrop.baseColor.isValid() ? effectiveBackdrop.baseColor : themeBase);
+        QLinearGradient gradient;
+        if (cssLinearGradient(effectiveBackdrop.cssImage, QRectF(fullBox), &gradient)) {
+          painter.fillRect(image.rect(), gradient);
+          drewWallpaperOrArt = true;
+        } else if (!effectiveBackdrop.imagePath.isEmpty()) {
+          // Decoded at the size actually needed (the "cover" size of the panel,
+          // halved when blurred, never above the file's own size) and again only
+          // when the file or that size changes, not on every rebuild.
+          QImageReader reader(effectiveBackdrop.imagePath);
+          const QSize fileSize = reader.size();
+          QSize targetSize = fileSize;
+          if (fileSize.isValid() && !fileSize.isEmpty()) {
+            qreal factor = std::max(fullBox.width() / qreal(fileSize.width()), fullBox.height() / qreal(fileSize.height()));
+            if (blurPercent_ > 0) factor *= 0.5;
+            factor = std::min<qreal>(factor, 1.0);
+            targetSize = QSize(std::max(1, qRound(fileSize.width() * factor)), std::max(1, qRound(fileSize.height() * factor)));
+          }
+          if (wallpaperSourcePath_ != effectiveBackdrop.imagePath || wallpaperSourceSize_ != targetSize) {
+            if (targetSize.isValid() && targetSize != fileSize) reader.setScaledSize(targetSize);
+            wallpaperSource_ = reader.read();
+            wallpaperSourcePath_ = effectiveBackdrop.imagePath;
+            wallpaperSourceSize_ = targetSize;
+          }
+          const QImage &source = wallpaperSource_;
+          if (!source.isNull()) {
+            const auto cover = [&source](const QRect &box) {
+              const qreal scale = std::max(box.width() / qreal(source.width()), box.height() / qreal(source.height()));
+              const QSizeF scaled(source.width() * scale, source.height() * scale);
+              return QRectF(QPointF(box.center()) - QPointF(scaled.width() / 2, scaled.height() / 2), scaled);
+            };
+            painter.drawImage(cover(fullBox), source);
+            drewWallpaperOrArt = true;
+          }
+        } else if (effectiveBackdrop.baseColor.isValid()) {
+          drewWallpaperOrArt = true;
+        }
+        if (effectiveBackdrop.overlay.isValid() && effectiveBackdrop.overlay.alpha() > 0) {
+          painter.fillRect(image.rect(), effectiveBackdrop.overlay);
+        }
+      } else if (hasThemeArt) {
+        themeArt.paint(painter, image.rect());
+        drewWallpaperOrArt = true;
+      } else {
+        // Theme-responsive ambient frosted surface when not showing a wallpaper.
+        QLinearGradient bg(0, 0, 0, image.height());
+        if (!theme.isDefault && !wallpaperGlassEnabled_) {
+          QColor start = theme.gradientStart.isValid() ? theme.gradientStart : theme.windowBg;
+          QColor end = theme.gradientEnd.isValid() ? theme.gradientEnd : theme.toolbarBg;
+          if (!end.isValid()) end = start.darker(isLight ? 105 : 120);
+          bg.setColorAt(0.0, start);
+          bg.setColorAt(0.55, theme.toolbarBg.isValid() ? theme.toolbarBg : start);
+          bg.setColorAt(1.0, end);
+        } else if (isLight) {
+          bg.setColorAt(0.0, QColor(0xe6, 0xee, 0xf8));
+          bg.setColorAt(0.5, QColor(0xf0, 0xf5, 0xfb));
+          bg.setColorAt(1.0, QColor(0xe4, 0xec, 0xf6));
+        } else {
+          bg.setColorAt(0.0, QColor(0x10, 0x18, 0x28));
+          bg.setColorAt(0.5, QColor(0x0b, 0x10, 0x1b));
+          bg.setColorAt(1.0, QColor(0x08, 0x0c, 0x14));
+        }
+        painter.fillRect(image.rect(), bg);
+        QRadialGradient glow(QPointF(image.width() * 0.25, image.height() * 0.14),
+                             std::max(image.width(), image.height()) * 0.7);
+        QColor accentGlow = theme.accent.isValid() ? theme.accent : QColor(0x38, 0xbd, 0xf8);
+        accentGlow.setAlpha(isLight ? 28 : 34);
+        glow.setColorAt(0.0, accentGlow);
+        accentGlow.setAlpha(0);
+        glow.setColorAt(1.0, accentGlow);
+        painter.fillRect(image.rect(), glow);
       }
     }
-    if (backdrop_.overlay.isValid() && backdrop_.overlay.alpha() > 0) painter.fillRect(image.rect(), backdrop_.overlay);
-    painter.end();
-    // A soft blur (down and up again): cheap, once per size or background.
-    const QSize small(std::max(1, image.width() / 16), std::max(1, image.height() / 16));
-    QImage soft = image.scaled(small, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-                      .scaled(image.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+
+    QImage soft = image;
+    if (drewWallpaperOrArt && blurPercent_ > 0) {
+      const int divisor = std::clamp(2 + qRound((blurPercent_ / 100.0) * 22.0), 2, 24);
+      const QSize small(std::max(1, image.width() / divisor), std::max(1, image.height() / divisor));
+      soft = image.scaled(small, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                  .scaled(image.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    }
+
+    // Translucent frosted glass tint scaled by the user's opacity setting.
+    // In Wallpaper Glass mode, keep the veil neutral (detached from theme colors)
+    // so the wallpaper shines directly through at the exact chosen opacity.
     QPainter tint(&soft);
-    tint.fillRect(soft.rect(), dark ? QColor(6, 8, 11, 150) : QColor(243, 246, 250, 185));
+    QColor glassTint = (wallpaperGlassEnabled_ || theme.isDefault)
+        ? (isLight ? QColor(246, 248, 252) : QColor(6, 10, 18))
+        : theme.windowBg;
+    const qreal factor = drewWallpaperOrArt ? (opacityPercent_ / 100.0) : (opacityPercent_ / 100.0) * 0.55;
+    glassTint.setAlpha(std::clamp(qRound(factor * 255.0), 0, 242));
+    if (glassTint.alpha() > 0) {
+      tint.fillRect(soft.rect(), glassTint);
+    }
+
+    // Subtle frosted-glass top sheen.
+    QLinearGradient sheen(0, 0, 0, soft.height());
+    sheen.setColorAt(0.0, isLight ? QColor(255, 255, 255, 38) : QColor(255, 255, 255, 16));
+    sheen.setColorAt(0.35, QColor(255, 255, 255, 0));
+    sheen.setColorAt(1.0, isLight ? QColor(255, 255, 255, 14) : QColor(0, 0, 0, 18));
+    tint.fillRect(soft.rect(), sheen);
     tint.end();
+
     backdropCache_ = QPixmap::fromImage(soft);
     backdropCacheKey_ = key;
   }
+
+  // Live glass: the page under the panel, blurred and tinted like the
+  // wallpaper; where no page lies under the panel the wallpaper shows.
+  const QPixmap live = liveGlass_->render(
+      [&](QPainter &p) {
+        p.drawPixmap(QPoint(), backdropCache_, QRect(sourceOffset, size()).intersected(backdropCache_.rect()));
+      },
+      QStringLiteral("%1|%2,%3").arg(backdropCacheKey_).arg(sourceOffset.x()).arg(sourceOffset.y()),
+      opacityPercent_, blurPercent_,
+      dalinira::layout::LiveGlass::tint(wallpaperGlassEnabled_ || theme.isDefault, isLight, theme.windowBg),
+      isLight);
+
   QPainter painter(this);
-  painter.drawPixmap(0, 0, backdropCache_);
-  painter.setPen(dark ? QColor(255, 255, 255, 22) : QColor(0, 0, 0, 30));
-  const int edge = onRight_ ? 0 : width() - 1;
-  painter.drawLine(edge, 0, edge, height());
+  painter.setRenderHint(QPainter::Antialiasing);
+  // The part of the cached image under the panel; while the panel slides in
+  // from outside the window only its visible part has a source.
+  const auto drawBackdrop = [&] {
+    if (!live.isNull()) {
+      painter.drawPixmap(0, 0, live);
+      return;
+    }
+    const QRect source = QRect(sourceOffset, size()).intersected(backdropCache_.rect());
+    if (source.isEmpty()) return;
+    painter.drawPixmap(source.translated(-sourceOffset), backdropCache_, source);
+  };
+  if (floating) {
+    QPainterPath clip;
+    clip.addRoundedRect(QRectF(rect()), 12.0, 12.0);
+    painter.setClipPath(clip);
+    drawBackdrop();
+    painter.setClipping(false);
+    QColor border = (wallpaperGlassEnabled_ || theme.isDefault)
+        ? (isLight ? QColor(0, 0, 0, 34) : QColor(255, 255, 255, 34))
+        : theme.accentSoftBorder;
+    if (!border.isValid()) border = isLight ? QColor(0, 0, 0, 34) : QColor(255, 255, 255, 34);
+    painter.setPen(QPen(border, 1.0));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 11.5, 11.5);
+  } else {
+    drawBackdrop();
+    QColor edgeCol = (wallpaperGlassEnabled_ || theme.isDefault)
+        ? (isLight ? QColor(0, 0, 0, 30) : QColor(255, 255, 255, 26))
+        : theme.border;
+    if (!edgeCol.isValid()) edgeCol = isLight ? QColor(0, 0, 0, 30) : QColor(255, 255, 255, 26);
+    else if (!wallpaperGlassEnabled_ && !theme.isDefault) edgeCol.setAlpha(isLight ? 90 : 72);
+    painter.setPen(edgeCol);
+    const int edge = onRight_ ? 0 : width() - 1;
+    painter.drawLine(edge, 0, edge, height());
+  }
 }
 
 bool BrowserSidePanel::event(QEvent *event) {
@@ -981,9 +1351,14 @@ void BrowserSidePanel::setTabs(const QVector<SidePanelTabInfo> &tabs, int active
   for (int i = 0; i < tabs.size(); ++i) {
     const SidePanelGroupInfo *group = groupInfo(tabs[i].groupId);
     // A folder header before each run of one group's tabs.
-    if (group && (i == 0 || tabs[i - 1].groupId != tabs[i].groupId)) {
-      int runLength = 0;
-      for (int j = i; j < tabs.size() && tabs[j].groupId == tabs[i].groupId; ++j) ++runLength;
+    // A folder whose tabs are all in another workspace shows no header.
+    int runLength = 0, shownInRun = 0;
+    if (group && (i == 0 || tabs[i - 1].groupId != tabs[i].groupId))
+      for (int j = i; j < tabs.size() && tabs[j].groupId == tabs[i].groupId; ++j) {
+        ++runLength;
+        if (!tabs[j].workspaceHidden) ++shownInRun;
+      }
+    if (group && shownInRun > 0) {
       auto *headerItem = new QListWidgetItem(tabList_);
       headerItem->setData(kKindRole, QStringLiteral("group"));
       headerItem->setData(kGroupRole, group->id.toString());
@@ -1007,9 +1382,12 @@ void BrowserSidePanel::setTabs(const QVector<SidePanelTabInfo> &tabs, int active
     item->setToolTip(title);
     tabRows_.push_back(tabList_->count() - 1);
     // Screen readers get the tab title, with its sleeping state.
-    item->setData(Qt::AccessibleTextRole,
-                  tabs[i].sleeping ? QStringLiteral("%1 (%2)").arg(title, I18n::text(QStringLiteral("sidepanel.tab_sleeping")))
-                                   : title);
+    QString accessible = tabs[i].sleeping
+                             ? QStringLiteral("%1 (%2)").arg(title, I18n::text(QStringLiteral("sidepanel.tab_sleeping")))
+                             : title;
+    if (tabs[i].containerColor.isValid() && !tabs[i].containerName.isEmpty())
+      accessible += QStringLiteral(", ") + I18n::text(QStringLiteral("containers.tab_accessible")).arg(tabs[i].containerName);
+    item->setData(Qt::AccessibleTextRole, accessible);
     auto *row = new QWidget(tabList_);
     row->setObjectName(QStringLiteral("sidePanelTabRow"));
     row->setProperty("sleeping", tabs[i].sleeping);
@@ -1018,6 +1396,16 @@ void BrowserSidePanel::setTabs(const QVector<SidePanelTabInfo> &tabs, int active
     auto *rowLayout = new QHBoxLayout(row);
     rowLayout->setContentsMargins(group ? 21 : 7, 2, 3, 2);  // a folder's tabs are indented
     rowLayout->setSpacing(7);
+    if (tabs[i].containerColor.isValid()) {
+      // The container: a short colored bar at the row's left edge (out of
+      // the layout, so the row's contents do not move).
+      auto *mark = new QWidget(row);
+      mark->setObjectName(QStringLiteral("sidePanelTabContainerMark"));
+      mark->setAttribute(Qt::WA_TransparentForMouseEvents);
+      mark->setToolTip(tabs[i].containerName);
+      mark->setStyleSheet(QStringLiteral("background:%1;border-radius:1px;").arg(tabs[i].containerColor.name()));
+      mark->setGeometry(group ? 15 : 1, 7, 3, 18);
+    }
     auto *icon = new QLabel(row);
     icon->setObjectName(QStringLiteral("sidePanelTabIcon"));
     icon->setFixedSize(18, 18);
@@ -1110,6 +1498,10 @@ void BrowserSidePanel::requestTabDrop(int fromTabIndex, int targetRow) {
 void BrowserSidePanel::requestTabDetach(int index, const QPoint &globalPosition) {
   if (index < 0 || index >= tabCount()) return;
   emit tabDetachRequested(index, globalPosition);
+}
+
+void BrowserSidePanel::setPageDropHandler(std::function<bool(int, QPoint)> handler) {
+  pageDropHandler_ = std::move(handler);
 }
 
 void BrowserSidePanel::requestTabTransfer(BrowserSidePanel *source, int sourceIndex, int targetIndex) {

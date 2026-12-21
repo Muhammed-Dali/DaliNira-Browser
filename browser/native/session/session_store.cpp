@@ -4,7 +4,10 @@
 #include "tab_performance_manager.h"
 #include "browser_window.h"
 #include "engine/engine_type.h"
+#include "engine/engine_view.h"
 #include "security_utils.h"
+#include "tiling/tile_controller.h"
+#include "tiling/tile_layout.h"
 
 #include <QDir>
 #include <QFile>
@@ -25,6 +28,44 @@
 #endif
 
 namespace {
+// Tab tiling fields of one saved tab: written only for a tiled tab.
+void writeTile(QJsonObject &tab, const QUuid &group, int slot, const QString &layout,
+               const QVector<double> &ratios, bool active) {
+  if (group.isNull() || slot < 0 || slot >= dalinira::tiling::kMaxTiles) return;
+  tab.insert(QStringLiteral("tileGroupId"), group.toString());
+  tab.insert(QStringLiteral("tileSlot"), slot);
+  tab.insert(QStringLiteral("tileLayout"), layout);
+  QJsonArray values;
+  for (double r : ratios) values.append(r);
+  if (!values.isEmpty()) tab.insert(QStringLiteral("tileRatios"), values);
+  if (active) tab.insert(QStringLiteral("tileActive"), true);
+}
+
+// A UUID group and an integer slot 0..3, else untiled; an unknown layout is
+// columns and ratios that are not all in (0, 1) are none (even splits).
+void readTile(const QJsonObject &entry, SavedTab &tab) {
+  const QUuid group = QUuid::fromString(entry.value(QStringLiteral("tileGroupId")).toString());
+  const QJsonValue slotValue = entry.value(QStringLiteral("tileSlot"));
+  const double slot = slotValue.toDouble(-1);
+  if (group.isNull() || !slotValue.isDouble() || slot < 0 || slot >= dalinira::tiling::kMaxTiles ||
+      slot != static_cast<double>(static_cast<int>(slot)))
+    return;
+  tab.tileGroupId = group;
+  tab.tileSlot = static_cast<int>(slot);
+  const QString layout = entry.value(QStringLiteral("tileLayout")).toString();
+  tab.tileLayout = dalinira::tiling::layoutFromName(layout) ? layout : QStringLiteral("columns");
+  QVector<double> ratios;
+  for (const QJsonValue &v : entry.value(QStringLiteral("tileRatios")).toArray()) {
+    if (!v.isDouble() || v.toDouble() <= 0 || v.toDouble() >= 1) {
+      ratios.clear();
+      break;
+    }
+    ratios.append(v.toDouble());
+  }
+  tab.tileRatios = ratios;
+  tab.tileActive = entry.value(QStringLiteral("tileActive")).toBool();
+}
+
 // The audio runtime harness serves its disposable fixture on this endpoint.
 // It must never become a user's restored browser session.
 bool isRuntimeFixtureUrl(const QUrl &url) {
@@ -101,9 +142,19 @@ QVector<SavedTab> SessionStore::load(const QString &engine) const {
     QUrl quickAccess = BrowserSecurity::sanitizeUrlForPersistence(QUrl(entry.value("quickAccessUrl").toString()));
     if (quickAccess.scheme() != QLatin1String("http") && quickAccess.scheme() != QLatin1String("https")) quickAccess = QUrl{};
     const QUuid gparent = QUuid::fromString(entry.value("groupParentId").toString());
+    // A container id is an integer 1..65535; anything else is no container.
+    const QJsonValue containerValue = entry.value("containerId");
+    const double containerNumber = containerValue.toDouble(0);
+    const int container = containerValue.isDouble() && containerNumber >= 1 && containerNumber <= 65535 &&
+                                  containerNumber == static_cast<double>(static_cast<int>(containerNumber))
+                              ? static_cast<int>(containerNumber)
+                              : 0;
+    // A workspace is a UUID string; anything else is none (the first one).
+    const QUuid workspace = QUuid::fromString(entry.value("workspaceId").toString());
     result.push_back({url, entry.value("title").toString(), entry.value("active").toBool(),
                       entry.value("pinned").toBool(), gid, gname, gcolor, gcol, gparent,
-                      entry.value("sleeping").toBool(), quickAccess});
+                      entry.value("sleeping").toBool(), quickAccess, container, workspace});
+    readTile(entry, result.back());
   }
   if (storageChanged) writeTabs(targetPath, sanitizedTabs, nullptr);
   return result;
@@ -162,6 +213,14 @@ bool SessionStore::save(const TabManager &tabs, QObject *ownerWindow, const QStr
           tabObj.insert(QStringLiteral("pinned"), info.isPinned);
           if (!info.quickAccessUrl.isEmpty()) tabObj.insert(QStringLiteral("quickAccessUrl"),
               BrowserSecurity::sanitizeUrlForPersistence(info.quickAccessUrl).toString(QUrl::FullyEncoded));
+          if (const int container = info.engineView ? info.engineView->containerId() : 0; container > 0)
+            tabObj.insert(QStringLiteral("containerId"), container);
+          if (!info.workspaceId.isNull()) tabObj.insert(QStringLiteral("workspaceId"), info.workspaceId.toString());
+          if (const auto *tiles = bw->tileController())
+            if (const auto group = tiles->groupOf(info.id))
+              if (const auto *g = tiles->group(*group))
+                writeTile(tabObj, g->id, int(g->tabIds.indexOf(info.id)), dalinira::tiling::layoutName(g->layout),
+                          g->ratios, g->activeTabId == info.id);
           if (info.groupId.has_value() && !info.groupId->isNull()) {
             tabObj.insert(QStringLiteral("groupId"), info.groupId->toString());
             const auto optGroup = bw->groupForTab(info.id);
@@ -195,6 +254,9 @@ bool SessionStore::saveSavedTabs(const QVector<SavedTab> &tabs, const QString &e
         {QStringLiteral("pinned"), t.pinned}
     };
     if (t.sleeping && !t.active) tabObj.insert(QStringLiteral("sleeping"), true);
+    if (t.containerId > 0) tabObj.insert(QStringLiteral("containerId"), t.containerId);
+    if (!t.workspaceId.isNull()) tabObj.insert(QStringLiteral("workspaceId"), t.workspaceId.toString());
+    writeTile(tabObj, t.tileGroupId, t.tileSlot, t.tileLayout, t.tileRatios, t.tileActive);
     if (!t.quickAccessUrl.isEmpty()) tabObj.insert(QStringLiteral("quickAccessUrl"),
         BrowserSecurity::sanitizeUrlForPersistence(t.quickAccessUrl).toString(QUrl::FullyEncoded));
     if (t.groupId.has_value() && !t.groupId->isNull()) {

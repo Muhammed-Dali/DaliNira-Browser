@@ -18,12 +18,13 @@ const DngIpc = (() => {
   let commandSequence = 0;
   let negotiatedProtocol = 1;
   const MAX_FRAME = 64 * 1024;
-  const COMMANDS = new Set(["present_window", "save_link", "print_pdf", "print_document", "snapshot", "set_muted", "set_cookie_policy", "set_preferences", "create_window", "close_window", "move_tab", "network_response", "worker_network_response", "set_privacy_policy", "clear_site_data", "get_site_data_usage", "clear_browsing_data", "set_zoom", "find", "find_clear", "permission_response", "stop_capture", "load_internal_page", "internal_state", "internal_suggestions", "commit_internal_action", "retire_internal", "load", "back", "forward", "reload", "stop", "shutdown", "create_tab", "close_tab", "activate_tab", "load_url", "list_tabs", "cancel_request", "recover_tab", "set_shortcuts",
+  const COMMANDS = new Set(["present_window", "set_tiling", "save_link", "print_pdf", "print_document", "snapshot", "set_muted", "set_cookie_policy", "set_preferences", "create_window", "close_window", "move_tab", "network_response", "worker_network_response", "set_privacy_policy", "clear_site_data", "get_site_data_usage", "clear_browsing_data", "set_zoom", "find", "find_clear", "permission_response", "stop_capture", "load_internal_page", "internal_state", "internal_suggestions", "commit_internal_action", "retire_internal", "load", "back", "forward", "reload", "stop", "shutdown", "create_tab", "close_tab", "activate_tab", "load_url", "list_tabs", "cancel_request", "recover_tab", "set_shortcuts",
     "request_context_menu", "context_menu_edit", "web_app_icon", "exit_fullscreen", "page_operation", "configure_audio", "reopen_audio_output", "set_lifecycle", "set_view_active", "set_inactive_media", "fill_login",
     "repaint",
     "extension_action_click", "extension_action_dismiss", "extension_update_install", "extension_manage_ubo", "extensions_list", "extension_manage",
     "extension_install_prepare", "extension_install_commit", "extension_install_answer", "extension_policy",
     "extension_theme_images",
+    "containers_sync", "container_create", "container_update", "container_remove",
     "extension_menu_click", "extension_sidebar",
     "drm_status", "drm_install_widevine", "drm_check_updates", "drm_remove_widevine",
     "media_control_action",
@@ -113,6 +114,7 @@ const DngIpc = (() => {
       }
       negotiatedProtocol = msg.protocol;
       welcomed = true;
+      DngTabs.negotiate(msg.features);
       DngNewTab.negotiate(msg.features);
       DngCore.negotiate(msg.features);
       DngNetwork.negotiate(msg.features);
@@ -229,10 +231,10 @@ const DngIpc = (() => {
     input = transport.openInputStream(0, 0, 0).QueryInterface(Ci.nsIAsyncInputStream);
     binIn = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
     binIn.setInputStream(input);
-    send("hello", { protocol: PROTOCOL, supportedProtocols: [1, 2, 3], features: [DngNewTab.feature, DngCore.feature, DngNetwork.feature, DngNetwork.workerFeature, DngPrivacy.feature, DngPrivacy.overrideFeature, DngPrivacy.cookieNoticesFeature, DngPrivacy.dataFeature, DngContextMenu.feature, DngContextMenu.editFeature, DngWebApp.feature, DngFullscreen.feature, DngPageOperations.feature, DngLifecycle.feature,
+    send("hello", { protocol: PROTOCOL, supportedProtocols: [1, 2, 3], features: [DngTabs.containersFeature, DngNewTab.feature, DngCore.feature, DngNetwork.feature, DngNetwork.workerFeature, DngPrivacy.feature, DngPrivacy.overrideFeature, DngPrivacy.cookieNoticesFeature, DngPrivacy.dataFeature, DngContextMenu.feature, DngContextMenu.editFeature, DngWebApp.feature, DngFullscreen.feature, DngPageOperations.feature, DngLifecycle.feature,
       DngWebApp.identityFeature, DngNetwork.webAppNavigationFeature, DngLifecycle.discardFeature, DngPageOperations.translationFeature, DngPageOperations.audioFeature, DngPageTools.feature, DngLogin.feature,
       ...(!Services.prefs.getBoolPref("dalinira.tor.mode", false) ? [DngLoginCapture.feature, DngDrm.feature, DngMediaControl.feature] : []),
-      DngDisplays.feature, DngDisplays.embeddedFeature, DngDisplays.embeddedSizeFeature, DngDisplays.tabMoveFeature, DngDisplays.privateFeature], sessionId, token, pid: Services.appinfo.processID });
+      DngDisplays.feature, DngDisplays.embeddedFeature, DngDisplays.embeddedSizeFeature, DngDisplays.tabMoveFeature, DngDisplays.privateFeature, DngDisplays.tilingFeature], sessionId, token, pid: Services.appinfo.processID });
     input.asyncWait({ onInputStreamReady: onReadable }, 0, 0, Services.tm.mainThread);
   }
 

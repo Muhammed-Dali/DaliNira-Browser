@@ -153,5 +153,48 @@ int main(int argc, char **argv) {
   panel.setTabs(tabs, 0);
   CHECK(list->count() == 4 && panel.tabIndexForRow(1) == 1);
   std::cout << "PASS folder rows, row/tab mapping, collapse with the active tab visible\n";
+
+  // A click that slips a few pixels onto the next row (under the drag
+  // distance) still selects the pressed tab, and the list takes focus.
+  {
+    settle();
+    selected = -1;
+    list->clearFocus();
+    const QRect r2 = list->visualItemRect(list->item(2));
+    const QPointF pressAt(r2.center().x(), r2.bottom() - 1);
+    const QPointF releaseAt(r2.center().x(), r2.bottom() + 3);  // row 3, 4 px away
+    CHECK(list->indexAt(releaseAt.toPoint()).row() == 3);
+    QWidget *vp = list->viewport();
+    QMouseEvent press(QEvent::MouseButtonPress, pressAt, vp->mapToGlobal(pressAt), Qt::LeftButton, Qt::LeftButton,
+                      Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, releaseAt, vp->mapToGlobal(releaseAt), Qt::LeftButton,
+                        Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(vp, &press);
+    QApplication::sendEvent(vp, &release);
+    settle();
+    CHECK(selected == 2);
+    CHECK(list->hasFocus());
+    std::cout << "PASS a click that slips onto the next row selects the pressed tab\n";
+  }
+  // A right-click opens the tab's menu only: it never switches to that tab
+  // (Chrome, Vivaldi).
+  {
+    settle();
+    selected = -1;
+    const int before = list->currentRow();
+    const QPointF at = list->visualItemRect(list->item(3)).center();
+    CHECK(before != 3);
+    QWidget *vp = list->viewport();
+    QMouseEvent press(QEvent::MouseButtonPress, at, vp->mapToGlobal(at), Qt::RightButton, Qt::RightButton,
+                      Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, at, vp->mapToGlobal(at), Qt::RightButton, Qt::NoButton,
+                        Qt::NoModifier);
+    QApplication::sendEvent(vp, &press);
+    QApplication::sendEvent(vp, &release);
+    settle();
+    CHECK(selected == -1);
+    CHECK(list->currentRow() == before);
+    std::cout << "PASS a right-click never switches to the tab\n";
+  }
   return 0;
 }

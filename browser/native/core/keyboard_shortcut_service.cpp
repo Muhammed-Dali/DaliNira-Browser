@@ -57,6 +57,16 @@ QList<ShortcutActionDefinition> buildRegistry() {
                            {keys(CTRL | static_cast<Qt::Key>(Qt::Key_1 + i))}));
   registry += {
       action("tabs.select_last", "windows_tabs", "shortcuts.action.tabs_select_last", {keys(CTRL | Qt::Key_9)}),
+      // Not Ctrl+Alt: that is AltGr on many layouts (see validate()).
+      action("workspaces.next", "windows_tabs", "shortcuts.action.workspaces_next",
+             {keys(ALT | Qt::Key_PageDown)}),
+      action("workspaces.previous", "windows_tabs", "shortcuts.action.workspaces_previous",
+             {keys(ALT | Qt::Key_PageUp)}),
+      // Tab tiling: Alt+T mirrors Ctrl+T for a new tiled tab; pane cycling
+      // stays unbound (Ctrl+Alt+arrows would be AltGr) and bindable.
+      action("tile.new_tab", "windows_tabs", "shortcuts.action.tile_new", {keys(ALT | Qt::Key_T)}),
+      action("tile.next_pane", "windows_tabs", "shortcuts.action.tile_next"),
+      action("tile.previous_pane", "windows_tabs", "shortcuts.action.tile_previous"),
       action("tabs.duplicate", "windows_tabs", "shortcuts.action.tabs_duplicate"),
       action("tabs.search", "windows_tabs", "shortcuts.action.tabs_search", {keys(CTRL | SHIFT | Qt::Key_A)}),
       action("tabs.sleep_others", "windows_tabs", "shortcuts.action.tabs_sleep_others"),

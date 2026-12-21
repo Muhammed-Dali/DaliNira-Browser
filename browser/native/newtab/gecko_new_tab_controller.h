@@ -21,6 +21,8 @@ public:
   // The view moved to another browser window (M3-B8 Phase 1d): its New Tab
   // acts for that window from now on.
   void setWindow(BrowserWindow *window);
+  // The window's active workspace; null while workspaces are off.
+  QUuid activeWorkspace() const;
   // Pushes updated profile/preference state to the open New Tab immediately.
   void refreshNow() { refresh(false); }
   // Coalesces bursts of profile/window signals into a single refresh without

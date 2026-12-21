@@ -1363,10 +1363,60 @@ bool GeckoWaylandPageWindow::ensureGlPresenter() {
     return false;
   }
   glWhy_.clear();
+  for (int slot = 0; slot < kBackdropSampleSlots; ++slot)
+    gl_->setBackdropSampleRect(slot, backdropSlots_[slot].rect);
   return true;
 #else
   return false;
 #endif
+}
+
+void GeckoWaylandPageWindow::setBackdropSampleRect(int slot, const QRect &logical) {
+  if (slot < 0 || slot >= kBackdropSampleSlots || backdropSlots_[slot].rect == logical) return;
+  backdropSlots_[slot].rect = logical;
+#if defined(DALINIRA_NATIVE_WAYLAND_GPU)
+  if (gl_) {
+    gl_->setBackdropSampleRect(slot, logical);
+    // A still page commits nothing: present its held frame once more so the
+    // new area is read back now, not at the page's next paint.
+    if (!logical.isEmpty() && frame_.isNull() && gateOpen_) scheduleRender();
+  }
+#endif
+}
+
+QImage GeckoWaylandPageWindow::backdropSample(int slot, QRect *logical) const {
+  if (logical) *logical = QRect();
+  if (slot < 0 || slot >= kBackdropSampleSlots) return {};
+  BackdropSlot &s = backdropSlots_[slot];
+  if (s.rect.isEmpty() || presentationFailed_) return {};
+  // A CPU-composed frame holds every pixel already: cut the strip from it.
+  if (!frame_.isNull()) {
+    const qreal dpr = frame_.devicePixelRatio() > 0 ? frame_.devicePixelRatio() : 1.0;
+    const QRect area = s.rect.intersected(QRect(QPoint(), size()));
+    const QRect device = QRect(QPoint(qFloor(area.x() * dpr), qFloor(area.y() * dpr)),
+                               (QSizeF(area.size()) * dpr).toSize())
+                             .intersected(frame_.rect());
+    if (device.isEmpty()) return {};
+    // The same frame and area give the same image (cacheKey), so a still
+    // page is not copied, nor the panel repainted, on every poll.
+    if (s.cacheFrameKey != frame_.cacheKey() || s.cacheArea != area) {
+      s.cache = frame_.copy(device);
+      s.cache.setDevicePixelRatio(dpr);
+      s.cacheFrameKey = frame_.cacheKey();
+      s.cacheArea = area;
+    }
+    if (logical) *logical = area;
+    return s.cache;
+  }
+#if defined(DALINIRA_NATIVE_WAYLAND_GPU)
+  if (gl_) {
+    QRect shown;
+    const QImage sample = gl_->backdropSample(slot, &shown);
+    if (!sample.isNull() && logical) *logical = shown.intersected(QRect(QPoint(), size()));
+    return sample;
+  }
+#endif
+  return {};
 }
 
 // A CPU composition needs the root's pixels: read the held dma-buf copy now
@@ -1427,7 +1477,14 @@ void GeckoWaylandPageWindow::setDocumentSettled(bool settled) {
       }
 }
 
+void GeckoWaylandPageWindow::setSealBypass(bool bypass) {
+  if (sealBypass_ == bypass) return;
+  sealBypass_ = bypass;
+  if (bypass && awaitingContentReady_ && !stale_) liftFence();
+}
+
 void GeckoWaylandPageWindow::armDocumentFence(const QString &documentId) {
+  if (sealBypass_) return;
   documentSettled_ = false;
   fenceRequiresDocument_ = true;
   const bool alreadyWaiting = awaitingContentReady_;
@@ -1449,7 +1506,7 @@ std::atomic<quint64> &newTabAppearanceGeneration() {
 void GeckoWaylandPageWindow::switchRetainedTab(const QString &fromTab, const QString &toTab, bool fromIsNewTab,
                                                bool toIsNewTab) {
   if (!awaitingContentReady_ || fromTab == toTab || stale_ || presentationFailed_) return;
-  constexpr size_t kMaxParkedTabs = 4;
+  constexpr size_t kMaxParkedTabs = 3;
   // 0. Leaving a New Tab page: its frame becomes the New Tab template (an
   //    extra reservation for the shared copy; skipped when over budget).
   if (fromIsNewTab && compositor_) {
@@ -2423,7 +2480,7 @@ void GeckoWaylandPageWindow::setResizeContentToViewport(bool enabled) {
 
 void GeckoWaylandPageWindow::armContentReadinessFence(
     const QSize &targetSize, const QString &documentId) {
-  if (targetSize.isEmpty() || stale_ || presentationFailed_)
+  if (targetSize.isEmpty() || stale_ || presentationFailed_ || sealBypass_)
     return;
   // Never extend the original deadline during a resize storm.
   const bool alreadyWaiting = awaitingContentReady_;

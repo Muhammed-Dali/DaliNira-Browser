@@ -180,7 +180,17 @@ void TabStripWidget::removeTab(int index) {
     activeIndex_ = -1;
   } else if (activeIndex_ == index) {
     activeIndex_ = std::min(index, static_cast<int>(items_.size() - 1));
-    emit currentChanged(activeIndex_);
+    // The next shown tab (after, else before); another workspace's hidden
+    // tab is never selected here. None shown: the window decides.
+    int shown = -1;
+    for (int i = activeIndex_; shown < 0 && i < items_.size(); ++i)
+      if (!items_[i].hidden) shown = i;
+    for (int i = activeIndex_ - 1; shown < 0 && i >= 0; --i)
+      if (!items_[i].hidden) shown = i;
+    if (shown >= 0) {
+      activeIndex_ = shown;
+      emit currentChanged(activeIndex_);
+    }
   } else if (activeIndex_ > index) {
     activeIndex_--;
   }
@@ -293,6 +303,65 @@ void TabStripWidget::setTabTor(int index, bool isTor) {
     items_[index].isTor = isTor;
     update();
   }
+}
+
+void TabStripWidget::setTabHidden(int index, bool hidden) {
+  if (index < 0 || index >= items_.size() || items_[index].hidden == hidden) return;
+  items_[index].hidden = hidden;
+  if (hidden && hoveredIndex_ == index) hoveredIndex_ = -1;
+  recomputeLayout(false);
+}
+
+bool TabStripWidget::isTabHidden(int index) const {
+  return index >= 0 && index < items_.size() && items_[index].hidden;
+}
+
+void TabStripWidget::setTabContainerColor(int index, const QColor &color) {
+  if (index >= 0 && index < items_.size() && items_[index].containerColor != color) {
+    items_[index].containerColor = color;
+    update();
+  }
+}
+
+QColor TabStripWidget::tabContainerColor(int index) const {
+  return index >= 0 && index < items_.size() ? items_[index].containerColor : QColor();
+}
+
+void TabStripWidget::setTabTileGroup(int index, const QUuid &group) {
+  if (index >= 0 && index < items_.size() && items_[index].tileGroup != group) {
+    items_[index].tileGroup = group;
+    update();
+  }
+}
+
+QUuid TabStripWidget::tabTileGroup(int index) const {
+  return index >= 0 && index < items_.size() ? items_[index].tileGroup : QUuid();
+}
+
+void TabStripWidget::toggleSelected(uint64_t tabId) {
+  if (selectedTabs_.removeOne(tabId)) {
+  } else if (selectedTabs_.size() < kMaxSelectedTabs) {
+    selectedTabs_.append(tabId);
+  } else {
+    return;  // a full selection ignores more
+  }
+  update();
+  emit selectionChanged();
+}
+
+QVector<quint64> TabStripWidget::selectedTabIds() const {
+  QVector<quint64> out;
+  for (uint64_t id : selectedTabs_)
+    for (const auto &item : items_)
+      if (item.tabId == id && !item.hidden) out.append(id);
+  return out;
+}
+
+void TabStripWidget::clearSelection() {
+  if (selectedTabs_.isEmpty()) return;
+  selectedTabs_.clear();
+  update();
+  emit selectionChanged();
 }
 
 bool TabStripWidget::isTabTor(int index) const {
@@ -708,6 +777,7 @@ void TabStripWidget::updateGroupChipRects(const QVector<TabGeometry> &geoms) con
   QMap<QUuid, GroupSpan> spans;
 
   for (int i = 0; i < geoms.size(); ++i) {
+    if (geoms[i].isHidden) continue;
     const uint64_t tid = geoms[i].tabId;
     const auto optGid = groupModel_->groupIdForTab(tid);
     if (!optGid.has_value() || optGid->isNull()) continue;
@@ -764,9 +834,13 @@ void TabStripWidget::paintEvent(QPaintEvent *) {
 
   // Separators are a fallback only. They fade as either
   // adjacent tab gains a hover/selected surface.
-  for (int i = 0; i + 1 < total; ++i) {
-    const TabGeometry &left = geoms[i];
-    const TabGeometry &right = geoms[i + 1];
+  // Between visible tabs only (another workspace's tabs are hidden).
+  QVector<TabGeometry> shown;
+  for (const TabGeometry &g : geoms)
+    if (!g.isHidden) shown.append(g);
+  for (int i = 0; i + 1 < shown.size(); ++i) {
+    const TabGeometry &left = shown[i];
+    const TabGeometry &right = shown[i + 1];
     if (left.isActive || right.isActive || left.isDragged || right.isDragged)
       continue;
     const qreal opacity = 1.0 - std::max(left.hoverOpacity, right.hoverOpacity);
@@ -861,12 +935,38 @@ void TabStripWidget::paintEvent(QPaintEvent *) {
     const bool hasGroup = optGid.has_value() && !optGid->isNull();
     const auto optGroup = hasGroup ? groupModel_->group(*optGid) : std::nullopt;
     const bool isFirstOfGroup = hasGroup && groupChipRects_.contains(*optGid) &&
-                                (g.tabIndex == 0 || (groupModel_->groupIdForTab(geoms[g.tabIndex - 1].tabId) != optGid));
+                                [&] {
+                                  int previous = g.tabIndex - 1;
+                                  while (previous >= 0 && geoms[previous].isHidden) --previous;
+                                  return previous < 0 || groupModel_->groupIdForTab(geoms[previous].tabId) != optGid;
+                                }();
 
     if (hasGroup && optGroup.has_value()) {
       const QColor gc = optGroup->color;
       painter.fillRect(QRect(r.left() + 2, r.top(), r.width() - 4, 3), gc);
       painter.fillRect(QRect(r.left() + 2, r.bottom() - 1, r.width() - 4, 2), gc);
+    }
+
+    // 2b'. Container: a short colored line along the tab's bottom (as
+    // Firefox), above a group's bottom line.
+    if (g.containerColor.isValid()) {
+      const int inset = g.isPinned ? 6 : 12;
+      painter.fillRect(QRect(r.left() + inset, r.bottom() - (hasGroup ? 4 : 2), qMax(4, r.width() - 2 * inset), 2),
+                       g.containerColor);
+    }
+
+    // 2b''. Tiling: a tiled tab carries a full-width accent underline (its
+    // group's tabs side by side read as one); a Ctrl+click selected tab a
+    // faint accent wash.
+    if (g.tabIndex >= 0 && g.tabIndex < items_.size()) {
+      const QColor accent = palette().color(QPalette::Highlight);
+      if (!items_[g.tabIndex].tileGroup.isNull())
+        painter.fillRect(QRect(r.left(), r.bottom() - 1, r.width(), 2), accent);
+      if (selectedTabs_.contains(items_[g.tabIndex].tabId)) {
+        QColor wash = accent;
+        wash.setAlpha(60);
+        painter.fillRect(r.adjusted(1, 1, -1, -1), wash);
+      }
     }
 
     // 2c. Distinct Tor Pill Badge inside the tab body (active top line is
@@ -1196,6 +1296,16 @@ void TabStripWidget::mousePressEvent(QMouseEvent *event) {
         return;
       }
 
+      // Ctrl+click: adds the tab to (or takes it from) the selection, for
+      // tiling; the current tab stays.
+      if (event->modifiers() & Qt::ControlModifier) {
+        pressedIndex_ = -1;
+        toggleSelected(items_[tabIdx].tabId);
+        event->accept();
+        return;
+      }
+      clearSelection();
+
       // Tab clicked
       pressedIndex_ = tabIdx;
       setCurrentIndex(tabIdx);  // a partially visible tab is scrolled fully into view
@@ -1467,10 +1577,25 @@ void TabStripWidget::keyPressEvent(QKeyEvent *event) {
     event->accept();
     return;
   }
+  if (event->key() == Qt::Key_Escape && !selectedTabs_.isEmpty()) {
+    clearSelection();
+    event->accept();
+    return;
+  }
   QWidget::keyPressEvent(event);
 }
 
+QRect TabStripWidget::newTabButtonRect() const {
+  return layoutModel_.computeNewTabButtonRect(visualTabsRight(), size());
+}
+
 void TabStripWidget::contextMenuEvent(QContextMenuEvent *event) {
+  const QRect newTabRect = newTabButtonRect();
+  if (newTabRect.contains(event->pos())) {
+    emit newTabContextMenuRequested(event->globalPos());
+    event->accept();
+    return;
+  }
   const auto geoms = currentGeometries();
   const int hitTab = hitTestVisibleTab(geoms, event->pos());
   if (hitTab >= 0) {

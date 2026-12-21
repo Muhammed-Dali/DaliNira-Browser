@@ -39,6 +39,10 @@ class MprisService final : public QObject {
   void setExportsDirectory(const QString &directory);
   void applySnapshot(const MediaSessionSnapshot &snapshot);
   void clear();
+  // Off: leaves the session bus at once (clear()); later snapshots are only
+  // remembered. On: shows the remembered session again.
+  void setEnabled(bool enabled);
+  bool isEnabled() const { return enabled_; }
 
   bool isActive() const { return active_; }
   QString activeTabId() const { return activeTabId_; }
@@ -81,6 +85,11 @@ class MprisService final : public QObject {
   void handleSetPosition(const QDBusObjectPath &trackId, qlonglong positionUs);
 
   bool connectDBus_ = true;
+  bool enabled_ = true;
+  // The newest snapshot while switched off, and when it arrived (its
+  // position moves on until the switch is turned back on).
+  MediaSessionSnapshot pendingSnapshot_;
+  QElapsedTimer pendingClock_;
   bool registered_ = false;
   QString serviceName_;
   QString exportsDirectory_;

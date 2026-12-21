@@ -189,6 +189,13 @@ class GeckoWaylandPageWindow : public QWindow {
   // own yet: retain the last certified New Tab frame (same page, same
   // background) until this one is certified, instead of an empty page.
   void retainNewTabTemplate();
+  // Tab tiling: the frame holds 2-4 pages (documents), and the renderer
+  // seals a frame only when every page in it is one document, so no seal
+  // can come. While on, no readiness fence is armed and a waiting one is
+  // lifted: frames show as they are committed (every tiled page is meant
+  // to be visible). Off again when the window shows one page.
+  void setSealBypass(bool bypass);
+  bool sealBypass() const { return sealBypass_; }
   // New Tab customisation (background, theme, cards) changed: every saved
   // New Tab template is outdated and is never shown again.
   static void invalidateNewTabTemplates();
@@ -214,6 +221,14 @@ class GeckoWaylandPageWindow : public QWindow {
 
   // The last frame presented, in device pixels (devicePixelRatio set).
   QImage presentedFrame() const { return frame_; }
+  // Live glass (slot 0: side panel, 1: window controls strip): the page
+  // pixels under `logical` (window coordinates; empty stops that slot). A
+  // frame presented on the GPU is read back only in that strip, at most ~30
+  // times a second per slot; a CPU frame is cut.
+  static constexpr int kBackdropSampleSlots = 2;
+  void setBackdropSampleRect(int slot, const QRect &logical);
+  // The slot's latest sample and the window area it shows (null: none yet).
+  QImage backdropSample(int slot, QRect *logical) const;
   qreal effectiveScale() const { return devicePixelRatio(); }
   int frameCallbacksSent() const { return frameCallbacksSent_; }
   int framesPresented() const { return framesPresented_; }
@@ -376,6 +391,7 @@ class GeckoWaylandPageWindow : public QWindow {
   void scheduleRepaintNudge();
   static void sendPointerAxis(wl_client *client, quint32 time, quint32 axis, qreal value);
   void liftFence();
+  bool sealBypass_ = false;
   void setContent(Node *node, const QImage &image);
   void releaseContent(const Node *node);
   void clearPresentationStorage();
@@ -536,6 +552,15 @@ class GeckoWaylandPageWindow : public QWindow {
   bool glMode_ = false;
   QString glWhy_;  // why GL presentation is not used, or its last failure
   std::shared_ptr<GeckoWaylandGlPresenter> gl_;
+  // setBackdropSampleRect() per slot (logical), and backdropSample()'s cut
+  // of a CPU frame, kept while frame and area stay.
+  struct BackdropSlot {
+    QRect rect;
+    QImage cache;
+    qint64 cacheFrameKey = 0;
+    QRect cacheArea;
+  };
+  mutable BackdropSlot backdropSlots_[kBackdropSampleSlots];
   // The node whose dma-buf commits are imported (root or its content
   // sub-surface; null until the first eligible dma-buf commit). The rootGpu*
   // members below describe this node's held frame, whichever node it is.

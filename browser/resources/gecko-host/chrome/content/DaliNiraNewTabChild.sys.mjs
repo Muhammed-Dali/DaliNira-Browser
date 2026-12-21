@@ -84,12 +84,13 @@ export class DaliNiraNewTabChild extends JSWindowActorChild {
    if(b?.dataset.dngMore){this.editItem=b.dataset.dngMore;this.editIndex=Number(b.dataset.dngIndex??-1);this.menuWidget=null;}
    if(b?.dataset.dngAdd){this.editItem=null;this.editIndex=-1;this.menuWidget=null;}
    if(b?.id==='shortcut-save'&&!b.disabled)action=shortcut();
-   const openMenuMap={'shortcut-menu-open-tab':'new-tab','shortcut-menu-open-window':'new-window','shortcut-menu-open-incognito':'private-window','shortcut-menu-copy-link':'copy-link'};
+   const openMenuMap={'shortcut-menu-open-tab':'new-tab','shortcut-menu-open-split':'split-tab','shortcut-menu-open-window':'new-window','shortcut-menu-open-incognito':'private-window','shortcut-menu-copy-link':'copy-link'};
    if(b&&openMenuMap[b.id]&&this.editItem){
     action=this.menuWidget?{kind:'widget-open',widget:this.menuWidget,itemId:this.editItem,openIn:openMenuMap[b.id]}:{kind:'speed-dial',itemId:this.editItem,openIn:openMenuMap[b.id]};
    }
    if(b?.id==='shortcut-menu-remove'&&this.editItem&&!this.menuWidget)action={kind:this.source==='custom'?'shortcut-remove':'site-remove',itemId:this.editItem};
    if(b?.id==='shortcut-menu-pin'&&this.editItem&&!this.menuWidget)action={kind:'shortcut-pin',itemId:this.editItem};
+   if((b?.id==='shortcut-menu-scope-here'||b?.id==='shortcut-menu-scope-all')&&this.editItem&&!this.menuWidget)action={kind:'shortcut-scope',itemId:this.editItem,everywhere:b.id==='shortcut-menu-scope-all'};
    if(b?.id==='shortcut-menu-move-left'&&this.editIndex>0&&!this.menuWidget)action={kind:'shortcut-reorder',fromIndex:this.editIndex,toIndex:this.editIndex-1};
    if(b?.id==='shortcut-menu-move-right'&&this.editIndex>=0&&!this.menuWidget)action={kind:'shortcut-reorder',fromIndex:this.editIndex,toIndex:this.editIndex+1};
    if(b?.id==='restore-frequent-sites')action={kind:'sites-restore'};
@@ -101,6 +102,7 @@ export class DaliNiraNewTabChild extends JSWindowActorChild {
    if((b?.id==='gallery-upload'||b?.dataset.galleryUpload==='true')&&!b.disabled)action={kind:'background',op:'pick-gallery'};
    if(b?.dataset.galleryReplace&&!b.disabled)action={kind:'background',op:'replace-gallery',imageId:b.dataset.galleryReplace};
    if(b?.dataset.galleryRemove&&!b.disabled)action={kind:'background',op:'remove-gallery',imageId:b.dataset.galleryRemove};
+   if(b?.dataset.wallpaperGlass==='true')action={kind:'visual',key:'sidePanelWallpaperGlass',value:true};
    if(b?.dataset.themeId)action={kind:'theme-select',themeId:b.dataset.themeId};
    if(b?.dataset.customThemeDelete)action={kind:'custom-theme-delete',themeId:b.dataset.customThemeDelete};
    if(b?.id==='custom-theme-save'){
@@ -156,7 +158,7 @@ export class DaliNiraNewTabChild extends JSWindowActorChild {
   if(e.type==='input'&&t.id==='query'){this.sendAsyncMessage('NewTab:Draft',{draft:t.value});this.scheduleSuggestions(d,t.value);}
   if(e.type==='input'||e.type==='change'){
    // A drag's input events come from pointer moves (not user input): its change commits.
-   const map={'dim':'dim','frequent-panel-opacity':'frequentPanelOpacity','frequent-icon-opacity':'frequentIconOpacity'};
+   const map={'dim':'dim','frequent-panel-opacity':'frequentPanelOpacity','frequent-icon-opacity':'frequentIconOpacity','sidepanel-glass-opacity':'sidePanelOpacity','sidepanel-glass-blur':'sidePanelBlur'};
    if(map[t.id])action={kind:'visual',key:map[t.id],value:Number(t.value)};
   }
   if(action){

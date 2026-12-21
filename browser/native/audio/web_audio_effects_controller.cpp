@@ -538,6 +538,7 @@ WebAudioEffectsController::WebAudioEffectsController(QObject *parent, bool persi
     if (siteProfileIds().contains(profile) && profile != QLatin1String("general"))
       siteProfiles_.insert(siteId, profile);
   }
+  siteWhitelistMode_ = settings.value(QStringLiteral("audioEffects/web/siteWhitelistMode"), false).toBool();
   status_.enabled = enabled_;
   status_.detail = I18n::text(QStringLiteral("audio.status_waiting_media"));
   status_.detailKey = QStringLiteral("audio.status_waiting_media");
@@ -1703,6 +1704,15 @@ void WebAudioEffectsController::resetSiteProfiles() {
   applySiteProfilesNow();
 }
 
+void WebAudioEffectsController::setSiteWhitelistMode(bool enabled) {
+  if (siteWhitelistMode_ == enabled) return;
+  siteWhitelistMode_ = enabled;
+  applySiteProfilesNow();
+  // applySiteProfilesNow() re-syncs native PipeWire only while the master is
+  // on; keep the native params in step in every case.
+  if (!enabled_ && isNativePipeWireActive()) syncNativePipeWireParams();
+}
+
 bool WebAudioEffectsController::addCustomSite(const QString &input) {
   const QString domain = dalinira::audio::audioDomainFromInput(input);
   if (domain.isEmpty() || customSites_.contains(domain) || customSites_.size() >= kMaxCustomSites) return false;
@@ -1719,7 +1729,7 @@ void WebAudioEffectsController::removeCustomSite(const QString &domain) {
     const QUrl url = pageUrl(page);
     // A built-in site's subdomain stays covered by that site's row.
     if (customSiteFor(url) != domain || dalinira::audio::isSupportedAudioPlatform(url)) continue;
-    QJsonObject off = audioConfiguration(false, url);
+    QJsonObject off = audioConfiguration(false, url, page.object);
     off.insert(QStringLiteral("enabled"), false);
     off.insert(QStringLiteral("allowedHost"), QString());
     runInPage(page, dalinira::engine::AudioOperation::Parameters, off, parameterUpdateScript(url));
@@ -1742,6 +1752,15 @@ QString WebAudioEffectsController::siteIdFor(const QUrl &url) const {
   // The user's own row is the more specific one.
   const QString own = customSiteFor(url);
   return own.isEmpty() ? dalinira::audio::audioSiteId(url) : own;
+}
+
+// Whitelist mode: only a site of the profile list (built-in or the user's own)
+// keeps its effects; the DaliNira local player is always allowed. An unlisted
+// site, and an empty URL (nothing audible), bypass.
+QString WebAudioEffectsController::effectiveSiteProfile(const QObject *view, const QUrl &url) const {
+  const QString id = siteIdFor(url);
+  if (siteWhitelistMode_ && id.isEmpty() && authorizedLocalPlayer(view, url).isEmpty()) return QStringLiteral("off");
+  return id.isEmpty() ? QStringLiteral("general") : siteProfile(id);
 }
 
 // Any tab page (EngineView); the local player marks itself.
@@ -1815,7 +1834,7 @@ void WebAudioEffectsController::applyToAllWebViews() {
   }
   prunePages();
   for (const Page &page : std::as_const(pages_))
-    if (page.engine) page.engine->configureAudioBootstrap(audioConfiguration(true, pageUrl(page)),
+    if (page.engine) page.engine->configureAudioBootstrap(audioConfiguration(true, pageUrl(page), page.object),
                                                        authorizedLocalPlayer(page.object, pageUrl(page)));
   if (enabled_ && pendingEqualizerBands_.size() == 1) {
     const int index = *pendingEqualizerBands_.cbegin();
@@ -1899,6 +1918,9 @@ void WebAudioEffectsController::persist() {
     settings.setValue(key + QLatin1String("q"), parametricBands_[index].q);
   }
   settings.setValue(QStringLiteral("audioEffects/web/customSites"), customSites_);
+  settings.setValue(QStringLiteral("audioEffects/web/siteWhitelistMode"), siteWhitelistMode_);
+  // An earlier build kept a separate whitelist; the profile list is the whitelist now.
+  settings.remove(QStringLiteral("audioEffects/web/siteWhitelist"));
   for (const QString &siteId : dalinira::audio::audioSiteIds() + customSites_)
     settings.setValue(QStringLiteral("audioEffects/web/siteProfiles/") + siteId, siteProfile(siteId));
   settings.sync();
@@ -1968,7 +1990,8 @@ QString WebAudioEffectsController::moduleSource(ModuleIndex index) const {
   return module.source;
 }
 
-QJsonObject WebAudioEffectsController::audioConfiguration(bool bootstrap, const QUrl &pageUrl) const {
+QJsonObject WebAudioEffectsController::audioConfiguration(bool bootstrap, const QUrl &pageUrl,
+                                                          const QObject *view) const {
   Q_UNUSED(bootstrap);
   const QJsonObject reverbConfig{
       {QStringLiteral("enabled"), reverbEnabled()},
@@ -2088,7 +2111,7 @@ QJsonObject WebAudioEffectsController::audioConfiguration(bool bootstrap, const 
     config.insert(QStringLiteral("enabled"), false);
     return config;
   }
-  const QString profile = siteProfile(siteIdFor(pageUrl));
+  const QString profile = effectiveSiteProfile(view, pageUrl);
   if (profile == QLatin1String("off")) {
     config.insert(QStringLiteral("enabled"), false);
   } else if (profile != QLatin1String("general")) {
@@ -2496,9 +2519,11 @@ void WebAudioEffectsController::applyToPage(const Page &page) {
   }
   const QPointer<WebAudioEffectsController> guardedController(this);
   const QPointer<QObject> guardedView(object);
-  // An "off" site is still told to bypass, but does not report status.
-  const bool off = siteProfile(siteIdFor(url)) == QLatin1String("off");
-  runInPage(page, dalinira::engine::AudioOperation::Parameters, audioConfiguration(false, url), parameterUpdateScript(url),
+  // An "off" (or, in whitelist mode, unlisted) site is still told to bypass,
+  // but does not report status.
+  const bool off = effectiveSiteProfile(object, url) == QLatin1String("off");
+  runInPage(page, dalinira::engine::AudioOperation::Parameters, audioConfiguration(false, url, object),
+            parameterUpdateScript(url),
             [guardedController, guardedView, off](const QVariant &result) {
     if (!guardedController) return;
     // Engines answer pending scripts with an invalid result when their page
@@ -2535,7 +2560,8 @@ void WebAudioEffectsController::applyEqualizerBandToPage(const Page &page, int i
 
 void WebAudioEffectsController::updateAudioPolicyForPage(const Page &page, const QUrl &url) {
   if (!pageAlive(page)) return;
-  if (page.engine) page.engine->configureAudioBootstrap(audioConfiguration(true, url), authorizedLocalPlayer(page.object, url));
+  if (page.engine) page.engine->configureAudioBootstrap(audioConfiguration(true, url, page.object),
+                                                     authorizedLocalPlayer(page.object, url));
   page.object->setProperty("dalinira-audio-page-url", url);
   if (!isAudioEligibleView(page.object, url)) {
     bootstrapPages_.remove(page.object);
@@ -2547,7 +2573,7 @@ void WebAudioEffectsController::bootstrapPage(const Page &page) {
   if (isNativePipeWireMode()) return;
   if (!pageAlive(page) || bootstrapPages_.contains(page.object)) return;
   if (!isAudioEligibleView(page.object, pageUrl(page))) return;
-  if (siteProfile(siteIdFor(pageUrl(page))) == QLatin1String("off")) return;
+  if (effectiveSiteProfile(page.object, pageUrl(page)) == QLatin1String("off")) return;
   // Output and EQ make the graph; the other modules are optional and a page
   // simply lacks the one that is unavailable.
   if (moduleSource(OutputModule).isEmpty() || moduleSource(EqModule).isEmpty()) {
@@ -2571,7 +2597,7 @@ void WebAudioEffectsController::bootstrapPage(const Page &page) {
   // parameter update.
   const QString bootstrap = injectionScript(authorizedLocalPlayer(page.object, pageUrl(page)), pageUrl(page))
       + QStringLiteral(";\nundefined;");
-  runInPage(page, dalinira::engine::AudioOperation::Bootstrap, audioConfiguration(true, pageUrl(page)), bootstrap, [guardedController, guardedView, key](const QVariant &result) {
+  runInPage(page, dalinira::engine::AudioOperation::Bootstrap, audioConfiguration(true, pageUrl(page), page.object), bootstrap, [guardedController, guardedView, key](const QVariant &result) {
     if (!guardedController) return;
     guardedController->bootstrapPages_.remove(key);
     if (!result.isValid() || result.toMap().isEmpty()) return;  // destroyed page, or no report
@@ -2779,8 +2805,9 @@ dalinira::audio::AudioDspParams WebAudioEffectsController::buildDspParams() cons
   p.limiterGainDb = static_cast<float>(limiterGainDb_);
 
   // Apply per-site profile for the currently audible tab (matching audioConfiguration()).
-  if (!activeAudibleUrl_.isEmpty()) {
-    const QString profile = siteProfile(siteIdFor(activeAudibleUrl_));
+  // In whitelist mode nothing audible (an empty URL) bypasses too.
+  if (!activeAudibleUrl_.isEmpty() || siteWhitelistMode_) {
+    const QString profile = effectiveSiteProfile(activeAudiblePage_.data(), activeAudibleUrl_);
     if (profile == QLatin1String("off")) {
       p.enabled = false;
     } else if (profile != QLatin1String("general")) {

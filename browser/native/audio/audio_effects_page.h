@@ -201,6 +201,7 @@ class AudioEffectsPage final : public QWidget {
   QDial *dialogueDial_ = nullptr;
   QLabel *dialogueValue_ = nullptr;
   QHash<QString, QComboBox *> siteProfileCombos_;
+  QCheckBox *siteWhitelistToggle_ = nullptr;
   std::function<QIcon(const QUrl &)> siteIconProvider_;
   QHash<QString, QLabel *> siteIcons_;
   QHash<QString, QList<QWidget *>> customSiteRows_;

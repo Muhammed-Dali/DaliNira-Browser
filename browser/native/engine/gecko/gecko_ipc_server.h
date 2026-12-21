@@ -97,6 +97,11 @@ class GeckoIpcServer : public QObject {
   bool supportsCookieNotices() const { return authenticated_ && cookieNotices_; }
   bool supportsPrivacyData() const { return authenticated_ && privacyData_; }
   bool supportsCoreFeatures() const { return coreFeatures_; }
+  // containers-v1: create_tab may name a container (Gecko user context);
+  // every tab-created reports the tab's. 0 = no container.
+  bool supportsContainers() const { return containers_; }
+  void disableContainersForTesting() { containers_ = false; }
+  static constexpr int kMaxUserContextId = 65535;
   // Right-click reports for DaliNira's native menus (context-menu-v1).
   bool supportsContextMenu() const { return contextMenu_; }
   // Text fields' edit menu (context-menu-edit-v1): editable reports and
@@ -173,6 +178,8 @@ class GeckoIpcServer : public QObject {
   // session. The tab's window changes with the report.
   void setTabMoveEnabled(bool enabled) { if (!authenticated_) tabMoveRequested_ = enabled; }
   bool supportsTabMove() const { return tabMove_; }
+  // tiling-v1 (needs embedded-display-v1): set_tiling, tile-focus.
+  bool supportsTiling() const { return tiling_; }
   // The move_tab request `requestId` about to be sent: its tab-moved may follow
   // until the host's reply to it.
   void expectMove(const QString &requestId, const QString &tabId, const QString &windowId);
@@ -273,6 +280,7 @@ class GeckoIpcServer : public QObject {
   };
   QHash<QString, MoveExpectation> moves_;  // move_tab request id -> its move
   bool tabMove_ = false;
+  bool tiling_ = false;
   bool tabMoveRequested_ = false;
   QString primaryWindowId_;
   int issuedWindows_ = 0;
@@ -303,6 +311,7 @@ class GeckoIpcServer : public QObject {
   int helloTimeoutMs_ = 10000;
   bool internalDocuments_ = false;
   bool coreFeatures_ = false;
+  bool containers_ = false;
   bool contextMenu_ = false;
   bool contextMenuEdit_ = false;
   bool fullscreen_ = false;

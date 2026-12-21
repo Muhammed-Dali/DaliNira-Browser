@@ -56,6 +56,10 @@ class EngineView : public QWidget {
   virtual QString title() const { return QString(); }
   virtual QString documentId() const { return QString(); }
   virtual bool isPrivateBrowsing() const { return false; }
+  // The tab's container (separate cookies and site data); 0 = none. Set
+  // before the page exists; a live tab never changes container.
+  virtual void setContainerId(int id) { Q_UNUSED(id); }
+  virtual int containerId() const { return 0; }
   virtual bool isLoading() const { return false; }
   virtual QIcon icon() const { return QIcon(); }
 
@@ -187,6 +191,21 @@ class EngineView : public QWidget {
   // A small preview of the visible page, at most maxWidth device pixels wide
   // (the tab hover card). Default: the snapshot, scaled down.
   virtual void requestThumbnail(int maxWidth, std::function<void(const QImage &)> callback);
+  // Live glass: the page pixels under `rect` (this view's coordinates; empty
+  // stops that slot) and the area the slot's latest sample shows. One slot
+  // per glass surface (kSidePanelBackdropSlot, kWindowControlsBackdropSlot),
+  // so both are read at once. Default: none (the wallpaper backdrop stays).
+  static constexpr int kSidePanelBackdropSlot = 0;
+  static constexpr int kWindowControlsBackdropSlot = 1;
+  virtual void setBackdropSampleRect(int slot, const QRect &rect) {
+    Q_UNUSED(slot);
+    Q_UNUSED(rect);
+  }
+  virtual QImage backdropSample(int slot, QRect *rect) const {
+    Q_UNUSED(slot);
+    if (rect) *rect = QRect();
+    return {};
+  }
 
   // The tab menu's "Mute site" for engines that can mute a page's sound.
   virtual bool supportsAudioMute() const { return false; }
@@ -237,6 +256,11 @@ class EngineView : public QWidget {
   // The page entered (true) or left (false) element fullscreen; the browser
   // window follows.
   void fullScreenRequested(bool on);
+  // The page asked to print (window.print(), a PDF viewer's print button).
+  void printRequested();
+  // A PDF the page's viewer saved (its download button), as a file DaliNira
+  // moves to the downloads folder.
+  void pdfSaveRequested(const QString &exportedFile, const QString &suggestedName);
   // Pointer motion over the page, in global Qt coordinates, from engines whose
   // page is a separate native window that hides pointer moves from Qt
   // (the embedded Gecko host window). Event-driven: one per real pointer move.

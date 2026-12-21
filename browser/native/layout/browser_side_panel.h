@@ -1,13 +1,17 @@
 #pragma once
 
 #include <QWidget>
+class QMenu;
 #include <QColor>
 #include <QIcon>
+#include <QImage>
 #include <QPixmap>
 #include <QPointer>
 #include <QStringList>
 #include <QUuid>
 #include <QVector>
+#include <functional>
+#include "live_glass.h"
 #include "side_panel_quick_access_widget.h"
 #include "side_panel_bookmarks_widget.h"
 
@@ -45,7 +49,10 @@ struct SidePanelTabInfo {
   bool sleeping = false;  // released or frozen by tab sleep (both engines)
   bool hidden = false;  // A saved quick-access row already presents this live tab.
   bool pinned = false;  // shown in the pinned grid, not as a row
+  bool workspaceHidden = false;  // another workspace's tab (also hidden)
   QUuid groupId;        // the tab's group (folder); null: none
+  QColor containerColor;  // the tab's container (a bar at the row's left edge); invalid: none
+  QString containerName;
 };
 
 // A tab group as the panel shows it: a folder header over its tabs.
@@ -54,6 +61,15 @@ struct SidePanelGroupInfo {
   QString name;
   QColor color;
   bool collapsed = false;
+};
+
+// A workspace as the panel's bottom row shows it: a round button.
+struct SidePanelWorkspaceInfo {
+  QUuid id;
+  QString icon;  // the workspace's icon, or its name's first letter
+  QString name;
+  QColor color;
+  bool active = false;
 };
 
 class BrowserSidePanel : public QWidget {
@@ -67,6 +83,9 @@ class BrowserSidePanel : public QWidget {
   // With folders: a header row before each run of tabs of one group in
   // `groups`. Header rows never change the tab indices the panel reports.
   void setTabs(const QVector<SidePanelTabInfo> &tabs, int activeIndex, const QVector<SidePanelGroupInfo> &groups);
+  // The workspace row in the bottom tools row; an empty list hides it
+  // (workspaces off).
+  void setWorkspaces(const QList<SidePanelWorkspaceInfo> &workspaces);
   // The list row of a tab and back; -1 for a header row or no such tab.
   int tabIndexForRow(int row) const;
   int rowForTabIndex(int tabIndex) const;
@@ -109,7 +128,32 @@ class BrowserSidePanel : public QWidget {
   // and the page area it continues from.
   void setNewTabBackdrop(const NewTabBackdrop &backdrop);
   const NewTabBackdrop &newTabBackdrop() const { return backdrop_; }
+  // Configured New Tab wallpaper snapshot used when Wallpaper Glass mode is on.
+  void setWallpaperBackdrop(const NewTabBackdrop &backdrop);
+  const NewTabBackdrop &wallpaperBackdrop() const { return wallpaperBackdrop_; }
   void setBackdropPageArea(QWidget *pageArea) { pageArea_ = pageArea; }
+  // Live glass (see LiveGlass): the page under the panel while the glass is
+  // on and the panel shown; where none lies under it the wallpaper stays.
+  using LiveBackdropSource = dalinira::layout::LiveGlass::Source;
+  void setLiveBackdropSource(LiveBackdropSource source);
+  bool hasLiveBackdrop() const;
+  // One poll now (tests; the timer calls it otherwise).
+  void pollLiveBackdrop();
+  // Whether the glass look is on (translucent or Wallpaper Glass): the
+  // window controls strip follows it.
+  bool isGlassEnabled() const { return translucentEnabled_ || wallpaperGlassEnabled_; }
+  // Translucent frosted-glass appearance (theme- and wallpaper-sensitive).
+  void setTranslucentEnabled(bool enabled);
+  bool isTranslucentEnabled() const { return translucentEnabled_; }
+  void setWallpaperGlassEnabled(bool enabled);
+  bool isWallpaperGlassEnabled() const { return wallpaperGlassEnabled_; }
+  void setOpacityPercent(int percent);
+  int opacityPercent() const { return opacityPercent_; }
+  void setBlurPercent(int percent);
+  int blurPercent() const { return blurPercent_; }
+  // Handles a tab released outside the side panel (returns true when handled
+  // or suppressed so the panel does not detach into a new window).
+  void setPageDropHandler(std::function<bool(int tabIndex, QPoint globalPosition)> handler);
 
  protected:
   bool eventFilter(QObject *watched, QEvent *event) override;
@@ -118,12 +162,16 @@ class BrowserSidePanel : public QWidget {
   void paintEvent(QPaintEvent *event) override;
 
  signals:
+  // The glass switches, opacity or blur changed (the controls strip follows).
+  void glassAppearanceChanged();
   void tabSelected(int index);
   void tabCloseRequested(int index);
   // Right-click on a tab: the window shows its shared tab context menu.
   void tabContextMenuRequested(int index, QPoint globalPosition);
   // A tab is being dragged inside or out of the panel (auto-hide holds).
   void tabDragActiveChanged(bool active);
+  // Pointer position during a manual tab drag from the side panel.
+  void tabDragMoved(int index, QPoint globalPosition);
   // The pointer rests on a tab row (shown after a short delay, as on the
   // horizontal tab strip) / left it: the window shows the same hover card
   // (title, site, state, memory) for the tab at `index`.
@@ -141,12 +189,17 @@ class BrowserSidePanel : public QWidget {
   void tabDetachRequested(int index, QPoint globalPosition);
   void tabTransferRequested(BrowserSidePanel *source, int sourceIndex, int targetIndex);
   void newTabRequested();
+  void newTabContextMenuRequested(QPoint globalPosition);
   void bookmarksRequested();
   void quickAccessActivated(const QUrl &url);
   void bookmarkActivated(const QUrl &url, bool newTab);
   void quickAccessRemoveRequested(const QUrl &url);
+  void quickAccessMenuAboutToShow(const QUrl &url, QMenu *menu);
   void historyRequested();
   void settingsRequested();
+  void workspaceActivated(const QUuid &id);
+  void workspaceContextMenuRequested(const QUuid &id, QPoint globalPosition);
+  void newWorkspaceRequested();
   // The pin toggle was clicked (the window flips the shared preference).
   void pinToggleRequested();
 
@@ -180,10 +233,19 @@ class BrowserSidePanel : public QWidget {
   QToolButton *pinButton_ = nullptr;
   QList<QWidget *> chromeControls_;
   bool pinned_ = false;
+  bool translucentEnabled_ = false;
+  bool wallpaperGlassEnabled_ = false;
+  int opacityPercent_ = 45;
+  int blurPercent_ = 45;
   NewTabBackdrop backdrop_;
+  NewTabBackdrop wallpaperBackdrop_;
   QPointer<QWidget> pageArea_;
   QPixmap backdropCache_;
   QString backdropCacheKey_;
+  QImage wallpaperSource_;       // the decoded wallpaper file
+  QString wallpaperSourcePath_;  // which file wallpaperSource_ holds
+  QSize wallpaperSourceSize_;    // the size it was decoded at
+  dalinira::layout::LiveGlass *liveGlass_ = nullptr;
   bool onRight_ = false;
   QLabel *tabsHeader_ = nullptr;
   QToolButton *newTabButton_ = nullptr;
@@ -196,6 +258,10 @@ class BrowserSidePanel : public QWidget {
   QToolButton *bookmarksButton_ = nullptr;
   QToolButton *historyButton_ = nullptr;
   QToolButton *settingsButton_ = nullptr;
+  QWidget *workspacesRow_ = nullptr;
+  QToolButton *newWorkspaceButton_ = nullptr;
+  QList<QToolButton *> workspaceButtons_;
+  void styleWorkspaceButton(QToolButton *button) const;
 
   int activeIndex_ = -1;
   bool updating_ = false;
@@ -214,6 +280,7 @@ class BrowserSidePanel : public QWidget {
     int remainingMs = -1;
   };
   HoverResume hoverResume_;
+  std::function<bool(int, QPoint)> pageDropHandler_;
 };
 
 } // namespace dalinira::layout

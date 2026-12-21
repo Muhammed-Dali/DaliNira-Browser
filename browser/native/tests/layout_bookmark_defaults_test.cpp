@@ -17,8 +17,9 @@
 using namespace dalinira::layout;
 #define CHECK(c) do { if (!(c)) { std::cerr << "Failed at " << __LINE__ << ": " << #c << '\n'; return 1; } } while (false)
 static const QString modeKey = QStringLiteral("browser/bookmarkBarVisibility");
+// The Settings cards (auto-hide is a box below them, not a card).
 static const QList<BrowserLayoutMode> layouts{BrowserLayoutMode::Classic, BrowserLayoutMode::VerticalTabsLeft,
-    BrowserLayoutMode::VerticalTabsRight, BrowserLayoutMode::FloatingSidebar};
+    BrowserLayoutMode::VerticalTabsRight};
 static const QList<BookmarkBarMode> modes{BookmarkBarMode::NewTabOnly, BookmarkBarMode::AlwaysShow,
     BookmarkBarMode::AutoHideFloating, BookmarkBarMode::Never};
 static void settle() { for (int i=0; i<5; ++i) QApplication::processEvents(); }

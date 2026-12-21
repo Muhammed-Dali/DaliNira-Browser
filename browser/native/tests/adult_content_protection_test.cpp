@@ -1,7 +1,10 @@
 #include <cassert>
+#include <cstdlib>
 #include <iostream>
 #include <QApplication>
+#include <QDir>
 #include <QFile>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QUrl>
 
@@ -9,10 +12,21 @@
 #include "browser_window.h"
 #include "recording_engine_backend.h"
 #include "core/compact_domain_table.h"
+#include "core/privacy_defaults.h"
+#include "onboarding/onboarding_manager.h"
 #include "core/browser_profile_service.h"
 #include "core/site_protection_service.h"
 #include "newtab/new_tab_html.h"
 #include "newtab/new_tab_scheme.h"
+
+// A failed check ends the test with a message and exit status 1, never
+// abort(): no core dump in the journal. (After every include: <cassert>
+// redefines assert each time it is included.)
+#undef assert
+#define assert(expr)                                                                     \
+  ((expr) ? void(0)                                                                      \
+          : (void(std::cerr << "[FAIL] " << __FILE__ << ":" << __LINE__ << ": " #expr "\n"), \
+             std::_Exit(1)))
 
 using dalinira::core::AdultContentProtectionService;
 using dalinira::core::CompactDomainTable;
@@ -190,12 +204,95 @@ int main(int argc, char *argv[]) {
   // -------------------------------------------------------------
   // Test K: Setting Persistence in BrowserProfileService
   // -------------------------------------------------------------
+  // -------------------------------------------------------------
+  // Test K0: off for new installs, kept on for profiles used before
+  // -------------------------------------------------------------
+  {
+    const QString markerKey = QStringLiteral("privacy/adultContentProtectionDefaultChecked");
+    const auto stored = [](const QString &dir, const QString &key) {
+      return QSettings(dir + QStringLiteral("/browser-preferences.ini"), QSettings::IniFormat).value(key);
+    };
+    const auto writeFile = [](const QString &path, const QByteArray &bytes) {
+      QFile f(path);
+      assert(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+      f.write(bytes);
+    };
+    {  // A brand-new (empty) profile starts off; the one-time check is recorded.
+      QTemporaryDir fresh;
+      BrowserProfileService profile(fresh.path(), nullptr, nullptr, false);
+      assert(profile.isAdultContentProtectionEnabled() == false);
+      assert(stored(fresh.path(), markerKey).toBool());
+      assert(!stored(fresh.path(), dalinira::privacy::adultContentProtectionKey()).isValid());
+    }
+    {  // A profile whose folder did not exist yet is new as well.
+      QTemporaryDir parent;
+      const QString path = parent.filePath(QStringLiteral("profile"));
+      BrowserProfileService profile(path, nullptr, nullptr, false);
+      assert(profile.isAdultContentProtectionEnabled() == false);
+    }
+    {  // What start-up writes before the profile exists says nothing: new.
+      QTemporaryDir startup;
+      QDir(startup.path()).mkpath(QStringLiteral("gecko"));
+      writeFile(startup.filePath(QStringLiteral("browser-preferences.ini")), "[engineSettings]\nowner=gecko\n");
+      BrowserProfileService profile(startup.path(), nullptr, nullptr, false);
+      assert(profile.isAdultContentProtectionEnabled() == false);
+    }
+    for (const char *trace : {"tracker-stats.json", "site-protection.ini"}) {
+      // A previous start's own files, the default never stored: stays on, stored on.
+      QTemporaryDir used;
+      writeFile(used.filePath(QLatin1String(trace)), QByteArray(trace).endsWith(".json") ? "{}" : "[protection]\n");
+      BrowserProfileService profile(used.path(), nullptr, nullptr, false);
+      assert(profile.isAdultContentProtectionEnabled() == true);
+      assert(stored(used.path(), dalinira::privacy::adultContentProtectionKey()).toBool());
+    }
+    {  // The installation finished its first-run setup before: stays on.
+      auto &onboarding = dalinira::onboarding::OnboardingManager::instance();
+      onboarding.setOnboardingCompleted(true);
+      QTemporaryDir installed;
+      BrowserProfileService profile(installed.path(), nullptr, nullptr, false);
+      onboarding.setOnboardingCompleted(false);
+      assert(profile.isAdultContentProtectionEnabled() == true);
+    }
+    {  // Used before with the protection turned off: stays off.
+      QTemporaryDir off;
+      writeFile(off.filePath(QStringLiteral("browser-preferences.ini")), "[privacy]\nadultContentProtection=false\n");
+      BrowserProfileService profile(off.path(), nullptr, nullptr, false);
+      assert(profile.isAdultContentProtectionEnabled() == false);
+    }
+    {  // New install, later files: the check ran once and does not turn it on.
+      QTemporaryDir later;
+      { BrowserProfileService first(later.path(), nullptr, nullptr, false); }
+      writeFile(later.filePath(QStringLiteral("tracker-stats.json")), "{}");
+      BrowserProfileService second(later.path(), nullptr, nullptr, false);
+      assert(second.isAdultContentProtectionEnabled() == false);
+    }
+    {  // Turned off after the check: a restart keeps it off.
+      QTemporaryDir used;
+      writeFile(used.filePath(QStringLiteral("tracker-stats.json")), "{}");
+      {
+        BrowserProfileService first(used.path(), nullptr, nullptr, false);
+        assert(first.isAdultContentProtectionEnabled());
+        first.setAdultContentProtectionEnabled(false);
+      }
+      BrowserProfileService second(used.path(), nullptr, nullptr, false);
+      assert(second.isAdultContentProtectionEnabled() == false);
+    }
+    {  // A private window's temporary profile runs no check and stores nothing.
+      QTemporaryDir privateDir;
+      writeFile(privateDir.filePath(QStringLiteral("tracker-stats.json")), "{}");
+      BrowserProfileService privateProfile(privateDir.path(), nullptr, nullptr, true);
+      assert(privateProfile.isAdultContentProtectionEnabled() == false);
+      assert(!stored(privateDir.path(), markerKey).isValid());
+    }
+    std::cout << "  [PASS] K0: off for new installs, kept on for profiles used before\n";
+  }
+
   QTemporaryDir tempProfileDir;
   assert(tempProfileDir.isValid());
   {
-    // Instance 1: check default is true, set to false
+    // Instance 1: a new profile starts off; turning it off again is stored.
     BrowserProfileService profileService(tempProfileDir.path(), nullptr, nullptr, false);
-    assert(profileService.isAdultContentProtectionEnabled() == true);
+    assert(profileService.isAdultContentProtectionEnabled() == false);
 
     profileService.setAdultContentProtectionEnabled(false);
     assert(profileService.isAdultContentProtectionEnabled() == false);
@@ -224,7 +321,7 @@ int main(int argc, char *argv[]) {
     using dalinira::core::AdultContentProtectionService;
     QTemporaryDir switchDir;
     BrowserProfileService profileService(switchDir.path(), nullptr, nullptr, false);
-    assert(AdultContentProtectionService::protectionEnabled());  // nothing stored: on
+    assert(!AdultContentProtectionService::protectionEnabled());  // new profile: off
     profileService.setAdultContentProtectionEnabled(false);
     assert(!AdultContentProtectionService::protectionEnabled());
     profileService.setAdultContentProtectionEnabled(true);
@@ -236,8 +333,8 @@ int main(int argc, char *argv[]) {
       assert(AdultContentProtectionService::protectionEnabled());  // a private store is not the user's
     }
     QFile::remove(switchDir.filePath(QStringLiteral("browser-preferences.ini")));
-    assert(AdultContentProtectionService::protectionEnabled());  // missing: on
-    std::cout << "  [PASS] K2: the Settings switch reaches the engine-side reader; missing means on\n";
+    assert(!AdultContentProtectionService::protectionEnabled());  // missing: the default, off
+    std::cout << "  [PASS] K2: the Settings switch reaches the engine-side reader; missing means the default (off)\n";
   }
 
   // -------------------------------------------------------------

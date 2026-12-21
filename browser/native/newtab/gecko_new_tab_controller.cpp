@@ -11,6 +11,7 @@
 #include "engine/gecko/gecko_session.h"
 #include "i18n/i18n.h"
 #include "layout/browser_layout.h"
+#include "layout/browser_layout_controller.h"
 #include "layout/theme_catalog.h"
 #include "newtab/new_tab_asset_resolver.h"
 #include "newtab/new_tab_background_store.h"
@@ -18,6 +19,7 @@
 #include "newtab/new_tab_scheme.h"
 #include "newtab/new_tab_shortcuts.h"
 #include "settings/settings_page.h"
+#include "tiling/tiling_settings.h"
 #include <QApplication>
 #include <QBuffer>
 #include <QClipboard>
@@ -76,7 +78,13 @@ QJsonObject defaults() {
   return {{"theme", "plain"},
           {"appTheme", "system"},
           {"resolvedAppTheme", "dark"},
+          // Derived, never stored: the window strip is revealed over the page
+          // outside the classic layout (see browser_layout_controller).
+          {"chromeOverlay", false},
           {"activeThemeId", "default"},
+          {"sidePanelWallpaperGlass", false},
+          {"sidePanelOpacity", dalinira::layout::kDefaultSidePanelOpacity},
+          {"sidePanelBlur", dalinira::layout::kDefaultSidePanelBlur},
           {"backgroundSource", "builtin"},
           {"customColor", "#1e3a5f"},
           {"backgroundFit", "cover"},
@@ -194,10 +202,13 @@ bool validVisual(const QString &key, const QJsonValue &value) {
   const auto base = defaults().value(key);
   if (base.isBool())
     return value.isBool();
-  if (base.isDouble())
+  if (base.isDouble()) {
+    const int maxVal = key == QLatin1String("dim")
+        ? 80
+        : (key == QLatin1String("sidePanelOpacity") ? dalinira::layout::kMaxSidePanelOpacity : 100);
     return value.isDouble() && value.toDouble() == value.toInt(-1) &&
-           value.toInt() >= 0 &&
-           value.toInt() <= (key == QLatin1String("dim") ? 80 : 100);
+           value.toInt() >= 0 && value.toInt() <= maxVal;
+  }
   const QHash<QString, QStringList> choices{
       {"theme", {"plain", "flow"}},
       {"appTheme", {"system", "light", "dark"}},
@@ -322,6 +333,10 @@ GeckoNewTabController::GeckoNewTabController(
           [this] { refresh(true); });
   connect(view, &dalinira::engine::GeckoEngineView::internalAction, this,
           [this](const QJsonObject &event) { action(event); });
+  // The split-tab entry follows the Tab tiling setting.
+  connect(&dalinira::tiling::TilingSettings::instance(),
+          &dalinira::tiling::TilingSettings::enabledChanged, this,
+          [this](bool) { scheduleRefresh(); });
   if (profile_) {
     connect(profile_, &BrowserProfileService::searchEngineChanged, this,
             [this] { scheduleRefresh(); });
@@ -414,6 +429,10 @@ QString GeckoNewTabController::faviconData(const QUrl &url, int maxBytes) {
   iconMemo_.insert(key, {icon.cacheKey(), data});
   return data;
 }
+QUuid GeckoNewTabController::activeWorkspace() const {
+  return window_ && window_->workspacesActive() ? window_->activeWorkspace() : QUuid();
+}
+
 void GeckoNewTabController::setWindow(BrowserWindow *window) {
   window_ = window;
 }
@@ -429,7 +448,11 @@ QJsonObject GeckoNewTabController::currentVisualState() {
   for (auto i = visual.begin(); i != visual.end(); ++i) {
     if (i.key() == QLatin1String("appTheme") ||
         i.key() == QLatin1String("resolvedAppTheme") ||
-        i.key() == QLatin1String("activeThemeId"))
+        i.key() == QLatin1String("chromeOverlay") ||
+        i.key() == QLatin1String("activeThemeId") ||
+        i.key() == QLatin1String("sidePanelWallpaperGlass") ||
+        i.key() == QLatin1String("sidePanelOpacity") ||
+        i.key() == QLatin1String("sidePanelBlur"))
       continue;
     QVariant stored = settings.value(visualPath(i.key()));
     // Values this New Tab kept under its own key before they were shared.
@@ -447,6 +470,15 @@ QJsonObject GeckoNewTabController::currentVisualState() {
                     : QStringLiteral("dark"));
   visual.insert(QStringLiteral("activeThemeId"),
                 dalinira::theme::activeThemeId());
+  visual.insert(QStringLiteral("sidePanelWallpaperGlass"),
+                dalinira::layout::sidePanelWallpaperGlassEnabled());
+  visual.insert(QStringLiteral("sidePanelOpacity"),
+                dalinira::layout::sidePanelOpacity());
+  visual.insert(QStringLiteral("sidePanelBlur"),
+                dalinira::layout::sidePanelBlur());
+  visual.insert(QStringLiteral("chromeOverlay"),
+                dalinira::layout::currentLayoutMode() !=
+                    dalinira::layout::BrowserLayoutMode::Classic);
   return visual;
 }
 QList<BrowserHistoryEntry> GeckoNewTabController::recentVisitedWidgetEntries(
@@ -586,8 +618,10 @@ void GeckoNewTabController::refresh(bool document) {
   QJsonArray items;
   QHash<QString, QUrl> mapping;
   QHash<QString, QString> names;
+  const QUuid workspace = activeWorkspace();
   const auto add = [&](const QString &name, const QUrl &url,
-                       bool pinned = false) {
+                       bool pinned = false,
+                       const QJsonObject *stored = nullptr) {
     if (items.size() >= maxShortcuts || !web(url))
       return;
     const QString id = itemId(url);
@@ -601,6 +635,10 @@ void GeckoNewTabController::refresh(bool document) {
                      {"url", url.toString(QUrl::FullyEncoded)}};
     if (pinned)
       item.insert("pinned", true);
+    // A stored shortcut (pinned or custom) can be scoped to the workspace.
+    if (stored && !workspace.isNull())
+      item.insert("everywhere",
+                  dalinira::newtab::shortcuts::entryWorkspaces(*stored).isEmpty());
     const QString icon = faviconData(url, kIconBytes);
     if (!icon.isEmpty())
       item.insert("icon", icon);
@@ -618,18 +656,24 @@ void GeckoNewTabController::refresh(bool document) {
                  .toByteArray())
              .array()) {
       const auto o = item.toObject();
-      add(o.value("name").toString(), QUrl(o.value("url").toString()), false);
+      if (dalinira::newtab::shortcuts::shownInWorkspace(o, workspace))
+        add(o.value("name").toString(), QUrl(o.value("url").toString()), false,
+            &o);
     }
   } else {
     // Pinned shortcuts appear first and are never overwritten by automatic
     // suggestions.
     for (const auto &item : dalinira::newtab::shortcuts::loadPinned()) {
       const auto o = item.toObject();
-      add(o.value("name").toString(), QUrl(o.value("url").toString()), true);
+      if (dalinira::newtab::shortcuts::shownInWorkspace(o, workspace))
+        add(o.value("name").toString(), QUrl(o.value("url").toString()), true,
+            &o);
     }
     if (profile_ && source == QLatin1String("bookmarks")) {
-      for (const auto &item :
-           profile_->quickAccessItems(QStringLiteral("gecko")))
+      // The saved sites of this window's workspace, as in its pinned grid.
+      const auto saved = window_ ? window_->savedSitesHere()
+                                 : profile_->quickAccessItems(QStringLiteral("gecko"));
+      for (const auto &item : saved)
         add(item.title.isEmpty() ? item.url.host() : item.title, item.url,
             false);
     } else if (profile_) {
@@ -713,6 +757,8 @@ void GeckoNewTabController::refresh(bool document) {
       {"themes", themesPayload},
       {"suggestions", suggestionsEnabled()},
       {"suggestionsAllowed", suggestionsAllowed()},
+      // "Open link in split tab" in the shortcut and widget menus.
+      {"splitTab", window_ && window_->canOpenInNewTile(view_.data())},
       {"removeLabel",
        I18n::text(QStringLiteral("newtab.delete_search_history_item"))
            .left(180)},
@@ -887,6 +933,8 @@ void GeckoNewTabController::action(const QJsonObject &event) {
     keys << "itemId";
   else if (kind == QLatin1String("shortcut-reorder"))
     keys << "fromIndex" << "toIndex";
+  else if (kind == QLatin1String("shortcut-scope"))
+    keys << "itemId" << "everywhere";
   else if (kind == QLatin1String("widget-open")) {
     keys << "widget" << "itemId";
     if (a.contains(QStringLiteral("openIn")))
@@ -1053,7 +1101,7 @@ void GeckoNewTabController::action(const QJsonObject &event) {
       static const QStringList kAllowedTargets{
           QStringLiteral("new-tab"), QStringLiteral("new-tab-active"),
           QStringLiteral("new-window"), QStringLiteral("private-window"),
-          QStringLiteral("copy-link")};
+          QStringLiteral("copy-link"), QStringLiteral("split-tab")};
       if (!kAllowedTargets.contains(openIn))
         return;
       effect = {{"kind", "preference"}};
@@ -1076,7 +1124,7 @@ void GeckoNewTabController::action(const QJsonObject &event) {
       static const QStringList kAllowedTargets{
           QStringLiteral("new-tab"), QStringLiteral("new-tab-active"),
           QStringLiteral("new-window"), QStringLiteral("private-window"),
-          QStringLiteral("copy-link")};
+          QStringLiteral("copy-link"), QStringLiteral("split-tab")};
       if (!kAllowedTargets.contains(openIn))
         return;
       effect = {{"kind", "preference"}};
@@ -1092,11 +1140,12 @@ void GeckoNewTabController::action(const QJsonObject &event) {
       return;
     const QString title = itemNames_.value(itemIdStr, url.host());
     effect = {{"kind", "preference"}};
-    apply = [title, url] {
+    const QUuid workspace = activeWorkspace();
+    apply = [title, url, workspace] {
       if (dalinira::newtab::shortcuts::isPinned(url))
         dalinira::newtab::shortcuts::unpin(url);
       else
-        dalinira::newtab::shortcuts::pin(title, url);
+        dalinira::newtab::shortcuts::pin(title, url, workspace);
     };
   } else if (kind == QLatin1String("shortcut-reorder")) {
     const qint64 from = integer("fromIndex", 9);
@@ -1105,14 +1154,27 @@ void GeckoNewTabController::action(const QJsonObject &event) {
       return;
     const QString source = state_.value("source").toString();
     effect = {{"kind", "preference"}};
-    apply = [source, from, to] {
+    // The page's indices count the shortcuts this workspace shows.
+    const QUuid workspace = activeWorkspace();
+    apply = [source, from, to, workspace] {
       if (source == QLatin1String("custom")) {
-        dalinira::newtab::shortcuts::reorder(static_cast<int>(from),
-                                             static_cast<int>(to));
+        dalinira::newtab::shortcuts::reorderVisible(static_cast<int>(from),
+                                                    static_cast<int>(to), workspace);
       } else {
-        dalinira::newtab::shortcuts::reorderPinned(static_cast<int>(from),
-                                                   static_cast<int>(to));
+        dalinira::newtab::shortcuts::reorderPinnedVisible(
+            static_cast<int>(from), static_cast<int>(to), workspace);
       }
+    };
+  } else if (kind == QLatin1String("shortcut-scope")) {
+    // "Yalnızca bu alanda göster" / "Tüm alanlarda göster".
+    const QUuid workspace = activeWorkspace();
+    const QUrl url = items_.value(a.value("itemId").toString());
+    if (workspace.isNull() || !web(url) || !a.value("everywhere").isBool())
+      return;
+    const bool everywhere = a.value("everywhere").toBool();
+    effect = {{"kind", "preference"}};
+    apply = [url, everywhere, workspace] {
+      dalinira::newtab::shortcuts::setScope(url, everywhere, workspace);
     };
   } else if (kind == QLatin1String("open-home-settings")) {
     effect = {{"kind", "preference"}};
@@ -1132,7 +1194,11 @@ void GeckoNewTabController::action(const QJsonObject &event) {
       for (auto it = def.begin(); it != def.end(); ++it) {
         if (it.key() == QLatin1String("appTheme") ||
             it.key() == QLatin1String("resolvedAppTheme") ||
-            it.key() == QLatin1String("activeThemeId"))
+            it.key() == QLatin1String("chromeOverlay") ||
+            it.key() == QLatin1String("activeThemeId") ||
+            it.key() == QLatin1String("sidePanelWallpaperGlass") ||
+            it.key() == QLatin1String("sidePanelOpacity") ||
+            it.key() == QLatin1String("sidePanelBlur"))
           continue;
         s.setValue(visualPath(it.key()), it.value().toVariant());
       }
@@ -1141,6 +1207,9 @@ void GeckoNewTabController::action(const QJsonObject &event) {
       s.setValue(QStringLiteral("ui_gecko/browser/cards"), false);
       s.sync();
       dalinira::theme::setActiveThemeId(QStringLiteral("default"));
+      BrowserWindow::applySidePanelWallpaperGlassToAllWindows(false);
+      BrowserWindow::applySidePanelOpacityToAllWindows(dalinira::layout::kDefaultSidePanelOpacity);
+      BrowserWindow::applySidePanelBlurToAllWindows(dalinira::layout::kDefaultSidePanelBlur);
       BrowserWindow::applyAppearanceToAllWindows(
           dalinira::layout::appearanceThemeToString(
               dalinira::layout::currentAppearanceTheme()));
@@ -1155,6 +1224,7 @@ void GeckoNewTabController::action(const QJsonObject &event) {
     apply = [themeId] {
       if (dalinira::theme::setActiveThemeId(themeId)) {
         BrowserWindow::takeOffFirefoxTheme();
+        BrowserWindow::applySidePanelWallpaperGlassToAllWindows(false);
         BrowserWindow::applyAppearanceToAllWindows(
             dalinira::layout::appearanceThemeToString(
                 dalinira::layout::currentAppearanceTheme()));
@@ -1181,6 +1251,7 @@ void GeckoNewTabController::action(const QJsonObject &event) {
       if (!savedId.isEmpty()) {
         dalinira::theme::setActiveThemeId(savedId);
         BrowserWindow::takeOffFirefoxTheme();
+        BrowserWindow::applySidePanelWallpaperGlassToAllWindows(false);
         BrowserWindow::applyAppearanceToAllWindows(
             dalinira::layout::appearanceThemeToString(
                 dalinira::layout::currentAppearanceTheme()));
@@ -1293,8 +1364,7 @@ void GeckoNewTabController::action(const QJsonObject &event) {
       if (kind != QLatin1String("shortcut-add") && u == original) {
         found = true;
         if (kind == QLatin1String("shortcut-edit"))
-          entries.append(QJsonObject{
-              {"name", name}, {"url", target.toString(QUrl::FullyEncoded)}});
+          entries.append(dalinira::newtab::shortcuts::cleanEntry(name, target, o));
         continue;
       }
       if (kind != QLatin1String("shortcut-remove") && u == target)
@@ -1304,8 +1374,10 @@ void GeckoNewTabController::action(const QJsonObject &event) {
     if (kind == QLatin1String("shortcut-add")) {
       if (entries.size() >= 10)
         return;
-      entries.append(QJsonObject{{"name", name},
-                                 {"url", target.toString(QUrl::FullyEncoded)}});
+      QJsonObject added{{"name", name},
+                        {"url", target.toString(QUrl::FullyEncoded)}};
+      dalinira::newtab::shortcuts::tagForWorkspace(added, activeWorkspace());
+      entries.append(added);
     } else if (!found)
       return;
     const QByteArray serialized =
@@ -1318,7 +1390,7 @@ void GeckoNewTabController::action(const QJsonObject &event) {
     };
   } else if (kind == QLatin1String("visual")) {
     const QString key = a.value("key").toString();
-    if (key == QLatin1String("resolvedAppTheme") ||
+    if (key == QLatin1String("resolvedAppTheme") || key == QLatin1String("chromeOverlay") ||
         key == QLatin1String("activeThemeId") || !defaults().contains(key) ||
         !validVisual(key, a.value("value")))
       return;
@@ -1350,6 +1422,18 @@ void GeckoNewTabController::action(const QJsonObject &event) {
         BrowserWindow::applyAppearanceToAllWindows(themeStr);
         return;
       }
+      if (key == QLatin1String("sidePanelWallpaperGlass")) {
+        BrowserWindow::applySidePanelWallpaperGlassToAllWindows(value.toBool());
+        return;
+      }
+      if (key == QLatin1String("sidePanelOpacity")) {
+        BrowserWindow::applySidePanelOpacityToAllWindows(value.toInt());
+        return;
+      }
+      if (key == QLatin1String("sidePanelBlur")) {
+        BrowserWindow::applySidePanelBlurToAllWindows(value.toInt());
+        return;
+      }
       QSettings s;
       s.setValue(visualPath(key), value.toVariant());
       if (key == QLatin1String("showDownloadsCard"))
@@ -1372,6 +1456,12 @@ void GeckoNewTabController::action(const QJsonObject &event) {
                    true);
       }
       s.sync();
+      if (key == QLatin1String("backgroundSource") || key == QLatin1String("backgroundVisible") ||
+          key == QLatin1String("dim") || key == QLatin1String("theme") ||
+          key == QLatin1String("customColor") || key == QLatin1String("activeThemeId")) {
+        for (QWidget *w : QApplication::topLevelWidgets())
+          if (auto *win = qobject_cast<BrowserWindow *>(w)) win->scheduleSidePanelBackdrop();
+      }
       if (needsDocumentReload)
         refresh(true);
     };
@@ -1497,10 +1587,12 @@ void GeckoNewTabController::openExternalUrl(const QUrl &url,
       dalinira::core::AdultContentProtectionService::instance().isBlocked(url))
     openUrl = QUrl(QStringLiteral("dalinira://blocked/adult"));
 
+  // Opened from this New Tab: its container, never the workspace default.
+  const int sourceContainer = view_ ? view_->containerId() : 0;
   if (openIn == QLatin1String("new-tab")) {
-    window_->addNewTab(openUrl, -1, false, QString{}, false);
+    window_->addNewTab(openUrl, -1, false, QString{}, false, sourceContainer);
   } else if (openIn == QLatin1String("new-tab-active")) {
-    window_->addNewTab(openUrl, -1, false, QString{}, true);
+    window_->addNewTab(openUrl, -1, false, QString{}, true, sourceContainer);
   } else if (openIn == QLatin1String("new-window")) {
     if (auto *newWin = BrowserWindow::createWindow(window_->services(), window_)) {
       newWin->addNewTab(openUrl);
@@ -1508,6 +1600,10 @@ void GeckoNewTabController::openExternalUrl(const QUrl &url,
     }
   } else if (openIn == QLatin1String("private-window")) {
     window_->openIncognitoWindow(openUrl);
+  } else if (openIn == QLatin1String("split-tab")) {
+    // A new tile beside this New Tab; refused (nothing opens) when the
+    // window can no longer tile, e.g. its group filled up meanwhile.
+    window_->openUrlInNewTile(openUrl, sourceContainer);
   }
 }
 
@@ -1524,8 +1620,11 @@ void GeckoNewTabController::finishBackgroundChange(bool ok,
     s.sync();
   }
   setBackgroundStatus(message);
-  if (ok)
+  if (ok) {
+    for (QWidget *w : QApplication::topLevelWidgets())
+      if (auto *win = qobject_cast<BrowserWindow *>(w)) win->scheduleSidePanelBackdrop();
     refresh(true);
+  }
 }
 
 void GeckoNewTabController::setBackgroundStatus(const QString &message) {

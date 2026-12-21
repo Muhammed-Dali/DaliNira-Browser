@@ -1,4 +1,5 @@
 #include "browser_window.h"
+#include "tiling/tile_controller.h"
 
 #include "core/keyboard_shortcut_service.h"
 #include "desktop_tabs/find_bar_widget.h"
@@ -55,20 +56,29 @@ void BrowserWindow::setupBrowserShortcuts() {
          if (index >= 0 && index < tabs_.size()) closeTab(index);
        }},
       {QStringLiteral("tabs.reopen_closed"), [this] { restoreLastClosedTab(); }},
+      // Tab navigation counts the active workspace's tabs only.
       {QStringLiteral("tabs.next"), [this, currentIndex] {
-         if (tabStrip_ && !tabs_.isEmpty()) switchTab((currentIndex() + 1) % tabs_.size());
+         if (tabStrip_) switchTab(nextVisibleTab(currentIndex(), 1));
        }},
       {QStringLiteral("tabs.previous"), [this, currentIndex] {
-         if (tabStrip_ && !tabs_.isEmpty()) switchTab((currentIndex() + tabs_.size() - 1) % tabs_.size());
+         if (tabStrip_) switchTab(nextVisibleTab(currentIndex(), -1));
        }},
-      {QStringLiteral("tabs.select_last"), [this] {
-         if (!tabs_.isEmpty()) switchTab(tabs_.size() - 1);
+      {QStringLiteral("tabs.select_last"), [this] { switchTab(nextVisibleTab(0, -1)); }},
+      // Workspaces: nothing while they are off.
+      {QStringLiteral("workspaces.next"), [this] {
+         if (workspacesActive()) switchWorkspace(workspaceRegistry()->next(activeWorkspace(), 1));
        }},
+      {QStringLiteral("workspaces.previous"), [this] {
+         if (workspacesActive()) switchWorkspace(workspaceRegistry()->next(activeWorkspace(), -1));
+       }},
+      // Tab tiling: new tiled tab (Alt+T) and cycling the active tile.
+      {QStringLiteral("tile.new_tab"), [this] { openNewTiledTab(); }},
+      {QStringLiteral("tile.next_pane"), [this] { if (tiles_) tiles_->cycleActive(1); }},
+      {QStringLiteral("tile.previous_pane"), [this] { if (tiles_) tiles_->cycleActive(-1); }},
       {QStringLiteral("tabs.duplicate"), [this, currentIndex] {
          // As the tab context menu's "Duplicate".
          const int index = currentIndex();
-         if (index >= 0 && index < tabs_.size())
-           addNewTab(tabActionUrl(index), index + 1);
+         if (index >= 0 && index < tabs_.size()) duplicateTab(index);
        }},
       {QStringLiteral("tabs.search"), [this] { toggleTabSearchPopup(); }},
       {QStringLiteral("tabs.sleep_others"), [this, currentIndex] {
@@ -131,7 +141,8 @@ void BrowserWindow::setupBrowserShortcuts() {
   // Ctrl+1…8: the tab at that position, when there is one (as in other browsers).
   for (int position = 1; position <= 8; ++position) {
     browserActions_.insert(QStringLiteral("tabs.select_%1").arg(position), [this, position] {
-      if (position <= tabs_.size()) switchTab(position - 1);
+      for (int i = 0, seen = 0; i < tabs_.size(); ++i)
+        if (tabVisibleInWorkspace(i) && ++seen == position) { switchTab(i); break; }
     });
   }
 
@@ -165,6 +176,15 @@ void BrowserWindow::applyShortcutBindings() {
     it.value()->setKeys(keys);
     it.value()->setEnabled(!keys.isEmpty());
   }
+  updateWorkspaceShortcuts();
+}
+
+void BrowserWindow::updateWorkspaceShortcuts() {
+  // While workspaces are off their keys (Alt+PgUp/PgDn) stay the page's.
+  const bool active = workspacesActive();
+  for (const QString &id : {QStringLiteral("workspaces.next"), QStringLiteral("workspaces.previous")})
+    if (QShortcut *shortcut = actionShortcuts_.value(id))
+      shortcut->setEnabled(active && !shortcut->keys().isEmpty());
 }
 
 bool BrowserWindow::triggerBrowserAction(const QString &actionId) {

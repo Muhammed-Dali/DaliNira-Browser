@@ -576,7 +576,7 @@ int runAdultStore() {
   QTemporaryDir dir;
   BrowserProfileService profileService(dir.path(), nullptr, qApp);  // names its preferences file
   const QString preferences = dir.filePath(QStringLiteral("browser-preferences.ini"));
-  rec.record(QStringLiteral("ADULT-STORE-DEFAULT-ON"), Expect::Pass, protectionOn(), QStringLiteral("no value stored yet: protection is on"));
+  rec.record(QStringLiteral("ADULT-STORE-DEFAULT-OFF"), Expect::Pass, !protectionOn(), QStringLiteral("new profile, no value stored: protection is off (like Chrome/Brave)"));
   // The Settings switch (settings_privacy_section.cpp calls exactly this).
   profileService.setAdultContentProtectionEnabled(true);
   rec.record(QStringLiteral("ADULT-STORE-TOGGLE-ON"), Expect::Pass, protectionOn(), QStringLiteral("protection reads on when it is on"));
@@ -612,7 +612,9 @@ int runAdultStore() {
   }
   rec.record(QStringLiteral("ADULT-STORE-MALFORMED-ON"), Expect::Pass, protectionOn(), QStringLiteral("malformed preferences file: protection stays on"));
   QFile::remove(preferences);
-  rec.record(QStringLiteral("ADULT-STORE-MISSING-ON"), Expect::Pass, protectionOn(), QStringLiteral("missing preferences file: protection stays on"));
+  // Since 2026-12-20 the default is off (new installs); profiles used
+  // before store an explicit "on" at their first start.
+  rec.record(QStringLiteral("ADULT-STORE-MISSING-DEFAULT-OFF"), Expect::Pass, !protectionOn(), QStringLiteral("missing preferences file: the default (off)"));
   // The blocklist itself, for every engine path: domains only.
   rec.record(QStringLiteral("ADULT-IP-LITERAL"), Expect::Limitation,
              !AdultContentProtectionService::instance().isBlocked(QUrl(QStringLiteral("http://198.51.100.1/"))),

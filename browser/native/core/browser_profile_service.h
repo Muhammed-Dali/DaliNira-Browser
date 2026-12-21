@@ -8,6 +8,7 @@
 #include <QSettings>
 #include <QSet>
 #include <QUrl>
+#include <QUuid>
 #include <QVariantMap>
 #include <QNetworkCookie>
 
@@ -29,6 +30,7 @@ class TrackerStatsStore;
 class CredentialVaultManager;
 class TranslateService;
 class GeneralDownloadManager;
+namespace dalinira::core { class WorkspaceRegistry; }
 
 struct BrowserDownloadEntry {
   QString fileName;
@@ -40,6 +42,7 @@ struct ClosedTabEntry {
   QString title;
   QUrl url;
   QDateTime closedAt;
+  int containerId = 0;  // reopened in the same container (0 = none)
 };
 
 struct CustomSearchEngine {
@@ -194,6 +197,10 @@ class BrowserProfileService final : public QObject, public dalinira::core::IBrow
   // folder and "ask where to save" setting (read only, never written there).
   void setDownloadSettingsSource(BrowserProfileService *source);
   void setAsksDownloadLocation(bool enabled);
+  // "Open PDFs in DaliNira" (the engine's PDF viewer), on by default; a live
+  // content setting (contentSettingsChanged).
+  bool opensPdfInViewer() const;
+  void setOpensPdfInViewer(bool enabled);
   // True when the running Gecko host exposes safe API-backed profile-wide data
   // clearing and site-storage inspection (privacy-data-v1).
   bool supportsProfileWideDataClearing() const;
@@ -238,6 +245,10 @@ class BrowserProfileService final : public QObject, public dalinira::core::IBrow
   struct QuickAccessItem {
     QUrl url;
     QString title;
+    // The workspaces whose pinned grids show the site; empty (or only
+    // deleted ones) is the first workspace. Stored as "workspaces", only
+    // when set.
+    QList<QUuid> workspaceIds;
   };
   QList<QuickAccessItem> quickAccessItems(const QString &engine = QString{}) const;
   QList<QUrl> quickAccess(const QString &engine = QString{}) const override;
@@ -247,6 +258,12 @@ class BrowserProfileService final : public QObject, public dalinira::core::IBrow
   bool toggleQuickAccess(const QUrl &url, const QString &title = QString{}, const QString &engine = QString{});
   // Moves a New Tab shortcut to `toIndex` (clamped) in the engine's order.
   bool moveQuickAccess(const QUrl &url, int toIndex, const QString &engine = QString{});
+  // Puts a saved site into one workspace's grid only; false when it is not
+  // saved or already only there.
+  bool setQuickAccessWorkspace(const QUrl &url, const QUuid &workspaceId, const QString &engine = QString{});
+  // Shows or hides a saved site in one more workspace's grid; false when it
+  // is not saved, nothing changes, or it would leave the last grid.
+  bool setQuickAccessShownIn(const QUrl &url, const QUuid &workspaceId, bool shown, const QString &engine = QString{});
   void recordSearch(const QString &query);
   QStringList recentSearches(const QString &query = QString{}, int limit = 8) const;
   bool removeSearchHistory(const QString &query);
@@ -258,15 +275,22 @@ class BrowserProfileService final : public QObject, public dalinira::core::IBrow
   QList<BrowserDownloadEntry> recentDownloads() const;
   int recentDownloadCount() const override;
   QList<BrowserDownloadEntry> nativeDownloads() const;
+  // A file the engine already wrote (the PDF viewer's download button): moved
+  // to the downloads folder under its sanitized name, never over an existing
+  // file unless the save dialog confirmed it, and listed as completed. The
+  // source is always removed. Returns the saved path, or empty.
+  QString saveExportedFile(const QString &source, const QString &suggestedName);
 
   QList<BrowserHistoryEntry> searchHistory(const QString &query, int maxResults = 100) const;
   bool removeHistoryEntry(const QUrl &url, const QDateTime &visitedAt = QDateTime{});
   bool removeHistoryEntriesForUrl(const QUrl &url);
 
-  void rememberClosedTab(const QUrl &url, const QString &title);
+  void rememberClosedTab(const QUrl &url, const QString &title, int containerId = 0);
   bool hasClosedTabs() const;
   std::optional<ClosedTabEntry> takeMostRecentClosedTab();
   const QList<ClosedTabEntry> &closedTabs() const;
+  // A deleted container's closed tabs are not offered for reopening.
+  void forgetClosedTabsInContainer(int containerId);
   std::optional<ClosedTabEntry> takeClosedTab(int index);
 
   SearchSuggestionService *searchSuggestions() const;
@@ -275,6 +299,8 @@ class BrowserProfileService final : public QObject, public dalinira::core::IBrow
   bool isTorSession() const { return torSession_; }
 
   bool isPrivate() const { return privateMode_; }
+  // The profile's workspaces (created on first use); nullptr for a private profile.
+  dalinira::core::WorkspaceRegistry *workspaces();
   QString searchEngine() const override;
   // Exact stored identifier; Gecko must reject unsupported legacy aliases.
   QString configuredSearchEngineId() const;
@@ -363,6 +389,9 @@ class BrowserProfileService final : public QObject, public dalinira::core::IBrow
   void onboardingCompletedChanged(bool completed);
 
  private:
+  void writeQuickAccessItems(const QString &scope, const QList<QuickAccessItem> &items);
+  // A deleted workspace leaves every saved site's list.
+  void dropQuickAccessWorkspace(const QUuid &removed);
   void migrateBookmarks();
   void saveBookmarkItems(const QList<BookmarkItem> &items);
   QString downloadDirectory() const;
@@ -381,6 +410,7 @@ class BrowserProfileService final : public QObject, public dalinira::core::IBrow
   QPointer<BrowserProfileService> downloadSettingsSource_;
   QString dataDirectory_;
   QSettings preferences_;
+  dalinira::core::WorkspaceRegistry *workspaces_ = nullptr;
   SiteProtectionService *siteProtection_ = nullptr;
   TrackerStatsStore *trackerStats_ = nullptr;
   CredentialVaultManager *credentialVault_ = nullptr;

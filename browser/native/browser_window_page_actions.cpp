@@ -1,6 +1,7 @@
 #include "browser_window.h"
 #include "engine/x11_top_level_geometry.h"
 #include "layout/browser_layout_controller.h"
+#include "tiling/tile_controller.h"
 #include "browser_window_internal.h"
 #include "core/browser_icons.h"
 #include "core/browser_profile_service.h"
@@ -102,9 +103,16 @@ void BrowserWindow::updateFindBarPosition() {
   const int navBottom = navBar_ && !navigationInSidePanel()
       ? navBar_->mapTo(this, QPoint(0, navBar_->height())).y()
       : 0;
-  const int top = std::min(std::max(0, height() - popupHeight), navBottom + verticalGap);
+  int top = std::min(std::max(0, height() - popupHeight), navBottom + verticalGap);
   // Top-right corner under the toolbar, never past the window edge.
-  const int rightEdge = width() - horizontalMargin;
+  int rightEdge = width() - horizontalMargin;
+  // Tiled pages: the corner of the active tile (the page Find searches).
+  if (tiles_ && tiles_->shownGroup() && pageStack_) {
+    const QRect tile = tiles_->activeTileRect();
+    const QPoint topLeft = pageStack_->mapTo(this, tile.topLeft());
+    rightEdge = std::min(rightEdge, topLeft.x() + tile.width() - horizontalMargin);
+    top = std::max(top, topLeft.y() + verticalGap);
+  }
   const int left = std::clamp(rightEdge - popupWidth, horizontalMargin,
                               std::max(horizontalMargin, width() - horizontalMargin - popupWidth));
   findBar_->setGeometry(left, top, popupWidth, popupHeight);
@@ -280,9 +288,23 @@ void BrowserWindow::fillCurrentPageFromVaultRecord(const QString &recordId) {
   secret.wipe();
 }
 
+void BrowserWindow::onPagePrintRequested(dalinira::engine::EngineView *view) {
+  // A background tab (a timer, an iframe) never opens a dialog; nor does a
+  // page that asks again while one is open.
+  if (!view || view != currentEngineView() || printDialogOpen_) return;
+  if (printDialogForTesting_) {
+    printDialogOpen_ = true;
+    printDialogForTesting_();
+    printDialogOpen_ = false;
+    return;
+  }
+  printCurrentPage();
+}
+
 void BrowserWindow::printCurrentPage() {
   // Also reached by shortcut: an engine without printing has nothing to show.
   if (!currentEngineSupports(dalinira::engine::EngineCapability::Print)) return;
+  if (printDialogOpen_) return;
   if (auto *ev = currentEngineView()) {
     if (ev->hasOwnPrintDialog()) {
       ev->print();
@@ -292,7 +314,10 @@ void BrowserWindow::printCurrentPage() {
     QPrinter printer(QPrinter::HighResolution);
     QPrintDialog dialog(&printer, this);
     dialog.setWindowTitle(I18n::text(QStringLiteral("print.dialog_title")));
-    if (dialog.exec() != QDialog::Accepted || !target) return;
+    printDialogOpen_ = true;
+    const int answer = dialog.exec();
+    printDialogOpen_ = false;
+    if (answer != QDialog::Accepted || !target) return;
     // Qt's "Print to File" writes a PDF; any other choice is a real printer.
     if (printer.outputFormat() == QPrinter::PdfFormat || printer.printerName().isEmpty()) {
       if (!printer.outputFileName().isEmpty()) target->printToPdf(printer.outputFileName());
@@ -416,7 +441,7 @@ void BrowserWindow::toggleBrowserFullScreen() {
     // Side-panel layouts have no window-wide strip (the panel's header has
     // the caption buttons); the classic layout gets its tab row back.
     if (topBar_) topBar_->setVisible(!navigationInSidePanel());
-    if (navBar_) navBar_->setVisible(!navigationInSidePanel());
+    if (navBar_) navBar_->setVisible(!navigationInSidePanel() && !isCompactTopBarActive());
     if (layoutController_) layoutController_->setFullScreen(false);
     restoreWindowAfterFullScreen();
     updateBookmarkBarVisibility();
@@ -435,6 +460,13 @@ void BrowserWindow::toggleBrowserFullScreen() {
 
 void BrowserWindow::setPageFullScreen(bool on, QWidget *owner) {
   pageFullScreenOwner_ = on ? owner : nullptr;
+  // A tiled page in fullscreen fills the whole page area meanwhile.
+  if (tiles_) {
+    quint64 tabId = 0;
+    for (const auto &tab : tabs_)
+      if (on && owner && (tab.engineView.data() == owner || tab.content.data() == owner)) tabId = tab.id;
+    tiles_->setFullscreenTab(tabId);
+  }
   if (on) {
     if (!isWebFullScreen_) {
       windowStateBeforeFullScreen_ = windowState();
@@ -450,7 +482,7 @@ void BrowserWindow::setPageFullScreen(bool on, QWidget *owner) {
     if (isWebFullScreen_) {
       isWebFullScreen_ = false;
       if (topBar_) topBar_->setVisible(!navigationInSidePanel());
-      if (navBar_) navBar_->setVisible(!navigationInSidePanel());
+      if (navBar_) navBar_->setVisible(!navigationInSidePanel() && !isCompactTopBarActive());
       if (layoutController_) layoutController_->setFullScreen(false);
       updateBookmarkBarVisibility();
       restoreWindowAfterFullScreen();

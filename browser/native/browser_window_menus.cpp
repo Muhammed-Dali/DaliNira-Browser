@@ -31,6 +31,12 @@
 #include <QMessageBox>
 #include <QSettings>
 #include <QToolButton>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QWidgetAction>
+#include "desktop_tabs/tab_hover_card.h"
+#include "engine/gecko/container_registry.h"
+#include "tiling/tile_controller.h"
 
 using dalinira::i18n::I18n;
 
@@ -297,6 +303,12 @@ void BrowserWindow::showHistoryMenu() {
       connect(openNewTabAct, &QAction::triggered, this, [this, url = entry.url] {
         addNewTab(url);
       });
+      if (tiles_ && tiles_->isAvailable()) {
+        QAction *openSplitAct = itemMenu->addAction(BrowserIcons::icon(BrowserIcon::Grid),
+                                                    I18n::text(QStringLiteral("context.open_link_split")));
+        openSplitAct->setEnabled(canOpenInNewTile());
+        connect(openSplitAct, &QAction::triggered, this, [this, url = entry.url] { openUrlInNewTile(url); });
+      }
       QAction *deleteAct = itemMenu->addAction(BrowserIcons::icon(BrowserIcon::Close), I18n::text(QStringLiteral("menu.delete_from_history")));
       connect(deleteAct, &QAction::triggered, this, [this, url = entry.url, visitedAt = entry.visitedAt] {
         if (services_.profileService) {
@@ -317,8 +329,89 @@ void BrowserWindow::showDownloadsMenu() {
   showMediaDownloads();
 }
 
+// Yan yana / Alt alta / Izgara (grid with 3 or more tabs), the group's
+// layout checked.
+void BrowserWindow::addTileLayoutActions(QMenu *menu, const QUuid &groupId) {
+  using dalinira::tiling::TileLayout;
+  const auto *group = tiles_ ? tiles_->group(groupId) : nullptr;
+  if (!menu || !group) return;
+  const std::pair<TileLayout, const char *> layouts[] = {
+      {TileLayout::Columns, "tile.layout.columns"}, {TileLayout::Rows, "tile.layout.rows"}, {TileLayout::Grid, "tile.layout.grid"}};
+  for (const auto &[layout, key] : layouts) {
+    if (layout == TileLayout::Grid && group->tabIds.size() < 3) continue;
+    QAction *action = menu->addAction(I18n::text(QString::fromLatin1(key)));
+    action->setCheckable(true);
+    action->setChecked(group->layout == layout);
+    connect(action, &QAction::triggered, this, [this, groupId, layout] { tiles_->setLayout(groupId, layout); });
+  }
+}
+
+void BrowserWindow::showNewTabButtonContextMenu(const QPoint &globalPos) {
+  QMenu menu(this);
+  menu.setObjectName(QStringLiteral("newTabButtonContextMenu"));
+  QAction *newTab = menu.addAction(BrowserIcons::icon(BrowserIcon::NewTab),
+                                   I18n::text(QStringLiteral("menu.new_tab")));
+  addShortcutHint(newTab, QStringLiteral("tabs.new"));
+  connect(newTab, &QAction::triggered, this, [this] { openConfiguredNewTab(); });
+  if (tiles_ && tiles_->isAvailable()) {
+    QAction *newTiled = menu.addAction(BrowserIcons::icon(BrowserIcon::Grid),
+                                       I18n::text(QStringLiteral("tab.context.new_tiled_tab")));
+    addShortcutHint(newTiled, QStringLiteral("tile.new_tab"));
+    newTiled->setEnabled(canOpenInNewTile());
+    connect(newTiled, &QAction::triggered, this, [this] { openNewTiledTab(); });
+  }
+  menu.exec(globalPos);
+}
+
+// The window's tab strip and toolbar follow its tile groups.
+void BrowserWindow::syncTilingChrome() {
+  if (!tiles_) return;
+  // By the strip's own ids: a leaving tab may be out of tabs_ but not yet out of the strip.
+  for (int i = 0; tabStrip_ && i < tabStrip_->count(); ++i)
+    tabStrip_->setTabTileGroup(i, tiles_->groupOf(tabStrip_->tabId(i)).value_or(QUuid()));
+  if (!tileButton_) return;
+  const auto shown = tiles_->shownGroup();
+  tileButton_->setVisible(shown.has_value());
+  // How many tabs are tiled, in a badge at the button's lower right corner.
+  const auto *shownGroup = shown ? tiles_->group(*shown) : nullptr;
+  const int count = shownGroup ? int(shownGroup->tabIds.size()) : 0;
+  tileButton_->setProperty("tileCount", count);
+  auto *badge = tileButton_->findChild<QLabel *>(QStringLiteral("toolbar-tile-count"));
+  if (!badge) {
+    badge = new QLabel(tileButton_);
+    badge->setObjectName(QStringLiteral("toolbar-tile-count"));
+    badge->setAlignment(Qt::AlignCenter);
+    badge->setAttribute(Qt::WA_TransparentForMouseEvents);
+    QFont font = badge->font();
+    font.setPixelSize(9);
+    font.setBold(true);
+    badge->setFont(font);
+    badge->setFixedSize(12, 12);
+  }
+  const QPalette palette = tileButton_->palette();
+  badge->setStyleSheet(QStringLiteral("QLabel#toolbar-tile-count { background: %1; color: %2; border-radius: 6px; }")
+                           .arg(palette.color(QPalette::Highlight).name(), palette.color(QPalette::HighlightedText).name()));
+  badge->setText(QString::number(count));
+  badge->move(tileButton_->width() - badge->width() - 1, tileButton_->height() - badge->height() - 1);
+  badge->setVisible(count > 0);
+  badge->raise();
+  QMenu *menu = tileButton_->menu();
+  // Not clear(): this runs from one of these actions' triggered signal.
+  for (QAction *action : menu->actions()) {
+    menu->removeAction(action);
+    action->deleteLater();
+  }
+  if (!shown) return;
+  addTileLayoutActions(menu, *shown);
+  menu->addSeparator();
+  const QUuid groupId = *shown;
+  connect(menu->addAction(I18n::text(QStringLiteral("tab.context.untile"))), &QAction::triggered, this,
+          [this, groupId] { tiles_->untile(groupId); });
+}
+
 void BrowserWindow::onTabContextMenuRequested(int index, const QPoint &globalPos) {
   closeActiveContentContextMenu();  // one context menu at a time
+  if (hoverCard_) hoverCard_->hideCard();  // the card would sit over the menu
   if (index < 0 || index >= tabs_.size()) return;
   const auto &tab = tabs_[index];
   const uint64_t tabId = tab.id;
@@ -346,22 +439,86 @@ void BrowserWindow::onTabContextMenuRequested(int index, const QPoint &globalPos
       "QMenu::icon { padding-left: 6px; }"
   ));
 
+  // 0. A container tab's menu starts with its container: dot and name.
+  if (containerMenusAvailable(index)) {
+    if (const auto container = tabContainer(index)) {
+      auto *header = new QWidget(&menu);
+      auto *row = new QHBoxLayout(header);
+      row->setContentsMargins(14, 5, 14, 5);
+      row->setSpacing(8);
+      auto *dot = new QLabel(header);
+      dot->setFixedSize(10, 10);
+      dot->setStyleSheet(QStringLiteral("background-color: %1; border-radius: 5px;")
+                             .arg(dalinira::engine::ContainerRegistry::colorCode(container->color).name()));
+      auto *label = new QLabel(container->name, header);
+      label->setObjectName(QStringLiteral("tabContainerHeaderLabel"));
+      label->setTextFormat(Qt::PlainText);
+      label->setStyleSheet(QStringLiteral("color: #e8eef5; font-weight: 600;"));
+      row->addWidget(dot);
+      row->addWidget(label, 1);
+      auto *headerAction = new QWidgetAction(&menu);
+      headerAction->setObjectName(QStringLiteral("tabContainerHeader"));
+      headerAction->setDefaultWidget(header);
+      headerAction->setEnabled(false);  // a label, not a command
+      menu.addAction(headerAction);
+      menu.addSeparator();
+    }
+  }
+
   // 1. Sağa yeni sekme
   QAction *newTabRight = menu.addAction(BrowserIcons::icon(BrowserIcon::NewTab), I18n::text(QStringLiteral("tab.context.new_tab_right")));
   connect(newTabRight, &QAction::triggered, this, [this, index] {
     openConfiguredNewTab(index + 1);
   });
 
-  // 2. Mevcut sekmeyle yeni bölünmüş görünüm
-  QAction *splitViewAction = menu.addAction(BrowserIcons::icon(BrowserIcon::Cards), I18n::text(QStringLiteral("tab.context.split_view")));
-  splitViewAction->setEnabled(false);
+  // 2. Döşe / Döşemeyi kaldır + Düzen (tab tiling)
+  if (tiles_ && tiles_->isAvailable()) {
+    using dalinira::tiling::TileLayout;
+    if (const auto group = tiles_->groupOf(tabId)) {
+      const QUuid groupId = *group;
+      QAction *untile = menu.addAction(BrowserIcons::icon(BrowserIcon::Cards), I18n::text(QStringLiteral("tab.context.untile")));
+      connect(untile, &QAction::triggered, this, [this, groupId] { tiles_->untile(groupId); });
+      QMenu *layouts = menu.addMenu(BrowserIcons::icon(BrowserIcon::Grid), I18n::text(QStringLiteral("tab.context.tile_layout")));
+      addTileLayoutActions(layouts, groupId);
+    } else {
+      QVector<quint64> request = tabStrip_ ? tabStrip_->selectedTabIds() : QVector<quint64>{};
+      // A group is shown and nothing is selected: the clicked tab joins it
+      // (as Vivaldi and Zen), it is never split into a new pair.
+      const auto shown = tiles_->shownGroup();
+      if (request.size() < 2 && shown) {
+        const QUuid groupId = *shown;
+        QAction *add = menu.addAction(BrowserIcons::icon(BrowserIcon::Cards), I18n::text(QStringLiteral("tab.context.tile")));
+        const auto *group = tiles_->group(groupId);
+        add->setEnabled(group && group->tabIds.size() < dalinira::tiling::kMaxTiles);
+        connect(add, &QAction::triggered, this, [this, groupId, tabId] { tiles_->addToGroup(groupId, tabId); });
+        request.clear();
+      } else if (request.size() < 2) {
+        const int current = tabStrip_ ? tabStrip_->currentIndex() : -1;
+        const quint64 currentId = current >= 0 && current < tabs_.size() ? tabs_[current].id : 0;
+        request = currentId && currentId != tabId ? QVector<quint64>{currentId, tabId} : QVector<quint64>{};
+      }
+      if (!request.isEmpty() || !shown || (tabStrip_ && tabStrip_->selectedTabIds().size() >= 2)) {
+        QAction *tile = menu.addAction(BrowserIcons::icon(BrowserIcon::Cards), I18n::text(QStringLiteral("tab.context.tile")));
+        tile->setEnabled(request.size() >= 2 && request.size() <= dalinira::tiling::kMaxTiles);
+        connect(tile, &QAction::triggered, this, [this, request] {
+          const auto layout = request.size() >= 3 ? dalinira::tiling::TileLayout::Grid
+                                                  : dalinira::tiling::TileLayout::Columns;
+          if (tiles_->tile(request, layout) && tabStrip_) tabStrip_->clearSelection();
+        });
+      }
+    }
+  }
 
   // 3. Sekmeyi yeni gruba ekle / Sekmeyi gruptan çıkar / Gruplar alt menüsü
   if (tab.groupId.has_value() && groupModel_ && groupModel_->hasGroup(*tab.groupId)) {
     QAction *ungroup = menu.addAction(BrowserIcons::icon(BrowserIcon::Grid), I18n::text(QStringLiteral("tab.context.ungroup")));
     connect(ungroup, &QAction::triggered, this, [this, tabId] { removeTabFromGroup(tabId); });
   } else {
-    const auto groups = groupModel_ ? groupModel_->allGroups() : QList<dalinira::desktop_tabs::TabGroup>{};
+    // This workspace's folders only (every folder while workspaces are off).
+    QList<dalinira::desktop_tabs::TabGroup> groups;
+    if (groupModel_)
+      for (const auto &group : groupModel_->allGroups())
+        if (!workspacesActive() || groupWorkspace(group.id) == activeWorkspace()) groups.append(group);
     if (groups.isEmpty()) {
       QAction *newGroup = menu.addAction(BrowserIcons::icon(BrowserIcon::Grid), I18n::text(QStringLiteral("tab.context.add_to_new_group")));
       connect(newGroup, &QAction::triggered, this, [this, tabId] {
@@ -411,10 +568,47 @@ void BrowserWindow::onTabContextMenuRequested(int index, const QPoint &globalPos
   QAction *duplicateAct = menu.addAction(I18n::text(QStringLiteral("tab.context.duplicate")));
   connect(duplicateAct, &QAction::triggered, this, [this, tabId] {
     const int idx = findIndexByTabId(tabId);
-    if (idx >= 0) {
-      addNewTab(tabActionUrl(idx), idx + 1);
-    }
+    if (idx >= 0) duplicateTab(idx);
   });
+
+  // 6b. Başka kutuda aç: the same page next to the tab, in another container.
+  if (containerMenusAvailable(index)) {
+    QMenu *containerSub = menu.addMenu(I18n::text(QStringLiteral("tab.context.open_in_container")));
+    containerSub->setObjectName(QStringLiteral("tabOpenInContainerMenu"));
+    containerSub->setStyleSheet(menu.styleSheet());
+    addContainerChoices(containerSub, tabContainerId(index), [this, tabId](int containerId) {
+      const int idx = findIndexByTabId(tabId);
+      if (idx >= 0) addNewTab(tabActionUrl(idx), idx + 1, false, QString{}, true, containerId);
+    });
+  }
+
+  // 6c. Alana taşı: every other workspace; a different container asks first.
+  if (workspacesActive() && workspaceRegistry()->workspaces().size() > 1) {
+    QMenu *workspaceSub = menu.addMenu(I18n::text(QStringLiteral("tab.context.move_to_workspace")));
+    workspaceSub->setObjectName(QStringLiteral("tabMoveToWorkspaceMenu"));
+    workspaceSub->setStyleSheet(menu.styleSheet());
+    const QUuid current = tabWorkspace(index);
+    for (const auto &workspace : workspaceRegistry()->workspaces()) {
+      if (workspace.id == current) continue;
+      QAction *move = workspaceSub->addAction(
+          dalinira::core::WorkspaceRegistry::displayIcon(workspace) + QStringLiteral("  ") + workspace.name);
+      move->setData(workspace.id);
+      const QUuid target = workspace.id;
+      connect(move, &QAction::triggered, this, [this, tabId, target] { moveTabToWorkspaceInteractively(tabId, target); });
+    }
+  }
+  // 6d. The side panel's grid: save the page there, or take it out.
+  if (navigationInSidePanel() && canSaveTabToGrid(index)) {
+    QAction *save = menu.addAction(I18n::text(QStringLiteral("tab.context.save_to_grid")));
+    save->setObjectName(QStringLiteral("tabSaveToGridAction"));
+    connect(save, &QAction::triggered, this, [this, tabId] { saveTabToGrid(tabId); });
+  } else if (!tab.quickAccessUrl.isEmpty()) {
+    QAction *remove = menu.addAction(I18n::text(QStringLiteral("tab.context.remove_from_grid")));
+    remove->setObjectName(QStringLiteral("tabRemoveFromGridAction"));
+    connect(remove, &QAction::triggered, this, [this, tabId] { removeTabFromGrid(tabId); });
+  }
+  // 6e. A saved site's tab: which workspaces' grids show the site.
+  addSavedSiteWorkspacesMenu(&menu, tab.quickAccessUrl);
 
   // 7. Sabitle / Sabitlemeyi kaldır
   const bool isPinned = tab.isPinned;
@@ -522,6 +716,12 @@ void BrowserWindow::showBookmarkContextMenu(const QUrl &url, const QString &titl
   QMenu menu(this); BookmarkVisuals::menu(&menu);
   if (url.isValid() && !url.isEmpty()) {
     connect(menu.addAction(BookmarkVisuals::icon(BrowserIcon::NewTab), I18n::text(QStringLiteral("bookmark.open_tab"))), &QAction::triggered, this, [this, url] { addNewTab(url); });
+    if (tiles_ && tiles_->isAvailable()) {
+      QAction *openSplit = menu.addAction(BookmarkVisuals::icon(BrowserIcon::Grid), I18n::text(QStringLiteral("context.open_link_split")));
+      openSplit->setObjectName(QStringLiteral("bookmarkOpenSplitAction"));
+      openSplit->setEnabled(canOpenInNewTile());
+      connect(openSplit, &QAction::triggered, this, [this, url] { openUrlInNewTile(url); });
+    }
     connect(menu.addAction(BookmarkVisuals::icon(BrowserIcon::Window), I18n::text(QStringLiteral("bookmark.open_window"))), &QAction::triggered, this, [this, url] {
       auto *window = new BrowserWindow(services_); window->placeRelativeTo(this); window->addNewTab(url); window->show();
     });

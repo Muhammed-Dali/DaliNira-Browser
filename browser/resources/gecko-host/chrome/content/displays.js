@@ -27,6 +27,8 @@ const DngDisplays = (() => {
   // Private display windows (DaliNira's private windows): Gecko's own private
   // browsing, every tab of such a window in the private origin attributes.
   const PRIVATE = "private-windows-v1";
+  // Tab tiling: set_tiling shows 2-4 tabs of a display at once (embedded only).
+  const TILING = "tiling-v1";
   const URI = "chrome://dng/content/display.xhtml";
   const WINDOW_ID = /^win-[0-9a-f]{32}$/;
   const TAG = /^[0-9a-f]{32}$/;
@@ -44,6 +46,7 @@ const DngDisplays = (() => {
   let embeddedSize = false;
   let tabMove = false;
   let privateWindows = false;
+  let tiling = false;
 
   function attach(win) {
     if (displays.has(win)) return displays.get(win);
@@ -84,6 +87,7 @@ const DngDisplays = (() => {
     embeddedSize = embedded && features.includes(EMBEDDED_SIZE);
     tabMove = enabled && features.includes(TAB_MOVE);
     privateWindows = enabled && features.includes(PRIVATE);
+    tiling = embedded && features.includes(TILING);
   }
   // An identity DaliNira issued: well formed, and new to this session.
   function checkIdentity(windowId, tag) {
@@ -167,5 +171,5 @@ const DngDisplays = (() => {
   }
   return { present, embeddedFeature: EMBEDDED, get embedded() { return embedded; },
     embeddedSizeFeature: EMBEDDED_SIZE, get embeddedSize() { return embeddedSize; }, attach, detach, adopt, forBrowser, negotiate, identify, byId, open, close, feature: FEATURE,
-    tabMoveFeature: TAB_MOVE, privateFeature: PRIVATE, get privateWindows() { return privateWindows; }, get tabMove() { return tabMove; }, get enabled() { return enabled; }, get primary() { return primary; }, all() { return [...displays.values()]; } };
+    tabMoveFeature: TAB_MOVE, privateFeature: PRIVATE, tilingFeature: TILING, get tiling() { return tiling; }, get privateWindows() { return privateWindows; }, get tabMove() { return tabMove; }, get enabled() { return enabled; }, get primary() { return primary; }, all() { return [...displays.values()]; } };
 })();

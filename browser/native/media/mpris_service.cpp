@@ -146,7 +146,49 @@ void MprisService::clear() {
   unregisterService();
 }
 
+void MprisService::setEnabled(bool enabled) {
+  if (enabled_ == enabled) return;
+  enabled_ = enabled;
+  if (!enabled_) {
+    pendingSnapshot_ = {};
+    if (active_) {
+      // Remember what is showing now, so turning back on restores it.
+      pendingSnapshot_.active = true;
+      pendingSnapshot_.tabId = activeTabId_;
+      pendingSnapshot_.playbackState = playbackState_;
+      pendingSnapshot_.title = title_;
+      pendingSnapshot_.artist = artist_;
+      pendingSnapshot_.album = album_;
+      pendingSnapshot_.url = url_;
+      pendingSnapshot_.supportedKeys = supportedKeys_;
+      pendingSnapshot_.hasPosition = hasPosition_;
+      pendingSnapshot_.durationSec = static_cast<double>(durationUs_) / 1e6;
+      pendingSnapshot_.positionSec = static_cast<double>(positionUs()) / 1e6;
+      pendingSnapshot_.playbackRate = playbackRate_;
+    }
+    pendingClock_.start();
+    clear();
+    return;
+  }
+  MediaSessionSnapshot snapshot = pendingSnapshot_;
+  pendingSnapshot_ = {};
+  if (snapshot.active && snapshot.hasPosition && snapshot.playbackState == QLatin1String("playing") &&
+      pendingClock_.isValid())
+    snapshot.positionSec += static_cast<double>(pendingClock_.elapsed()) / 1000.0 * snapshot.playbackRate;
+  pendingClock_.invalidate();
+  applySnapshot(snapshot);
+}
+
 void MprisService::applySnapshot(const MediaSessionSnapshot &snapshot) {
+  if (!enabled_) {
+    // Nothing reaches the bus; the artwork handed over is not kept.
+    if (isValidArtToken(snapshot.artToken) && !exportsDirectory_.isEmpty())
+      QFile::remove(QDir(exportsDirectory_).filePath(QStringLiteral("mpris-raw-%1.bin").arg(snapshot.artToken)));
+    pendingSnapshot_ = snapshot;
+    pendingSnapshot_.artToken.clear();
+    pendingClock_.start();
+    return;
+  }
   if (!snapshot.active || snapshot.tabId.isEmpty()) {
     clear();
     return;

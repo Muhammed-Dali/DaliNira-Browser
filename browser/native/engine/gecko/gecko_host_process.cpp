@@ -635,6 +635,15 @@ QJsonObject GeckoHostProcess::livePreferencesFor(const QString &preferencesIniPa
     out.insert(QStringLiteral("privacy.resistFingerprinting.letterboxing"), strictRfp);
   }
 
+  // "Open PDFs in DaliNira" (Settings > Downloads), on by default. The host
+  // never applies it in Tor mode.
+  bool openPdf = true;
+  if (!preferencesIniPath.isEmpty() && QFileInfo::exists(preferencesIniPath))
+    openPdf = QSettings(preferencesIniPath, QSettings::IniFormat)
+                  .value(QStringLiteral("downloads/openPdfInViewer"), true)
+                  .toBool();
+  out.insert(QStringLiteral("pdfjs.disabled"), !openPdf);
+
   if (appSettings) {
     const bool spellEnabled = appSettings->value(QStringLiteral("spellcheck/enabled"), true).toBool();
     out.insert(QStringLiteral("layout.spellcheckDefault"), spellEnabled ? 1 : 0);

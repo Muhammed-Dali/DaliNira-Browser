@@ -1,4 +1,5 @@
 #include "media/mpris_service.h"
+#include "media/mpris_settings.h"
 
 #include <QColor>
 #include <QDBusObjectPath>
@@ -7,6 +8,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QUrl>
@@ -42,6 +44,7 @@ QString writeRawArt(const QString &exportsDir, const QString &token, const QColo
 
 int main(int argc, char **argv) {
   QGuiApplication app(argc, argv);
+  QCoreApplication::setOrganizationName(QStringLiteral("dalinira-mpris-service-test"));
   QTemporaryDir tempDir;
   CHECK(tempDir.isValid());
   const QString exportsDir = tempDir.path() + QStringLiteral("/exports");
@@ -189,6 +192,68 @@ int main(int argc, char **argv) {
   CHECK(player->playbackStatus() == QStringLiteral("Stopped"));
   CHECK(!player->canSeek());
   CHECK(!QFileInfo::exists(artPath2));
+
+  // The Settings switch (media/mprisEnabled): on by default, stored, one
+  // signal per real change.
+  {
+    using dalinira::media::MprisSettings;
+    QSettings().remove(QStringLiteral("media/mprisEnabled"));
+    auto &settings = MprisSettings::instance();
+    CHECK(settings.enabled());
+    int emitted = 0;
+    bool lastValue = true;
+    const auto connection = QObject::connect(&settings, &MprisSettings::enabledChanged, [&](bool on) {
+      ++emitted;
+      lastValue = on;
+    });
+    settings.setEnabled(false);
+    CHECK(!settings.enabled());
+    CHECK(QSettings().value(QStringLiteral("media/mprisEnabled")).toBool() == false);
+    CHECK(emitted == 1 && !lastValue);
+    settings.setEnabled(false);
+    CHECK(emitted == 1);
+    settings.setEnabled(true);
+    CHECK(emitted == 2 && lastValue);
+    QObject::disconnect(connection);
+    QSettings().remove(QStringLiteral("media/mprisEnabled"));
+  }
+
+  // Switched off while playing: the player entry goes at once and stays
+  // away; switched on: the last track comes back.
+  {
+    CHECK(service.isEnabled());
+    const QString token3 = QString(32, QLatin1Char('3'));
+    writeRawArt(exportsDir, token3, QColor(40, 40, 220));
+    MediaSessionSnapshot playing = snap;
+    playing.artToken = token3;
+    service.applySnapshot(playing);
+    CHECK(service.isActive());
+    const QString artPath3 = QUrl(service.artUrl()).toLocalFile();
+    CHECK(!artPath3.isEmpty() && QFileInfo::exists(artPath3));
+    service.setEnabled(false);
+    CHECK(!service.isEnabled());
+    CHECK(!service.isActive());
+    CHECK(!QFileInfo::exists(artPath3));
+    MediaSessionSnapshot next = snap;
+    next.title = QStringLiteral("Next track while off");
+    const QString token4 = QString(32, QLatin1Char('4'));
+    writeRawArt(exportsDir, token4, QColor(40, 220, 40));
+    next.artToken = token4;
+    service.applySnapshot(next);
+    CHECK(!service.isActive());
+    CHECK(service.artUrl().isEmpty());
+    // The art handed over while off is not left behind.
+    CHECK(!QFileInfo::exists(exportsDir + QStringLiteral("/mpris-raw-") + token4 + QStringLiteral(".bin")));
+    service.setEnabled(true);
+    CHECK(service.isActive());
+    CHECK(player->metadata().value(QStringLiteral("xesam:title")).toString() == next.title);
+    // A session that stopped while off is remembered as stopped.
+    service.setEnabled(false);
+    service.applySnapshot(MediaSessionSnapshot{});
+    service.setEnabled(true);
+    CHECK(!service.isActive());
+    service.clear();
+  }
 
   if (failures) {
     std::cerr << failures << " mpris service check(s) failed" << std::endl;

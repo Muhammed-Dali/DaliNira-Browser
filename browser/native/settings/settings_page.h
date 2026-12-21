@@ -11,17 +11,26 @@
 #include <vector>
 
 class BrowserProfileService;
+class WebAudioEffectsController;
 class QComboBox;
+class QFrame;
 class QLineEdit;
 class QLabel;
 class QListWidget;
 class QShowEvent;
 class QStackedWidget;
+class QUuid;
 class PrivacyDetailSubpage;
 class SitePermissionDetailSubpage;
 
 namespace dalinira {
 class TabPerformanceManager;
+namespace core {
+class WorkspaceRegistry;
+}
+namespace engine {
+class ContainerRegistry;
+}
 }
 
 // Trusted native browser chrome. It is never loaded into a web renderer and
@@ -49,7 +58,8 @@ class SettingsPage final : public QWidget {
     Listening,
     About,
     WebApps,
-    Features
+    Features,
+    Containers
   };
 
   struct Hooks {
@@ -65,6 +75,11 @@ class SettingsPage final : public QWidget {
     std::function<void(const QString &)> setTheme;
     std::function<void(bool)> setSidePanelAutoHide;
     std::function<void(bool)> setSidePanelBookmarks;
+    std::function<void(bool)> setSidePanelIconStrip;
+    std::function<void(bool)> setSidePanelTranslucent;
+    std::function<void(int)> setSidePanelOpacity;
+    std::function<void(int)> setSidePanelBlur;
+    std::function<void(bool)> setCompactTopBar;
     std::function<void()> reopenOnboarding;
     std::function<dalinira::TabPerformanceManager *()> performanceManager;
     std::function<bool(const QString &id)> openWebApp;
@@ -72,10 +87,35 @@ class SettingsPage final : public QWidget {
     // (tests inject the answer instead of a modal dialog). Unset: DaliNira's
     // standard confirmation dialog, with Cancel as the default button.
     std::function<bool(QWidget *parent, const QString &title, const QString &text)> confirmPrivacyReset;
+    // Containers (Gecko). containerRegistry unset or null: unavailable.
+    // Each change reaches the host; the list follows the registry.
+    std::function<dalinira::engine::ContainerRegistry *()> containerRegistry;
+    std::function<void(const QString &name, const QString &color)> addContainer;
+    std::function<void(int id, const QString &name, const QString &color, const QString &icon)> updateContainer;
+    // Open tabs in the container, in every window.
+    std::function<int(int id)> containerTabCount;
+    // Closes the container's tabs everywhere, then deletes it with its data;
+    // done(false) when the host refused.
+    std::function<void(int id, std::function<void(bool deleted)> done)> deleteContainer;
+    // Workspaces (the profile's registry); unset or null: no workspaces card.
+    std::function<dalinira::core::WorkspaceRegistry *()> workspaceRegistry;
+    // Open tabs in the workspace, in every window (the delete confirmation).
+    std::function<int(const QUuid &id)> workspaceTabCount;
+    // Settings › Features: the web audio effects (and its microphone
+    // effects); unset or null: no audio rows. openAudioEffects opens the
+    // Audio Effects page.
+    std::function<WebAudioEffectsController *()> audioEffects;
+    std::function<void()> openAudioEffects;
   };
 
   SettingsPage(BrowserProfileService *profileService, Hooks hooks, QWidget *parent = nullptr);
   void setCategory(Category category);
+  // The category the sidebar shows.
+  Category currentCategory() const;
+  // Settings › Features: every feature row, and the switches of those
+  // features on their own pages, show the stored value again (run when a
+  // category is shown and after a Features row changes).
+  void syncFeatureSwitches();
   // Content › one permission's site list (site controls "Yönet").
   void openSitePermission(const QString &key);
   QString openedSitePermission() const { return openedSitePermission_; }
@@ -114,10 +154,11 @@ class SettingsPage final : public QWidget {
   QWidget *createExtensionsSection();
   // DaliNira's own tools (not WebExtensions) and their toolbar buttons.
   QWidget *createFeaturesSection();
+  QFrame *createFeatureSwitchesCard(QWidget *parent);
   QWidget *createWebAppsSection();
+  QWidget *createContainersSection();
   // Web app windows' quick-access button: shown or not, items and their order.
   QWidget *createWebAppQuickLauncherCard(QWidget *parent);
-  QWidget *createAccessibilitySection();
   QWidget *createShortcutsSection();
   QWidget *createSystemSection();
   QWidget *createResetSection();
@@ -151,6 +192,9 @@ class SettingsPage final : public QWidget {
   std::function<void()> refreshHistory_;
   std::function<void()> refreshBookmarks_;
   std::function<void()> refreshWebApps_;
+  // Features rows: re-read each from its feature (set by the Features page).
+  std::vector<std::function<void()>> featureRowSyncs_;
+  std::function<void()> refreshContainers_;
   std::function<void()> refreshStartup_;
   std::function<void()> refreshDefaultBrowser_;
   // Lists built from composed/runtime strings; re-run after a language switch.

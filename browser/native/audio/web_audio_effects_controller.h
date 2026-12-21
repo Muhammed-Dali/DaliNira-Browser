@@ -301,11 +301,18 @@ class WebAudioEffectsController final : public QObject {
   QString siteProfile(const QString &siteId) const;
   void setSiteProfile(const QString &siteId, const QString &profile);
   void resetSiteProfiles();
+  // Whitelist mode: when enabled, effects apply only to sites of the profile
+  // list (built-in or user-added) whose profile is not "off", and to the local
+  // player; every other site is bypassed.
+  bool siteWhitelistMode() const { return siteWhitelistMode_; }
+  void setSiteWhitelistMode(bool enabled);
   void setPerformancePolicyMode(dalinira::PerformancePolicyMode mode);
   void setPanelVisible(bool visible, const QString &activeSubpanelId = QString());
   void applyToAllWebViews();
   QString injectionScript(const QUrl &localPlayer = {}, const QUrl &pageUrl = {}) const;
-  QJsonObject audioConfiguration(bool bootstrap = false, const QUrl &pageUrl = {}) const;
+  // view: the page object, so the local player keeps its effects in whitelist mode.
+  QJsonObject audioConfiguration(bool bootstrap = false, const QUrl &pageUrl = {},
+                                 const QObject *view = nullptr) const;
   QString parameterUpdateScript(const QUrl &pageUrl = {}) const;
   QString equalizerBandUpdateScript(int index) const;
 
@@ -349,6 +356,7 @@ class WebAudioEffectsController final : public QObject {
   void applySiteProfilesNow();
   QString customSiteFor(const QUrl &url) const;
   QString siteIdFor(const QUrl &url) const;
+  QString effectiveSiteProfile(const QObject *view, const QUrl &url) const;
   bool isAudioEligibleView(const QObject *view, const QUrl &url) const;
   void markGraphState(const QPointer<QObject> &object, const QVariant &result) const;
   void applyEqualizerBandToPage(const Page &page, int index);
@@ -446,6 +454,7 @@ class WebAudioEffectsController final : public QObject {
   double dialogueStrengthPercent_ = 50.0;
   QHash<QString, QString> siteProfiles_;  // only non-general
   QStringList customSites_;
+  bool siteWhitelistMode_ = false;
   dalinira::PerformancePolicyMode policyMode_ = dalinira::PerformancePolicyMode::Balanced;
   bool panelVisible_ = false;
   QString activeSubpanelId_;

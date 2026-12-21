@@ -74,6 +74,7 @@ bool GeckoEngineView::requestLifecycleState(TabLifecycleState state, std::functi
   if (!view_ || !backend_ || !backend_->session()->supportsLifecycleFreeze() || !supportsLifecycleState(state) ||
       view_->documentId().isEmpty() || closing_ || moving_ ||
       (state != TabLifecycleState::Active && (engineActive_ ||
+        backend_->session()->isTabTiled(view_->tabId()) ||
         (view_->lifecycleState() != GeckoSessionView::State::Inactive && view_->snapshot().value(QStringLiteral("presented")).toBool(true)))) ||
       lifecycleSerial_ >= 9007199254740991LL) { done(false); return false; }
   if (state == lifecycleState() && !lifecyclePending_) { done(true); return true; }
@@ -147,7 +148,9 @@ void GeckoEngineView::cancelLifecycleTransition() {
 void GeckoEngineView::syncInactivePresentation() {
   // New Tab keeps its existing presentation/authority path. Resource sleep
   // applies only to committed web documents, including behind a Qt pane.
+  // A tiled tab is still shown on screen even when it is not the active tile.
   if (!engineActive_ && view_ && backend_ && backend_->session()->supportsLifecycleFreeze() &&
+      !backend_->session()->isTabTiled(view_->tabId()) &&
       !view_->documentId().isEmpty() && isWebUrl(documentUrl()))
     backend_->session()->submit(QStringLiteral("set_view_active"),
       {{"tabId", view_->tabId()}, {"documentId", view_->documentId()}, {"active", false}});
@@ -331,6 +334,15 @@ void GeckoEngineView::requestSnapshot(std::function<void(const QImage &)> callba
 
 // The page tool's thumbnail mode: Gecko draws the viewport straight at the
 // small size and writes a JPEG (no full-resolution PNG round trip).
+void GeckoEngineView::setBackdropSampleRect(int slot, const QRect &rect) {
+  if (backend_) backend_->surfaceFor(this)->setBackdropSampleRect(this, slot, rect.intersected(this->rect()));
+}
+
+QImage GeckoEngineView::backdropSample(int slot, QRect *rect) const {
+  if (rect) *rect = QRect();
+  return backend_ ? backend_->surfaceFor(this)->backdropSampleFor(this, slot, rect) : QImage();
+}
+
 void GeckoEngineView::requestThumbnail(int maxWidth, std::function<void(const QImage &)> callback) {
   if (!callback) return;
   const QString token = exportToken();
@@ -647,6 +659,13 @@ void GeckoEngineView::setStatus(const QString &status) {
   update();
 }
 
+void GeckoEngineView::setContainerId(int id) {
+  if (view_ || creating_) return;  // the tab exists (or is being made): its container is fixed
+  requestedContainer_ = qMax(0, id);
+}
+
+int GeckoEngineView::containerId() const { return view_ ? view_->userContextId() : requestedContainer_; }
+
 void GeckoEngineView::createHostTab() {
   if (view_ || creating_ || !backend_) return;
   GeckoSession *session = backend_->session();
@@ -699,7 +718,8 @@ void GeckoEngineView::createHostTab() {
     return;
   }
   creating_ = true;
-  GeckoRequest *request = session->createView(initialUrl_, engineActive_, windowId, property("dalinira-gecko-audio-bootstrap").toJsonObject());
+  GeckoRequest *request = session->createView(initialUrl_, engineActive_, windowId, property("dalinira-gecko-audio-bootstrap").toJsonObject(),
+                                              requestedContainer_);
   initialUrl_.clear();
   backend_->expectCreatedTab(request, this);
   connect(request, &GeckoRequest::finished, this, [this](const QString &status, const QJsonObject &result) {
@@ -884,6 +904,10 @@ void GeckoEngineView::bind(GeckoSessionView *view) {
   connect(view, &GeckoSessionView::loadProgress, this, &EngineView::loadProgress);
   connect(view, &GeckoSessionView::audibleChanged, this, &EngineView::audibleChanged);
   connect(view, &GeckoSessionView::mediaPlayingChanged, this, &GeckoEngineView::mediaPlayingChanged);
+  connect(view, &GeckoSessionView::printRequested, this, &EngineView::printRequested);
+  connect(view, &GeckoSessionView::pdfSaveRequested, this, [this](const QString &token, const QString &name) {
+    emit pdfSaveRequested(exportPath(token, QStringLiteral(".pdf")), name);
+  });
   // fullscreen-v1: the page's element fullscreen takes the browser window
   // (BrowserWindow lets only the shown tab enter; the host checks it too).
   connect(view, &GeckoSessionView::fullScreenChanged, this, [this](bool on) {
@@ -1489,7 +1513,7 @@ SnapshotCache &snapshotCache() {
   static SnapshotCache cache;
   return cache;
 }
-constexpr size_t kMaxViewSnapshots = 6;
+constexpr size_t kMaxViewSnapshots = 3;
 }  // namespace
 
 void GeckoEngineView::invalidateNewTabSnapshot() { snapshotCache().newTab = QImage(); }

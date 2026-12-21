@@ -5,10 +5,12 @@
 #include "layout/browser_layout.h"
 #include "layout/browser_layout_controller.h"
 #include "layout/browser_side_panel.h"
+#include "layout/side_panel_icon_strip.h"
 
 #include <QApplication>
 #include <QCursor>
 #include <QElapsedTimer>
+#include <QEnterEvent>
 #include <QHBoxLayout>
 #include <QLineEdit>
 #include <QMenu>
@@ -20,6 +22,7 @@
 #include <QVBoxLayout>
 
 #include <cassert>
+#include <cstdlib>
 #include <iostream>
 
 using namespace dalinira::layout;
@@ -64,6 +67,13 @@ struct Window {
     window.move(0, 0);
     window.show();
     wait(50);
+  }
+
+  // The icon strip, as BrowserWindow creates it (a child of the body).
+  SidePanelIconStrip *addIconStrip() {
+    auto *strip = new SidePanelIconStrip(body);
+    controller->setIconStrip(strip);
+    return strip;
   }
 
   QPoint bodyPoint(int x) const { return body->mapToGlobal(QPoint(x, body->height() / 2)); }
@@ -508,23 +518,49 @@ void navigationCollapse() {
   std::cout << "navigation collapses under the pointer, glides out, no re-reveal until a new approach: ok\n";
 }
 
-// Docked beside New Tab, the panel shows the page's background through a
+// Glass checks exit without a core dump (no abort).
+#define GLASS_CHECK(condition)                                                     \
+  do {                                                                             \
+    if (!(condition)) {                                                            \
+      std::cerr << "Failed at " << __LINE__ << ": " #condition << std::endl;       \
+      std::_Exit(1);                                                               \
+    }                                                                              \
+  } while (false)
+
+// Docked beside New Tab with the glass look on (off by default, the user
+// turns it on in Settings), the panel shows the page's background through a
 // tinted glass: the purple of the violet preset, darkened, never plain black
-// and never the raw page colour (too transparent).
+// and never the raw page colour (too transparent). With the glass off it
+// keeps its own plain surface.
 void newTabBackdrop(bool dark) {
-  setPersistedAppearanceTheme(dark ? AppearanceTheme::Dark : AppearanceTheme::Light);
+  const AppearanceTheme theme = dark ? AppearanceTheme::Dark : AppearanceTheme::Light;
+  setPersistedAppearanceTheme(theme);
+  // The glass reads light/dark from the application palette, which the
+  // browser sets from the saved theme at startup: do the same here.
+  applyApplicationTheme(qApp, theme);
   Window w;
   w.controller->setNewTabActive(true, false);
   w.controller->setLayoutMode(BrowserLayoutMode::VerticalTabsLeft, false);
   w.panel->setBackdropPageArea(w.pages);
   wait(30);
   const QPoint sample(w.panel->width() - 20, w.panel->height() - 40);
-  const QColor plain = w.panel->grab().toImage().pixelColor(sample);
   NewTabBackdrop violet;
   violet.valid = true;
   violet.baseColor = QColor(7, 17, 31);
   violet.cssImage = QStringLiteral("linear-gradient(135deg, rgb(37, 21, 88), rgb(125, 47, 228) 55%, rgb(218, 49, 152))");
   violet.overlay = QColor(2, 8, 18, 0);
+
+  // Glass off (the default): the New Tab background does not show through.
+  GLASS_CHECK(!w.panel->isTranslucentEnabled());
+  const QColor opaque = w.panel->grab().toImage().pixelColor(sample);
+  w.panel->setNewTabBackdrop(violet);
+  wait(30);
+  GLASS_CHECK(w.panel->grab().toImage().pixelColor(sample) == opaque);
+  w.panel->setNewTabBackdrop({});
+
+  w.panel->setTranslucentEnabled(true);
+  wait(30);
+  const QColor plain = w.panel->grab().toImage().pixelColor(sample);
   w.panel->setNewTabBackdrop(violet);
   wait(30);
   const QColor glass = w.panel->grab().toImage().pixelColor(sample);
@@ -532,13 +568,163 @@ void newTabBackdrop(bool dark) {
             << glass.red() << "," << glass.green() << "," << glass.blue() << ")" << std::endl;
   // The violet shows through (blue over green), yet the glass keeps the
   // theme's contrast for the panel's text.
-  assert(glass.blue() > glass.green() + 15 && glass != plain);
-  if (dark) assert(glass.blue() > plain.blue() + 20 && glass.lightness() < 110);
-  else assert(glass.lightness() > 150);
+  GLASS_CHECK(glass.blue() > glass.green() + 15 && glass != plain);
+  if (dark) GLASS_CHECK(glass.blue() > plain.blue() + 20 && glass.lightness() < 110);
+  else GLASS_CHECK(glass.lightness() > 150);
   w.panel->setNewTabBackdrop({});
   wait(30);
-  assert(w.panel->grab().toImage().pixelColor(sample) == plain);
+  GLASS_CHECK(w.panel->grab().toImage().pixelColor(sample) == plain);
   std::cout << (dark ? "dark" : "light") << " theme: New Tab background through the panel's tinted glass: ok\n";
+}
+
+// Strip checks exit without a core dump (no abort).
+#define STRIP_CHECK(condition)                                                     \
+  do {                                                                             \
+    if (!(condition)) {                                                            \
+      std::cerr << "Failed at " << __LINE__ << ": " #condition << std::endl;       \
+      std::_Exit(1);                                                               \
+    }                                                                              \
+  } while (false)
+
+// "Show icons while hidden": with auto-hide in effect, a website leaves a
+// narrow strip of icons beside the page; hovering it (after a short delay)
+// reveals the panel over the page, which never moves.
+void iconStrip(BrowserLayoutMode mode, bool autoHide) {
+  Window w;
+  SidePanelIconStrip *strip = w.addIconStrip();
+  w.controller->setAutoHideEnabled(autoHide);
+  w.controller->setIconStripEnabled(true);
+  w.controller->setNewTabActive(false, false);
+  w.controller->setLayoutMode(mode, false);
+  wait(50);
+  const int stripWidth = BrowserLayoutController::kIconStripWidth;
+  STRIP_CHECK(w.state() == SidePanelState::Collapsed);
+  STRIP_CHECK(w.controller->isIconStripShown() && strip->isVisible());
+  STRIP_CHECK(strip->width() == stripWidth && strip->height() == w.body->height());
+  STRIP_CHECK(w.pages->width() == w.body->width() - stripWidth);
+  if (w.controller->panelOnLeft()) assert(strip->x() == 0 && w.pages->x() == stripWidth);
+  else STRIP_CHECK(strip->geometry().right() == w.body->width() - 1 && w.pages->x() == 0);
+  const QRect pageGeometry = w.pages->geometry();
+
+  // Hover: not at once, then the panel over the strip and the page.
+  const QPointF inside(10, 100);
+  QEnterEvent enter(inside, inside, strip->mapToGlobal(inside));
+  QApplication::sendEvent(strip, &enter);
+  wait(60);
+  STRIP_CHECK(w.state() == SidePanelState::Collapsed);
+  wait(BrowserLayoutController::kIconStripRevealDelayMs + 80);
+  STRIP_CHECK(w.state() == SidePanelState::Revealed);
+  STRIP_CHECK(w.pages->geometry() == pageGeometry && strip->isVisible());
+
+  // Leaving the panel for the page: hidden again, the strip stays.
+  const int far = w.controller->panelOnLeft() ? w.body->width() - 100 : 100;
+  QEvent leave(QEvent::Leave);
+  QApplication::sendEvent(strip, &leave);
+  w.point(far);
+  wait(BrowserLayoutController::kHideDelayMs + 150);
+  STRIP_CHECK(w.state() == SidePanelState::Collapsed);
+  STRIP_CHECK(w.controller->isIconStripShown() && w.pages->geometry() == pageGeometry);
+
+  // A hover that leaves before the delay reveals nothing.
+  QApplication::sendEvent(strip, &enter);
+  wait(40);
+  QApplication::sendEvent(strip, &leave);
+  wait(BrowserLayoutController::kIconStripRevealDelayMs + 80);
+  STRIP_CHECK(w.state() == SidePanelState::Collapsed);
+  QApplication::sendEvent(strip, &leave);
+
+  // Moving over the strip (choosing an icon) restarts the wait: the panel
+  // opens only once the pointer rests; a click cancels it.
+  QApplication::sendEvent(strip, &enter);
+  const int half = BrowserLayoutController::kIconStripRevealDelayMs * 2 / 3;
+  wait(half);
+  QMouseEvent move(QEvent::MouseMove, QPointF(10, 140), strip->mapToGlobal(QPointF(10, 140)), Qt::NoButton,
+                   Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(strip, &move);
+  wait(half);
+  STRIP_CHECK(w.state() == SidePanelState::Collapsed);
+  wait(half);
+  STRIP_CHECK(w.state() == SidePanelState::Revealed);
+  QApplication::sendEvent(strip, &leave);
+  w.point(far);
+  wait(BrowserLayoutController::kHideDelayMs + 150);
+  STRIP_CHECK(w.state() == SidePanelState::Collapsed);
+  QApplication::sendEvent(strip, &enter);
+  wait(half);
+  QMouseEvent press(QEvent::MouseButtonPress, QPointF(10, 140), strip->mapToGlobal(QPointF(10, 140)), Qt::LeftButton,
+                    Qt::LeftButton, Qt::NoModifier);
+  QApplication::sendEvent(strip, &press);
+  QMouseEvent release(QEvent::MouseButtonRelease, QPointF(10, 140), strip->mapToGlobal(QPointF(10, 140)),
+                      Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(strip, &release);
+  wait(BrowserLayoutController::kIconStripRevealDelayMs + 100);
+  STRIP_CHECK(w.state() == SidePanelState::Collapsed);
+  QApplication::sendEvent(strip, &leave);
+  STRIP_CHECK(strip->property("panelOnRight").toBool() == !w.controller->panelOnLeft());
+
+  // A menu open over the revealed panel holds it.
+  QApplication::sendEvent(strip, &enter);
+  wait(BrowserLayoutController::kIconStripRevealDelayMs + 80);
+  STRIP_CHECK(w.state() == SidePanelState::Revealed);
+  QApplication::sendEvent(strip, &leave);
+  QMenu menu(w.panel);
+  menu.addAction(QStringLiteral("x"));
+  menu.popup(w.panel->mapToGlobal(QPoint(20, 20)));
+  wait(50);
+  w.point(far);
+  wait(BrowserLayoutController::kHideDelayMs + 150);
+  STRIP_CHECK(w.state() == SidePanelState::Revealed);
+  menu.close();
+  wait(50);
+  w.point(far);
+  wait(BrowserLayoutController::kHideDelayMs + 150);
+  STRIP_CHECK(w.state() == SidePanelState::Collapsed && w.controller->isIconStripShown());
+
+  // New Tab: the panel docked, no strip; back to a website: the strip.
+  w.controller->setNewTabActive(true, false);
+  wait(50);
+  STRIP_CHECK(w.state() == SidePanelState::Docked && !w.controller->isIconStripShown() && !strip->isVisible());
+  w.controller->setNewTabActive(false, false);
+  wait(BrowserLayoutController::kNavigationSlideMs + 100);
+  STRIP_CHECK(w.state() == SidePanelState::Collapsed && w.controller->isIconStripShown());
+  STRIP_CHECK(w.pages->geometry() == pageGeometry);
+
+  // Full screen: nothing beside or over the page.
+  w.controller->setFullScreen(true);
+  wait(50);
+  STRIP_CHECK(!w.controller->isIconStripShown() && !strip->isVisible() && w.pageFillsBody());
+  w.controller->setFullScreen(false);
+  wait(50);
+  STRIP_CHECK(w.controller->isIconStripShown() && w.pages->geometry() == pageGeometry);
+
+  // Switched off: the page takes the full width again, no gap left.
+  w.controller->setIconStripEnabled(false);
+  wait(50);
+  STRIP_CHECK(!w.controller->isIconStripShown() && !strip->isVisible() && w.pageFillsBody());
+  STRIP_CHECK(w.bodyLayout->indexOf(strip) == -1);
+  w.controller->setIconStripEnabled(true);
+  wait(50);
+  STRIP_CHECK(w.controller->isIconStripShown());
+
+  // The classic layout never shows it.
+  w.controller->setLayoutMode(BrowserLayoutMode::Classic, false);
+  wait(50);
+  STRIP_CHECK(!w.controller->isIconStripShown() && !strip->isVisible() && w.pageFillsBody());
+  std::cout << "icon strip (" << layoutModeToString(mode).toStdString() << "): beside the page, hover reveals over it: ok\n";
+}
+
+// Without auto-hide (pinned), the setting changes nothing.
+void iconStripNeedsAutoHide() {
+  Window w;
+  SidePanelIconStrip *strip = w.addIconStrip();
+  w.controller->setAutoHideEnabled(false);
+  w.controller->setIconStripEnabled(true);
+  w.controller->setNewTabActive(false, false);
+  w.controller->setLayoutMode(BrowserLayoutMode::VerticalTabsLeft, false);
+  wait(50);
+  STRIP_CHECK(w.state() == SidePanelState::Docked);
+  STRIP_CHECK(!w.controller->isIconStripShown() && !strip->isVisible());
+  std::cout << "icon strip: pinned panel, no strip: ok\n";
 }
 
 }  // namespace
@@ -560,6 +746,10 @@ int main(int argc, char **argv) {
   navigationCollapse();
   newTabBackdrop(true);
   newTabBackdrop(false);
+  iconStrip(BrowserLayoutMode::VerticalTabsLeft, true);
+  iconStrip(BrowserLayoutMode::VerticalTabsRight, true);
+  iconStrip(BrowserLayoutMode::FloatingSidebar, true);
+  iconStripNeedsAutoHide();
   std::cout << "side panel auto-hide: all checks passed\n";
   return 0;
 }

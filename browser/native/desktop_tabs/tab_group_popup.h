@@ -19,10 +19,14 @@ class TabGroupPopup : public QWidget {
 
   void showForGroup(const QUuid &groupId, const QPoint &globalPosBelowChip);
   void refreshAppearance();
+  // "Alana taşı" row: shown only while the window has workspaces to move to.
+  void setWorkspaceMoveAvailable(bool available);
 
  signals:
   void newTabInGroupRequested(const QUuid &groupId);
   void moveGroupToNewWindowRequested(const QUuid &groupId);
+  // globalPos: under the row, where the workspace list opens.
+  void moveGroupToWorkspaceRequested(const QUuid &groupId, const QPoint &globalPos);
   void closeGroupRequested(const QUuid &groupId);
   void ungroupRequested(const QUuid &groupId);
   void deleteGroupRequested(const QUuid &groupId);
@@ -42,6 +46,7 @@ class TabGroupPopup : public QWidget {
   QWidget *colorPaletteRow_ = nullptr;
   QVector<QPushButton *> colorButtons_;
   QColor currentGroupColor_;
+  QPushButton *moveWorkspaceBtn_ = nullptr;
 };
 
 }  // namespace dalinira::desktop_tabs

@@ -2,6 +2,43 @@
 
 All notable release-facing changes to DaliNira Browser are documented here.
 
+## [9.1.4] - 2026-12-22
+
+### Added
+
+- Split view (tab tiling): up to four tabs side by side in one window. Tab menu: Tile, New tiled tab, Untile, Layout; Alt+T opens a new tiled tab; the Tiled tabs toolbar button shows the count. Inactive panes can sleep and wake on click. On by default (Settings > Features > Tab tiling).
+- "Open link in split tab" in the link, bookmark, History and New Tab shortcut menus.
+- Containers: each container has its own cookies and site data. "Open in another container" (tab menu), "Open link in container" (link menu), and a manager under Settings > Workspaces and containers.
+- Workspaces: separate spaces for tabs, each with its own container, pinned tabs and folders; Alt+Page Down / Alt+Page Up to switch, "Move to workspace" in the tab and group menus. Off by default (Settings > Features).
+- PDF viewer (Gecko's pdf.js, PDF scripts and XFA forms off): search, print and save PDFs. Settings > Site Settings and Permissions > PDF documents chooses between opening and downloading. Site print buttons and Ctrl+P open the print dialog.
+- Side panel compact mode: the page reaches the window top in side layouts; the window buttons appear when the pointer reaches the top edge.
+- Side panel pinned grid (saved sites and pinned tabs as icons) and tab groups as folders.
+- Side panel icon strip: tab icons stay visible while the auto-hidden panel is closed (Settings > Appearance; off by default).
+- Translucent side panel with live page glass: the page behind the panel shows through, blurred, with adjustable opacity and blur; the window-button strip follows it (Settings > Appearance; off by default).
+- "Show bookmarks in the side panel" (Settings > Appearance; off by default).
+- Classic layout compact top bar: address bar and tabs on one row with a draggable divider (Settings > Appearance; off by default).
+- Sound effects whitelist mode: effects run only on the sites in your lists (Sound effects > Site profiles; off by default).
+- Settings > Features: a "DaliNira features" card with an on/off switch for ten features.
+- Native MPRIS media controls with artwork and seeking (Settings > Features > Media controls).
+- Web app hub: all web app windows share one taskbar launcher, which reopens the last app. Quick launcher: stay on top, copy link, open in browser, find in page.
+- 13 DaliNira New Tab wallpapers.
+- docs/FEATURES.md lists every feature and what to turn on after installing; the README links to it.
+
+### Changed
+
+- Less memory: New Tab pages share one content process, a smaller back/forward cache, fewer cached page frames, the Mesa EGL vendor is preferred for the interface on hybrid-GPU systems, and the side panel wallpaper is decoded at its shown size.
+- Settings > Appearance has Classic, Left and Right layout cards; the Auto-hide side tabs box decides whether the panel hides.
+- Adult content protection is off by default on new installs; existing profiles keep their setting.
+- The quick launcher arc takes pointer input, so the page under it no longer reacts.
+
+### Fixed
+
+- YouTube showed a pre-roll ad on a fresh watch-page load: webNavigation listeners never fired, so uBlock Origin's site scriptlets were not registered.
+- The New Tab right-click menu items did nothing.
+- With the floating side panel, duplicating a tab could leave the page black.
+- Pinning a tab already in its place did not refresh the side panel.
+- In split view, the side panel flipped open and closed over a tiled New Tab.
+
 ## [9.1.3] - 2026-12-16
 
 ### Security

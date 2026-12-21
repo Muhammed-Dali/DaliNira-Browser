@@ -60,6 +60,8 @@ class GeckoEngineView : public EngineView {
   void requestReaderArticle(std::function<void(const QVariant &)> callback) override;
   void requestSnapshot(std::function<void(const QImage &)> callback) override;
   void requestThumbnail(int maxWidth, std::function<void(const QImage &)> callback) override;
+  void setBackdropSampleRect(int slot, const QRect &rect) override;
+  QImage backdropSample(int slot, QRect *rect) const override;
   bool hasOwnPrintDialog() const override { return false; }
   void printToPrinter(const QString &printerName, int copies) override;
   void printToPdf(const QString &filePath) override;
@@ -75,6 +77,11 @@ class GeckoEngineView : public EngineView {
   bool setLifecycleState(TabLifecycleState state) override { return lifecycleState() == state; }
   bool requestLifecycleState(TabLifecycleState state, std::function<void(bool)> done, bool userInitiated = false) override;
   void cancelLifecycleTransition() override;
+
+  // containers-v1: honoured only until the host tab exists; afterwards the
+  // bound tab's own container (as the host reported it) is the answer.
+  void setContainerId(int id) override;
+  int containerId() const override;
 
   void load(const QUrl &url) override;
   void reload() override;
@@ -253,6 +260,7 @@ class GeckoEngineView : public EngineView {
   bool engineActive_ = false;
   bool creating_ = false;
   bool closing_ = false;
+  int requestedContainer_ = 0;  // for the host tab's creation
   bool moving_ = false;    // a tab move is in progress (moveToWindow)
   void onWindowChanged();
   QByteArray pendingNewTab_;

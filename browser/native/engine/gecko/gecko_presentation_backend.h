@@ -49,6 +49,18 @@ class GeckoPresentationBackend : public QObject {
   // The last frame this transport presented, as a compositor-owned copy
   // (never client memory); null where the transport has none (X11).
   virtual QImage lastPresentedFrame() const { return {}; }
+  // Live glass (slot 0: side panel, 1: window controls strip): page pixels
+  // under `rect` (page coordinates, logical; empty stops that slot). Null
+  // where the transport has none (X11).
+  virtual void setBackdropSampleRect(int slot, const QRect &rect) {
+    Q_UNUSED(slot);
+    Q_UNUSED(rect);
+  }
+  virtual QImage backdropSample(int slot, QRect *rect) const {
+    Q_UNUSED(slot);
+    if (rect) *rect = QRect();
+    return {};
+  }
   virtual QSize hostNativeSize(const QWidget *container) const {
     if (!container) return {};
     const qreal ratio = hostDevicePixelRatio(container->devicePixelRatioF());

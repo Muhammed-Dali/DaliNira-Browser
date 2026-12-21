@@ -4,6 +4,8 @@
 #include <QUrl>
 #include <QVector>
 #include <QHash>
+
+class QMenu;
 class QGridLayout;
 class QLabel;
 class QToolButton;
@@ -29,6 +31,8 @@ class SidePanelQuickAccessWidget : public QWidget {
  signals:
   void activated(const QUrl &url);
   void removeRequested(const QUrl &url);
+  // A not-yet-open site's menu, before it shows: listeners may add items.
+  void menuAboutToShow(const QUrl &url, QMenu *menu);
   void tabActivated(int tabIndex);
   void tabContextMenuRequested(int tabIndex, QPoint globalPosition);
   // A pinned tab's icon was dragged and released at `globalPosition`.

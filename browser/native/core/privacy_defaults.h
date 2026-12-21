@@ -55,7 +55,13 @@ inline constexpr bool kDefaultStripTrackingParameters = true;
 inline constexpr bool kDefaultGlobalPrivacyControl = true;
 // Gecko HTTPS-Only mode: "off", "pbm_only" or "all".
 inline QString defaultHttpsOnlyMode() { return QStringLiteral("off"); }
-inline constexpr bool kDefaultAdultContentProtection = true;
+// Off like Chrome/Brave (since 2026-12-20). Profiles used before then keep
+// it on: BrowserProfileService stores an explicit "on" once at their first
+// start (adultContentProtectionDefaultCheckedKey()).
+inline constexpr bool kDefaultAdultContentProtection = false;
+inline QString adultContentProtectionDefaultCheckedKey() {
+  return QStringLiteral("privacy/adultContentProtectionDefaultChecked");
+}
 // "partition_foreign", "third_party", "reject_trackers", "block_all" or "allow_all".
 inline QString defaultCookiePolicy() { return QStringLiteral("third_party"); }
 // "block" or "allow" (active mixed content).

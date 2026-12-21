@@ -5198,7 +5198,7 @@ void checkPrivacyRestoreDefaults() {
   profile.setStrictResistFingerprintingEnabled(true);
   profile.setStandardFontsKatiEnabled(false);
   profile.setStandardFontsSikiEnabled(true);
-  profile.setAdultContentProtectionEnabled(false);
+  profile.setAdultContentProtectionEnabled(!privacy::kDefaultAdultContentProtection);
   profile.setCookiePolicy(QStringLiteral("allow_all"));
   profile.setInsecureContentPolicy(QStringLiteral("allow"));
   profile.setSiteDataPolicy(QStringLiteral("delete_on_exit"));
@@ -5400,7 +5400,7 @@ void checkPrivacyRestoreDefaults() {
               !check("settings-privacy-strict-rfp")->isChecked() && check("settings-privacy-gpc")->isChecked() &&
               check("settings-privacy-strip-tracking")->isChecked() && check("settings-privacy-cookie-notices")->isChecked() &&
               check("settings-privacy-auto-reload")->isChecked() && check("settings-privacy-https-default")->isChecked() &&
-              check("settings-privacy-adult-protection")->isChecked(),
+              check("settings-privacy-adult-protection")->isChecked() == privacy::kDefaultAdultContentProtection,
           "a switch does not show its default after the reset");
   {
     auto *kati = check("settings-privacy-standard-fonts");

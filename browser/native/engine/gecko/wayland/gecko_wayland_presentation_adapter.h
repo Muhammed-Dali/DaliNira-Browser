@@ -28,6 +28,8 @@ class GeckoWaylandPresentationAdapter final : public GeckoPresentationBackend {
   bool keyboardInTopLevel() const override;
   qreal hostDevicePixelRatio(qreal presentationRatio) const override;
   QImage lastPresentedFrame() const override;
+  void setBackdropSampleRect(int slot, const QRect &rect) override;
+  QImage backdropSample(int slot, QRect *rect) const override;
   void holdForTabSwitch() override;
   // The browser's shortcut decision point: asked for every key press before
   // it is forwarded to the page (true = consumed by the chrome). Applies to

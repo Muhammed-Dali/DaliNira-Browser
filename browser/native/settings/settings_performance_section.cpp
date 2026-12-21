@@ -136,6 +136,26 @@ QWidget *SettingsPage::createPerformanceSection() {
     modeFrameWidgets.push_back(frame);
   }
 
+  // Shows the selected card (no policy change).
+  auto showModeSelection = [modeInfos, modeFrameWidgets, modeRadioButtons](int index) {
+    if (index < 0 || index >= static_cast<int>(modeInfos.size())) return;
+    for (int i = 0; i < static_cast<int>(modeFrameWidgets.size()); ++i) {
+      const bool isSelected = (i == index);
+      modeFrameWidgets[i]->setProperty("selected", isSelected);
+      modeFrameWidgets[i]->style()->unpolish(modeFrameWidgets[i]);
+      modeFrameWidgets[i]->style()->polish(modeFrameWidgets[i]);
+      if (modeRadioButtons[i]->isChecked() != isSelected) modeRadioButtons[i]->setChecked(isSelected);
+    }
+  };
+  // The policy changed elsewhere (Settings › Features "Tab sleeping").
+  if (perfManager) {
+    connect(perfManager, &dalinira::TabPerformanceManager::policyModeChanged, cardsContainer,
+            [modeInfos, showModeSelection](dalinira::PerformancePolicyMode mode) {
+      if (mode == dalinira::PerformancePolicyMode::MaximumPerformance) mode = dalinira::PerformancePolicyMode::Balanced;
+      for (int i = 0; i < static_cast<int>(modeInfos.size()); ++i)
+        if (modeInfos[i].mode == mode) showModeSelection(i);
+    });
+  }
   auto updateModeSelection = [modeInfos, modeFrameWidgets, modeRadioButtons, perfManager](int index) {
     if (index < 0 || index >= static_cast<int>(modeInfos.size())) return;
     const auto selectedMode = modeInfos[index].mode;
@@ -259,6 +279,9 @@ QWidget *SettingsPage::createPerformanceSection() {
   languageRefreshers_.push_back([relabelSleepChoices, shownMode] { relabelSleepChoices(shownMode()); });
   connect(btnGroup, &QButtonGroup::idClicked, sleepAfterCombo,
           [relabelSleepChoices, shownMode](int) { relabelSleepChoices(shownMode()); });
+  if (perfManager)
+    connect(perfManager, &dalinira::TabPerformanceManager::policyModeChanged, sleepAfterCombo,
+            [relabelSleepChoices, shownMode] { relabelSleepChoices(shownMode()); });
   if (perfManager) {
     connect(perfManager, &dalinira::TabPerformanceManager::tabLifecycleStateChanged, sleepingLabel,
             [updateSleepingCount](TabManager::TabId, dalinira::TabLifecycleState) { updateSleepingCount(); });

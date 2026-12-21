@@ -137,5 +137,56 @@ int main(int argc, char **argv) {
   const int anchoredCount = window.tabCount();
   pin(&window, anchorA)->click(); settle();
   CHECK(window.currentEngineView() == one && window.tabCount() == anchoredCount);
+
+  // Workspace tags survive every rewrite of the list (move, add, remove).
+  const QUuid school = QUuid::createUuid();
+  CHECK(profile.setQuickAccessWorkspace(github, school, QStringLiteral("gecko")));
+  CHECK(!profile.setQuickAccessWorkspace(github, school, QStringLiteral("gecko")));  // unchanged
+  CHECK(!profile.setQuickAccessWorkspace(QUrl(QStringLiteral("https://nope.example/")), school, QStringLiteral("gecko")));
+  CHECK(profile.moveQuickAccess(github, 99, QStringLiteral("gecko")));
+  const QUrl third(QStringLiteral("https://third.example/"));
+  CHECK(profile.addQuickAccess(third, QStringLiteral("Third"), QStringLiteral("gecko")));
+  CHECK(profile.removeQuickAccess(third, QStringLiteral("gecko")));
+  const auto workspacesOf = [&](const QUrl &url) {
+    for (const auto &item : profile.quickAccessItems(QStringLiteral("gecko")))
+      if (item.url == url) return item.workspaceIds;
+    return QList<QUuid>{QUuid::createUuid()};  // not saved: never equal to a real list
+  };
+  CHECK(workspacesOf(github) == QList<QUuid>{school});
+  CHECK(workspacesOf(anchorA).isEmpty());  // untagged = first workspace
+  std::cout << "PASS saved sites keep their workspace through every list change\n";
+
+  // One site, several workspaces' grids; the last one cannot be removed.
+  const QUuid work = QUuid::createUuid();
+  CHECK(profile.setQuickAccessShownIn(github, work, true, QStringLiteral("gecko")));
+  CHECK(!profile.setQuickAccessShownIn(github, work, true, QStringLiteral("gecko")));  // already shown
+  CHECK((workspacesOf(github) == QList<QUuid>{school, work}));
+  CHECK(profile.moveQuickAccess(github, 0, QStringLiteral("gecko")));
+  CHECK(profile.addQuickAccess(third, QStringLiteral("Third"), QStringLiteral("gecko")));
+  CHECK((workspacesOf(github) == QList<QUuid>{school, work}));
+  CHECK(profile.setQuickAccessShownIn(github, school, false, QStringLiteral("gecko")));
+  CHECK(workspacesOf(github) == QList<QUuid>{work});
+  CHECK(!profile.setQuickAccessShownIn(github, work, false, QStringLiteral("gecko")));  // the last one
+  CHECK(workspacesOf(github) == QList<QUuid>{work});
+  CHECK(!profile.setQuickAccessShownIn(QUrl(QStringLiteral("https://nope.example/")), work, true, QStringLiteral("gecko")));
+  // An untagged site (the first workspace's) shown in another one too: the
+  // first workspace is named so it stays there.
+  const QUuid first = profile.workspaces()->first().id;
+  CHECK(profile.setQuickAccessShownIn(anchorA, work, true, QStringLiteral("gecko")));
+  CHECK((workspacesOf(anchorA) == QList<QUuid>{first, work}));
+  CHECK(!profile.setQuickAccessShownIn(anchorA, first, true, QStringLiteral("gecko")));
+  // A deleted workspace leaves every list; an emptied list is the first's.
+  const auto extra = profile.workspaces()->add(QStringLiteral("Ek"), QString(), QStringLiteral("blue"), 0);
+  CHECK(extra);
+  CHECK(profile.setQuickAccessWorkspace(third, extra->id, QStringLiteral("gecko")));
+  CHECK(profile.setQuickAccessShownIn(anchorA, extra->id, true, QStringLiteral("gecko")));
+  CHECK(profile.workspaces()->remove(extra->id));
+  CHECK(workspacesOf(third).isEmpty());
+  CHECK((workspacesOf(anchorA) == QList<QUuid>{first, work}));
+  // "Only this workspace".
+  CHECK(profile.setQuickAccessWorkspace(github, school, QStringLiteral("gecko")));
+  CHECK(workspacesOf(github) == QList<QUuid>{school});
+  CHECK(profile.removeQuickAccess(third, QStringLiteral("gecko")));
+  std::cout << "PASS a saved site can belong to several workspaces\n";
   std::cout << "PASS saved site rows, lazy in-place pages, repeated clicks, layout changes, adoption, unpinning and session restore\n";
 }

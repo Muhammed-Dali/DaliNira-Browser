@@ -91,16 +91,60 @@ QString quickAccessStorageKey(const QString &engine) {
   return QStringLiteral("newtab/%1/quickAccess").arg(normalizeEngineScope(engine));
 }
 
+// One saved site as stored; the workspace only when it has one.
+QJsonObject quickAccessObject(const BrowserProfileService::QuickAccessItem &item) {
+  QJsonObject object{{QStringLiteral("url"), item.url.toString(QUrl::FullyEncoded)}, {QStringLiteral("title"), item.title}};
+  QJsonArray workspaces;
+  for (const QUuid &id : item.workspaceIds)
+    if (!id.isNull()) workspaces.append(id.toString(QUuid::WithoutBraces));
+  if (!workspaces.isEmpty()) object.insert(QStringLiteral("workspaces"), workspaces);
+  return object;
+}
+
+// "workspaces": [..]; the single "workspace" of the first step-4 builds too.
+QList<QUuid> quickAccessWorkspaces(const QJsonObject &object) {
+  QList<QUuid> ids;
+  const auto add = [&ids](const QString &text) {
+    const QUuid id = QUuid::fromString(text);
+    if (!id.isNull() && !ids.contains(id)) ids.append(id);
+  };
+  for (const QJsonValue &value : object.value(QStringLiteral("workspaces")).toArray()) add(value.toString());
+  if (ids.isEmpty()) add(object.value(QStringLiteral("workspace")).toString());
+  return ids;
+}
+
 }  // namespace
 
 #include "site_protection_service.h"
 #include "core/tracker_stats_store.h"
 #include "i18n/i18n.h"
+#include "core/workspace_registry.h"
 
 BrowserProfileService::BrowserProfileService(const QString &dataDirectory, const BrowserPolicy *policy, QObject *parent, bool privateMode, QNetworkAccessManager *suggestionNetwork)
     : QObject(parent), policy_(policy), privateMode_(privateMode), dataDirectory_(QFileInfo(dataDirectory).absoluteFilePath()),
       preferences_(dataDirectory_ + "/browser-preferences.ini", QSettings::IniFormat) {
+  // Used before: the installation went through (or into) its first-run
+  // setup, or a previous start of this service left its files here
+  // (decided before anything below creates them). Start-up writes other
+  // entries, such as the engine's folder and the engine-settings mark in
+  // browser-preferences.ini, before this service exists: those say nothing.
+  const bool usedBefore = [this] {
+    const auto &onboarding = dalinira::onboarding::OnboardingManager::instance();
+    if (onboarding.isOnboardingCompleted() || onboarding.currentStepIndex() > 0) return true;
+    for (const char *name : {"site-protection.ini", "tracker-stats.json"})
+      if (QFileInfo::exists(QDir(dataDirectory_).filePath(QLatin1String(name)))) return true;
+    return false;
+  }();
   QDir().mkpath(dataDirectory);
+  // Adult content protection became off by default for new installs
+  // (2026-12-20). Once per profile: a profile used before that never stored
+  // the switch lived with "on", so it keeps it.
+  if (!privateMode_ && !preferences_.contains(dalinira::privacy::adultContentProtectionDefaultCheckedKey())) {
+    if (usedBefore && !preferences_.contains(dalinira::privacy::adultContentProtectionKey()))
+      preferences_.setValue(dalinira::privacy::adultContentProtectionKey(), true);
+    preferences_.setValue(dalinira::privacy::adultContentProtectionDefaultCheckedKey(), true);
+    preferences_.sync();
+  }
   QFile::setPermissions(dataDirectory_, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
   QFile::setPermissions(dataDirectory_ + QStringLiteral("/browser-preferences.ini"), QFileDevice::ReadOwner | QFileDevice::WriteOwner);
   // Shared readers take the adult-content switch from this file; a private
@@ -229,7 +273,7 @@ void BrowserProfileService::handleDownloadContext(const dalinira::engine::Engine
     request.connectionCount = 4;
     request.allowParallel = true;
     request.overwriteExisting = true;
-    request.userAgent = !context.userAgent.isEmpty() ? context.userAgent : QByteArray("DaliNira/9.1.3 (Gecko)");
+    request.userAgent = !context.userAgent.isEmpty() ? context.userAgent : QByteArray("DaliNira/9.1.4 (Gecko)");
     request.referrer = context.referrer;
     request.cookies = context.cookies;
     request.isPrivate = context.isPrivate;
@@ -1009,6 +1053,17 @@ void BrowserProfileService::setAsksDownloadLocation(bool enabled) {
   preferences_.sync();
 }
 
+bool BrowserProfileService::opensPdfInViewer() const {
+  return preferences_.value(QStringLiteral("downloads/openPdfInViewer"), true).toBool();
+}
+
+void BrowserProfileService::setOpensPdfInViewer(bool enabled) {
+  if (opensPdfInViewer() == enabled) return;
+  preferences_.setValue(QStringLiteral("downloads/openPdfInViewer"), enabled);
+  preferences_.sync();
+  emit contentSettingsChanged();
+}
+
 bool BrowserProfileService::supportsProfileWideDataClearing() const {
   if (privateMode_) return false;
   auto *backend = dalinira::engine::EngineBackend::instance();
@@ -1656,7 +1711,7 @@ QList<BrowserProfileService::QuickAccessItem> BrowserProfileService::quickAccess
         if (u.isValid()) {
           QString t = obj.value(QStringLiteral("title")).toString();
           if (t.isEmpty()) t = u.host();
-          items.append({u, t});
+          items.append({u, t, quickAccessWorkspaces(obj)});
         }
       }
     }
@@ -1713,9 +1768,7 @@ bool BrowserProfileService::moveQuickAccess(const QUrl &url, int toIndex, const 
   if (!safe.isValid()) return false;
   const QString scope = normalizeEngineScope(engine);
   QJsonArray list;
-  for (const auto &item : quickAccessItems(scope)) {
-    list.append(QJsonObject{{QStringLiteral("url"), item.url.toString(QUrl::FullyEncoded)}, {QStringLiteral("title"), item.title}});
-  }
+  for (const auto &item : quickAccessItems(scope)) list.append(quickAccessObject(item));
   const QString encoded = safe.toString(QUrl::FullyEncoded);
   int from = -1;
   for (int i = 0; i < list.size(); ++i) {
@@ -1736,6 +1789,65 @@ bool BrowserProfileService::moveQuickAccess(const QUrl &url, int toIndex, const 
   return true;
 }
 
+bool BrowserProfileService::setQuickAccessWorkspace(const QUrl &url, const QUuid &workspaceId, const QString &engine) {
+  if (privateMode_) return false;
+  const QUrl safe = BrowserSecurity::sanitizeUrlForPersistence(url);
+  if (!safe.isValid()) return false;
+  const QString scope = normalizeEngineScope(engine);
+  QList<QuickAccessItem> items = quickAccessItems(scope);
+  const QList<QUuid> only = workspaceId.isNull() ? QList<QUuid>{} : QList<QUuid>{workspaceId};
+  bool changed = false;
+  for (auto &item : items) {
+    if (item.url != safe) continue;
+    if (item.workspaceIds == only) return false;
+    item.workspaceIds = only;
+    changed = true;
+    break;
+  }
+  if (!changed) return false;
+  writeQuickAccessItems(scope, items);
+  return true;
+}
+
+bool BrowserProfileService::setQuickAccessShownIn(const QUrl &url, const QUuid &workspaceId, bool shown,
+                                                  const QString &engine) {
+  if (privateMode_ || workspaceId.isNull()) return false;
+  const QUrl safe = BrowserSecurity::sanitizeUrlForPersistence(url);
+  if (!safe.isValid()) return false;
+  const QString scope = normalizeEngineScope(engine);
+  QList<QuickAccessItem> items = quickAccessItems(scope);
+  for (auto &item : items) {
+    if (item.url != safe) continue;
+    // An untagged site is the first workspace's: name it before adding another.
+    QList<QUuid> ids = item.workspaceIds;
+    if (ids.isEmpty() && workspaces()) ids.append(workspaces()->first().id);
+    if (shown == ids.contains(workspaceId)) return false;
+    if (shown) ids.append(workspaceId);
+    else if (ids.size() == 1) return false;  // the last grid; "Kaldır" removes the site
+    else ids.removeAll(workspaceId);
+    item.workspaceIds = ids;
+    writeQuickAccessItems(scope, items);
+    return true;
+  }
+  return false;
+}
+
+void BrowserProfileService::writeQuickAccessItems(const QString &scope, const QList<QuickAccessItem> &items) {
+  QJsonArray list;
+  for (const auto &item : items) list.append(quickAccessObject(item));
+  preferences_.setValue(quickAccessStorageKey(scope), QJsonDocument(list).toJson(QJsonDocument::Compact));
+  preferences_.sync();
+  emit quickAccessChanged();
+}
+
+void BrowserProfileService::dropQuickAccessWorkspace(const QUuid &removed) {
+  const QString scope = normalizeEngineScope(QStringLiteral("gecko"));
+  QList<QuickAccessItem> items = quickAccessItems(scope);
+  bool changed = false;
+  for (auto &item : items) changed = item.workspaceIds.removeAll(removed) > 0 || changed;
+  if (changed) writeQuickAccessItems(scope, items);
+}
+
 bool BrowserProfileService::addQuickAccess(const QUrl &url, const QString &title, const QString &engine) {
   if (privateMode_) return false;
   const QUrl safe = BrowserSecurity::sanitizeUrlForPersistence(url);
@@ -1746,9 +1858,7 @@ bool BrowserProfileService::addQuickAccess(const QUrl &url, const QString &title
   if (preferences_.contains(scopeKey)) {
     list = QJsonDocument::fromJson(preferences_.value(scopeKey).toByteArray()).array();
   } else if (ownsLegacyUnscopedData(scope)) {
-    for (const auto &b : quickAccessItems(scope)) {
-      list.append(QJsonObject{{QStringLiteral("url"), b.url.toString(QUrl::FullyEncoded)}, {QStringLiteral("title"), b.title}});
-    }
+    for (const auto &b : quickAccessItems(scope)) list.append(quickAccessObject(b));
   }
   const QString encoded = safe.toString(QUrl::FullyEncoded);
   for (const QJsonValue &v : list) {
@@ -1775,9 +1885,7 @@ bool BrowserProfileService::removeQuickAccess(const QUrl &url, const QString &en
     list = QJsonDocument::fromJson(preferences_.value(scopeKey).toByteArray()).array();
   } else if (ownsLegacyUnscopedData(scope)) {
     for (const auto &b : quickAccessItems(scope)) {
-      if (b.url != safe) {
-        list.append(QJsonObject{{QStringLiteral("url"), b.url.toString(QUrl::FullyEncoded)}, {QStringLiteral("title"), b.title}});
-      }
+      if (b.url != safe) list.append(quickAccessObject(b));
     }
     preferences_.setValue(scopeKey, QJsonDocument(list).toJson(QJsonDocument::Compact));
     preferences_.sync();
@@ -1919,6 +2027,44 @@ void BrowserProfileService::clearHistorySince(const QDateTime &sinceUtc) {
   emit historyChanged();
 }
 
+QString BrowserProfileService::saveExportedFile(const QString &source, const QString &suggestedName) {
+  const QFileInfo exported(source);
+  const bool usable = !exported.isSymLink() && exported.isFile() && policy_ && policy_->allowsDownloadPrompt();
+  if (!usable) {
+    QFile::remove(source);
+    return {};
+  }
+  const QString name = BrowserSecurity::sanitizeDownloadFileName(suggestedName, QStringLiteral("document.pdf"));
+  const QDir folder(downloadDirectory());
+  QString target = folder.filePath(name);
+  if (asksDownloadLocation()) {
+    target = QFileDialog::getSaveFileName(QApplication::activeWindow(),
+                                          I18n::text(QStringLiteral("downloads.save_download_title")), target);
+    if (target.isEmpty()) {
+      QFile::remove(source);
+      return {};
+    }
+    QFile::remove(target);  // the save dialog confirmed replacing it
+  } else {
+    const QFileInfo info(name);
+    const QString suffix = info.suffix().isEmpty() ? QString() : QStringLiteral(".") + info.suffix();
+    for (int n = 1; QFileInfo::exists(target) && n < 1000; ++n)
+      target = folder.filePath(QStringLiteral("%1 (%2)%3").arg(info.completeBaseName()).arg(n).arg(suffix));
+    if (QFileInfo::exists(target)) {
+      QFile::remove(source);
+      return {};
+    }
+  }
+  const bool saved = QFile::rename(source, target) || QFile::copy(source, target);
+  QFile::remove(source);
+  if (!saved) return {};
+  const QFileInfo info(target);
+  downloads_.prepend({info.fileName(), info.absoluteFilePath(), I18n::text(QStringLiteral("downloads.state_completed"))});
+  while (downloads_.size() > 30) downloads_.removeLast();
+  emit downloadsChanged();
+  return info.absoluteFilePath();
+}
+
 QList<BrowserDownloadEntry> BrowserProfileService::recentDownloads() const {
   QList<BrowserDownloadEntry> result = downloads_;
   if (generalDownloadManager_) {
@@ -1934,9 +2080,9 @@ int BrowserProfileService::recentDownloadCount() const {
 
 QList<BrowserDownloadEntry> BrowserProfileService::nativeDownloads() const { return downloads_; }
 
-void BrowserProfileService::rememberClosedTab(const QUrl &url, const QString &title) {
+void BrowserProfileService::rememberClosedTab(const QUrl &url, const QString &title, int containerId) {
   if (!url.isValid()) return;
-  closedTabs_.prepend({title.left(180), url, QDateTime::currentDateTimeUtc()});
+  closedTabs_.prepend({title.left(180), url, QDateTime::currentDateTimeUtc(), qMax(0, containerId)});
   while (closedTabs_.size() > 25) closedTabs_.removeLast();
   emit closedTabsChanged();
 }
@@ -1950,8 +2096,25 @@ std::optional<ClosedTabEntry> BrowserProfileService::takeMostRecentClosedTab() {
   return entry;
 }
 
+dalinira::core::WorkspaceRegistry *BrowserProfileService::workspaces() {
+  if (privateMode_) return nullptr;
+  if (!workspaces_) {
+    workspaces_ = new dalinira::core::WorkspaceRegistry(
+        &preferences_, I18n::text(QStringLiteral("workspaces.default.general")), this);
+    connect(workspaces_, &dalinira::core::WorkspaceRegistry::removed, this,
+            [this](const QUuid &id, const QUuid &) { dropQuickAccessWorkspace(id); });
+  }
+  return workspaces_;
+}
+
 const QList<ClosedTabEntry> &BrowserProfileService::closedTabs() const {
   return closedTabs_;
+}
+
+void BrowserProfileService::forgetClosedTabsInContainer(int containerId) {
+  if (containerId <= 0) return;
+  if (closedTabs_.removeIf([containerId](const ClosedTabEntry &entry) { return entry.containerId == containerId; }) > 0)
+    emit closedTabsChanged();
 }
 
 std::optional<ClosedTabEntry> BrowserProfileService::takeClosedTab(int index) {

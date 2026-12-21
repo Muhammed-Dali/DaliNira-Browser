@@ -16,5 +16,7 @@ for (const m of text.matchAll(/^pref\("([^"]+)",\s*([^)]+)\);/gm)) {
 // amazon.com 2026-12-12). Firefox keeps 3; DaliNira keeps 1 to save memory.
 assert.equal(prefs.get('dom.ipc.processPrelaunch.enabled'), 'true');
 assert.equal(prefs.get('dom.ipc.processPrelaunch.fission.number'), '1');
+assert.equal(prefs.get('dom.ipc.processCount'), '1');
+assert.equal(prefs.get('browser.sessionhistory.max_total_viewers'), '4');
 
 console.log('PASS: host prefs keep one preallocated content process');

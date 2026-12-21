@@ -8,6 +8,7 @@
 #include <QSize>
 #include <QVariant>
 #include <QVector>
+#include <QUuid>
 #include <optional>
 
 #include "tab_drag_types.h"
@@ -24,7 +25,11 @@ struct TabModelItem {
   bool isSleeping = false;
   QVariant userData;
   bool isTor = false;
+  QColor containerColor;  // the tab's container; invalid = none
   bool isRecording = false;  // a site uses the microphone (red mark)
+  // Another workspace's tab: keeps its index, takes no room, never drawn or hit.
+  bool hidden = false;
+  QUuid tileGroup;  // tab tiling: its tile group, null when not tiled
 };
 
 class TabLayoutModel {

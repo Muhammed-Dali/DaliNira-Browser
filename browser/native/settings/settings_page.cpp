@@ -21,6 +21,13 @@
 #include "core/engine_ui_profile.h"
 #include "newtab/gecko_new_tab_controller.h"
 #include "webapp/web_app_quick_launcher_settings.h"
+#include "audio/microphone_effects_controller.h"
+#include "audio/web_audio_effects_controller.h"
+#include "core/workspace_registry.h"
+#include "media/mpris_settings.h"
+#include "tiling/tiling_settings.h"
+#include <QPointer>
+#include <QPushButton>
 #include "newtab/new_tab_html.h"
 #include "core/keyboard_shortcut_service.h"
 #include "core/search_engine_definition.h"
@@ -31,6 +38,7 @@
 #include "layout/theme_catalog.h"
 #include "layout/bookmark_bar_controller.h"
 #include "layout/browser_layout_controller.h"
+#include "layout/browser_side_panel_controller.h"
 #include "layout/toolbar_features.h"
 #include <QProcess>
 
@@ -220,6 +228,9 @@ void applySettingsAppearance(QWidget *page) {
       #settings-page QPushButton#settings-shortcut-edit[flash="invalid"] { border-color:#b42318; }
       #settings-page QPushButton#settings-shortcut-reset { background:transparent; border-color:transparent; }
       #settings-page QPushButton#settings-shortcut-reset:hover { background:rgba(0,0,0,0.06); }
+      #settings-page QPushButton#settings-shortcut-disclosure { background:rgba(0,0,0,0.02); color:#17212b; border-color:rgba(0,0,0,0.12); }
+      #settings-page QPushButton#settings-shortcut-disclosure:hover { background:rgba(0,0,0,0.05); border-color:rgba(0,0,0,0.24); }
+      #settings-shortcut-disclosure-hint { color:rgba(23,33,43,0.52); }
     )CSS");
   }
   const QString accentHex = theme.accent.name(QColor::HexRgb);
@@ -324,6 +335,11 @@ SettingsPage::SettingsPage(BrowserProfileService *profileService, Hooks hooks, Q
   addCategory(Category::Passwords, BrowserIcon::LangPassword, I18n::text(QStringLiteral("settings.category.passwords")), I18n::text(QStringLiteral("settings.keywords.passwords")), [this] { return createPasswordsSection(); });
   addCategory(Category::Extensions, BrowserIcon::Tools, I18n::text(QStringLiteral("settings.category.extensions")), I18n::text(QStringLiteral("settings.keywords.extensions")), [this] { return createExtensionsSection(); });
   addCategory(Category::Features, BrowserIcon::Tune, I18n::text(QStringLiteral("settings.category.features")), I18n::text(QStringLiteral("settings.keywords.features")), [this] { return createFeaturesSection(); });
+  if (profileService_ && !profileService_->isPrivate() &&
+      ((hooks_.containerRegistry && hooks_.containerRegistry()) ||
+       (hooks_.workspaceRegistry && hooks_.workspaceRegistry())))
+    addCategory(Category::Containers, BrowserIcon::Folder, I18n::text(QStringLiteral("settings.category.containers")),
+                I18n::text(QStringLiteral("settings.keywords.containers")), [this] { return createContainersSection(); });
   if (profileService_ && !profileService_->isPrivate()) {
     addCategory(Category::WebApps, BrowserIcon::Grid, I18n::text(QStringLiteral("webapp.manage.title")),
                 I18n::text(QStringLiteral("webapp.manage.keywords")), [this] { return createWebAppsSection(); });
@@ -331,7 +347,6 @@ SettingsPage::SettingsPage(BrowserProfileService *profileService, Hooks hooks, Q
   addCategory(Category::Languages, BrowserIcon::Language, I18n::text(QStringLiteral("settings.category.languages")), I18n::text(QStringLiteral("settings.keywords.languages")), [this] { return createLanguagesSection(); });
   addCategory(Category::Downloads, BrowserIcon::Download, I18n::text(QStringLiteral("menu.downloads")), I18n::text(QStringLiteral("settings.keywords.downloads")), [this] { return createDownloadsSection(); });
   addCategory(Category::History, BrowserIcon::History, I18n::text(QStringLiteral("menu.history")), I18n::text(QStringLiteral("settings.keywords.history")), [this] { return createHistorySection(); });
-  addCategory(Category::Accessibility, BrowserIcon::Accessibility, I18n::text(QStringLiteral("settings.category.accessibility")), I18n::text(QStringLiteral("settings.keywords.accessibility")), [this] { return createAccessibilitySection(); });
   addCategory(Category::Shortcuts, BrowserIcon::Keyboard, I18n::text(QStringLiteral("settings.category.shortcuts")), I18n::text(QStringLiteral("settings.keywords.shortcuts")), [this] { return createShortcutsSection(); });
   addSidebarSeparator();
   addCategory(Category::System, BrowserIcon::Settings, I18n::text(QStringLiteral("settings.category.system")), I18n::text(QStringLiteral("settings.keywords.system")), [this] { return createSystemSection(); });
@@ -390,8 +405,11 @@ QString SettingsPage::selectedLayoutId() const {
 
 void SettingsPage::syncLayoutSelection() {
   const auto mode = dalinira::layout::layoutModeFromString(selectedLayoutId());
-  const QString selected = dalinira::layout::layoutModeToString(mode);
-  for (const QString &id : {QStringLiteral("classic"), QStringLiteral("left_panel"), QStringLiteral("right_panel"), QStringLiteral("floating_panel")}) {
+  // Auto-hide (the floating layout) has no card of its own: its side's card.
+  const QString selected = dalinira::layout::layoutModeToString(
+      mode == dalinira::layout::BrowserLayoutMode::FloatingSidebar
+          ? dalinira::layout::BrowserSidePanelController::preferredDockedMode() : mode);
+  for (const QString &id : {QStringLiteral("classic"), QStringLiteral("left_panel"), QStringLiteral("right_panel")}) {
     auto *radio = findChild<QRadioButton *>(QStringLiteral("settings-layout-%1").arg(id));
     if (!radio) continue;
     const QSignalBlocker blocker(radio);
@@ -406,6 +424,46 @@ void SettingsPage::syncLayoutSelection() {
     const QSignalBlocker blocker(checkbox);
     checkbox->setChecked(dalinira::layout::sidePanelAutoHideEnabled(mode));
     checkbox->setEnabled(mode != dalinira::layout::BrowserLayoutMode::Classic);
+  }
+  if (auto *strip = findChild<QCheckBox *>(QStringLiteral("settings-side-panel-icon-strip"))) {
+    const QSignalBlocker blocker(strip);
+    strip->setChecked(dalinira::layout::sidePanelIconStripEnabled());
+    strip->setEnabled(mode != dalinira::layout::BrowserLayoutMode::Classic &&
+                      dalinira::layout::sidePanelAutoHideEnabled(mode));
+  }
+  const bool sideMode = (mode != dalinira::layout::BrowserLayoutMode::Classic);
+  const bool translucentOn = dalinira::layout::sidePanelTranslucentEnabled();
+  if (auto *translucent = findChild<QCheckBox *>(QStringLiteral("settings-side-panel-translucent"))) {
+    const QSignalBlocker blocker(translucent);
+    translucent->setChecked(translucentOn);
+    translucent->setEnabled(sideMode);
+  }
+  if (auto *opacity = findChild<QSlider *>(QStringLiteral("settings-side-panel-opacity"))) {
+    const QSignalBlocker blocker(opacity);
+    const int val = dalinira::layout::sidePanelOpacity();
+    opacity->setValue(val);
+    opacity->setEnabled(sideMode && translucentOn);
+    if (auto *valLabel = findChild<QLabel *>(QStringLiteral("settings-side-panel-opacity-value"))) {
+      valLabel->setText(QStringLiteral("%1%").arg(val));
+    }
+  }
+  if (auto *blur = findChild<QSlider *>(QStringLiteral("settings-side-panel-blur"))) {
+    const QSignalBlocker blocker(blur);
+    const int val = dalinira::layout::sidePanelBlur();
+    blur->setValue(val);
+    blur->setEnabled(sideMode && translucentOn);
+    if (auto *valLabel = findChild<QLabel *>(QStringLiteral("settings-side-panel-blur-value"))) {
+      valLabel->setText(QStringLiteral("%1%").arg(val));
+    }
+  }
+  if (auto *compact = findChild<QCheckBox *>(QStringLiteral("settings-classic-compact-top-bar"))) {
+    const QSignalBlocker blocker(compact);
+    const bool classic = (mode == dalinira::layout::BrowserLayoutMode::Classic);
+    compact->setChecked(dalinira::layout::compactTopBarEnabled());
+    compact->setEnabled(classic);
+    if (auto *row = findChild<QWidget *>(QStringLiteral("settings-classic-compact-top-bar-row"))) {
+      row->setVisible(classic);
+    }
   }
 }
 
@@ -455,6 +513,9 @@ void SettingsPage::retranslateUi() {
   updateItem(Category::Passwords, QStringLiteral("settings.category.passwords"));
   updateItem(Category::Extensions, QStringLiteral("settings.category.extensions"));
   updateItem(Category::Features, QStringLiteral("settings.category.features"));
+  updateItem(Category::Containers, QStringLiteral("settings.category.containers"));
+  if (const int row = categoryIndexes_.value(Category::Containers, -1); row >= 0)
+    searchKeywords_[sidebar_->item(row)->data(Qt::UserRole).toInt()] = I18n::text(QStringLiteral("settings.keywords.containers"));
   updateItem(Category::WebApps, QStringLiteral("webapp.manage.title"));
   if (const int row = categoryIndexes_.value(Category::WebApps, -1); row >= 0)
     searchKeywords_[sidebar_->item(row)->data(Qt::UserRole).toInt()] = I18n::text(QStringLiteral("webapp.manage.keywords"));
@@ -462,7 +523,6 @@ void SettingsPage::retranslateUi() {
   updateItem(Category::History, QStringLiteral("settings.category.history"));
   updateItem(Category::Downloads, QStringLiteral("settings.category.downloads"));
   updateItem(Category::Languages, QStringLiteral("settings.category.languages"));
-  updateItem(Category::Accessibility, QStringLiteral("settings.category.accessibility"));
   updateItem(Category::Shortcuts, QStringLiteral("settings.category.shortcuts"));
   updateItem(Category::System, QStringLiteral("settings.category.system"));
   updateItem(Category::Listening, QStringLiteral("settings.category.listening"));
@@ -493,12 +553,12 @@ void SettingsPage::retranslateUi() {
   updateHeading(Category::Passwords, QStringLiteral("settings.category.passwords"), QStringLiteral("settings.description.passwords"));
   updateHeading(Category::Extensions, QStringLiteral("settings.category.extensions"), QStringLiteral("settings.extensions.description"));
   updateHeading(Category::Features, QStringLiteral("settings.category.features"), QStringLiteral("settings.description.features"));
+  updateHeading(Category::Containers, QStringLiteral("settings.category.containers"), QStringLiteral("settings.containers.description"));
   updateHeading(Category::WebApps, QStringLiteral("webapp.manage.title"), QStringLiteral("webapp.manage.description"));
   updateHeading(Category::Languages, QStringLiteral("settings.category.languages"), QStringLiteral("settings.language.subtitle"));
   updateHeading(Category::Downloads, QStringLiteral("settings.category.downloads"), QStringLiteral("settings.description.downloads"));
   updateHeading(Category::Bookmarks, QStringLiteral("settings.category.bookmarks"), QStringLiteral("settings.description.bookmarks"));
   updateHeading(Category::History, QStringLiteral("settings.category.history"), QStringLiteral("settings.description.history"));
-  updateHeading(Category::Accessibility, QStringLiteral("settings.category.accessibility"), QStringLiteral("settings.description.accessibility"));
   updateHeading(Category::Shortcuts, QStringLiteral("settings.category.shortcuts"), QStringLiteral("settings.description.shortcuts"));
   updateHeading(Category::System, QStringLiteral("settings.category.system"), QStringLiteral("settings.description.system"));
   updateHeading(Category::Listening, QStringLiteral("settings.category.listening"), QStringLiteral("settings.description.listening"));
@@ -548,7 +608,28 @@ void SettingsPage::setCategory(Category category) {
     } else if (category == Category::WebApps && alreadySelected && refreshWebApps_) {
       refreshWebApps_();
     }
+    if (alreadySelected) syncFeatureSwitches();
   }
+}
+
+SettingsPage::Category SettingsPage::currentCategory() const {
+  const int row = sidebar_->currentRow();
+  for (auto it = categoryIndexes_.cbegin(); it != categoryIndexes_.cend(); ++it)
+    if (it.value() == row) return it.key();
+  return Category::Startup;
+}
+
+void SettingsPage::syncFeatureSwitches() {
+  for (const auto &sync : featureRowSyncs_) sync();
+  // The features' own switches on their pages (each built when first
+  // shown). Set without a blocker: a switch's own handler updates what
+  // depends on it, and writes the value that is already stored.
+  const auto follow = [this](const QString &name, bool value) {
+    if (auto *box = findChild<QCheckBox *>(name); box && box->isChecked() != value) box->setChecked(value);
+  };
+  follow(QStringLiteral("settings-tab-preview-images-toggle"), dalinira::desktop_tabs::TabHoverPreview::enabled());
+  if (profileService_ && profileService_->translateService())
+    follow(QStringLiteral("settings-translation-enabled"), profileService_->translateService()->isEnabled());
 }
 
 void SettingsPage::showEvent(QShowEvent *event) {
@@ -580,6 +661,26 @@ void SettingsPage::refreshPreferences() {
   if (auto *autoHide = findChild<QCheckBox *>(QStringLiteral("settings-side-panel-auto-hide"))) {
     const QSignalBlocker blocker(autoHide);
     autoHide->setChecked(dalinira::layout::sidePanelAutoHideEnabled(dalinira::layout::layoutModeFromString(selectedLayoutId())));
+  }
+  if (auto *translucent = findChild<QCheckBox *>(QStringLiteral("settings-side-panel-translucent"))) {
+    const QSignalBlocker blocker(translucent);
+    translucent->setChecked(dalinira::layout::sidePanelTranslucentEnabled());
+  }
+  if (auto *opacity = findChild<QSlider *>(QStringLiteral("settings-side-panel-opacity"))) {
+    const QSignalBlocker blocker(opacity);
+    const int val = dalinira::layout::sidePanelOpacity();
+    opacity->setValue(val);
+    if (auto *valLabel = findChild<QLabel *>(QStringLiteral("settings-side-panel-opacity-value"))) {
+      valLabel->setText(QStringLiteral("%1%").arg(val));
+    }
+  }
+  if (auto *blur = findChild<QSlider *>(QStringLiteral("settings-side-panel-blur"))) {
+    const QSignalBlocker blocker(blur);
+    const int val = dalinira::layout::sidePanelBlur();
+    blur->setValue(val);
+    if (auto *valLabel = findChild<QLabel *>(QStringLiteral("settings-side-panel-blur-value"))) {
+      valLabel->setText(QStringLiteral("%1%").arg(val));
+    }
   }
   if (auto *engine = findChild<QComboBox *>(QStringLiteral("settings-search-engine"))) {
     const QSignalBlocker blocker(engine);
@@ -625,6 +726,7 @@ void SettingsPage::selectCategory(int row) {
   if (contentIndex.isValid()) {
     ensureSection(contentIndex.toInt());
     content_->setCurrentIndex(contentIndex.toInt());
+    syncFeatureSwitches();
     if (contentStack_ && row == categoryIndexes_.value(Category::Content, -1)) {
       contentStack_->setCurrentIndex(0);
       if (updateContentSubtitles_) updateContentSubtitles_();
@@ -1739,14 +1841,16 @@ QWidget *SettingsPage::createAppearanceSection() {
     { QStringLiteral("right_panel"),
       I18n::text(QStringLiteral("onboarding.layout_right_name")),
       I18n::text(QStringLiteral("onboarding.layout_right_badge")),
-      I18n::text(QStringLiteral("onboarding.layout_right_desc")) },
-    { QStringLiteral("floating_panel"),
-      I18n::text(QStringLiteral("onboarding.layout_floating_name")),
-      I18n::text(QStringLiteral("onboarding.layout_floating_badge")),
-      I18n::text(QStringLiteral("onboarding.layout_floating_desc")) }
+      I18n::text(QStringLiteral("onboarding.layout_right_desc")) }
   };
 
-  const QString currentLayoutStr = selectedLayoutId();
+  // Auto-hide is the box below the cards, not a card: the floating layout is
+  // shown on the card of its side.
+  const QString currentLayoutStr = [this] {
+    const auto mode = dalinira::layout::layoutModeFromString(selectedLayoutId());
+    return dalinira::layout::layoutModeToString(mode == dalinira::layout::BrowserLayoutMode::FloatingSidebar
+        ? dalinira::layout::BrowserSidePanelController::preferredDockedMode() : mode);
+  }();
 
   QVector<QFrame *> layoutFrameWidgets;
   QVector<QRadioButton *> layoutRadioButtons;
@@ -1769,22 +1873,57 @@ QWidget *SettingsPage::createAppearanceSection() {
   for (int column = 0; column < static_cast<int>(layoutOptions.size()); ++column) layoutGrid->setColumnStretch(column, 1);
   layoutVBox->addLayout(layoutGrid);
 
+  const auto sideLayout = [](const QString &id) { return id != QLatin1String("classic"); };
+  // Single-row compact top bar (Classic horizontal tabs only).
+  auto *compactTopBar = new QCheckBox(layoutContainer);
+  compactTopBar->setObjectName(QStringLiteral("settings-classic-compact-top-bar"));
+  compactTopBar->setAccessibleName(I18n::text(QStringLiteral("settings.appearance.classic_compact_top_bar")));
+  compactTopBar->setAccessibleDescription(I18n::text(QStringLiteral("settings.appearance.classic_compact_top_bar_desc")));
+  compactTopBar->setChecked(dalinira::layout::compactTopBarEnabled());
+  compactTopBar->setEnabled(!sideLayout(currentLayoutStr));
+  connect(compactTopBar, &QCheckBox::toggled, this, [this](bool enabled) {
+    if (hooks_.setCompactTopBar) hooks_.setCompactTopBar(enabled);
+    else dalinira::layout::setCompactTopBarEnabled(enabled);
+  });
+  QWidget *compactTopBarRow =
+      settingRow(layoutContainer, I18n::text(QStringLiteral("settings.appearance.classic_compact_top_bar")),
+                 I18n::text(QStringLiteral("settings.appearance.classic_compact_top_bar_desc")), compactTopBar);
+  compactTopBarRow->setObjectName(QStringLiteral("settings-classic-compact-top-bar-row"));
+  if (compactTopBarRow->layout()) compactTopBarRow->layout()->setContentsMargins(4, 8, 4, 0);
+  compactTopBarRow->setVisible(!sideLayout(currentLayoutStr));
+  layoutVBox->addWidget(compactTopBarRow);
+
   // Auto-hide side tabs (Zen-style): the docked side layouts only.
   auto *autoHide = new QCheckBox(layoutContainer);
   autoHide->setObjectName(QStringLiteral("settings-side-panel-auto-hide"));
   autoHide->setAccessibleName(I18n::text(QStringLiteral("settings.appearance.side_tabs_auto_hide")));
   autoHide->setAccessibleDescription(I18n::text(QStringLiteral("settings.appearance.side_tabs_auto_hide_desc")));
   autoHide->setChecked(dalinira::layout::sidePanelAutoHideEnabled(dalinira::layout::layoutModeFromString(selectedLayoutId())));
-  const auto sideLayout = [](const QString &id) { return id != QLatin1String("classic"); };
   autoHide->setEnabled(sideLayout(currentLayoutStr));
-  connect(autoHide, &QCheckBox::toggled, this, [this](bool enabled) {
+  // Icons while hidden: only with auto-hide in a side layout.
+  auto *iconStrip = new QCheckBox(layoutContainer);
+  iconStrip->setObjectName(QStringLiteral("settings-side-panel-icon-strip"));
+  iconStrip->setAccessibleName(I18n::text(QStringLiteral("settings.appearance.side_tabs_icon_strip")));
+  iconStrip->setAccessibleDescription(I18n::text(QStringLiteral("settings.appearance.side_tabs_icon_strip_desc")));
+  iconStrip->setChecked(dalinira::layout::sidePanelIconStripEnabled());
+  iconStrip->setEnabled(sideLayout(currentLayoutStr) && autoHide->isChecked());
+  connect(iconStrip, &QCheckBox::toggled, this, [this](bool enabled) {
+    if (hooks_.setSidePanelIconStrip) hooks_.setSidePanelIconStrip(enabled);
+    else dalinira::layout::setSidePanelIconStripEnabled(enabled);
+  });
+  connect(autoHide, &QCheckBox::toggled, this, [this, iconStrip](bool enabled) {
     if (hooks_.setSidePanelAutoHide) hooks_.setSidePanelAutoHide(enabled);
     else dalinira::layout::setSidePanelAutoHideEnabled(enabled);
+    iconStrip->setEnabled(enabled);
   });
   QWidget *autoHideRow = settingRow(layoutContainer, I18n::text(QStringLiteral("settings.appearance.side_tabs_auto_hide")),
                                     I18n::text(QStringLiteral("settings.appearance.side_tabs_auto_hide_desc")), autoHide);
   if (autoHideRow->layout()) autoHideRow->layout()->setContentsMargins(4, 8, 4, 0);
   layoutVBox->addWidget(autoHideRow);
+  QWidget *iconStripRow = settingRow(layoutContainer, I18n::text(QStringLiteral("settings.appearance.side_tabs_icon_strip")),
+                                     I18n::text(QStringLiteral("settings.appearance.side_tabs_icon_strip_desc")), iconStrip);
+  if (iconStripRow->layout()) iconStripRow->layout()->setContentsMargins(4, 8, 4, 0);
+  layoutVBox->addWidget(iconStripRow);
 
   // The bookmarks list in the side panel (the side layouts only).
   auto *sideBookmarks = new QCheckBox(layoutContainer);
@@ -1803,8 +1942,66 @@ QWidget *SettingsPage::createAppearanceSection() {
   if (sideBookmarksRow->layout()) sideBookmarksRow->layout()->setContentsMargins(4, 8, 4, 0);
   layoutVBox->addWidget(sideBookmarksRow);
 
-  auto updateLayoutSelection = [this, layoutOptions, layoutFrameWidgets, layoutRadioButtons, autoHide, sideBookmarks,
-                                sideLayout](int index) {
+  // Translucent glass side panel & opacity (the side layouts only).
+  auto *sideTranslucent = new QCheckBox(layoutContainer);
+  sideTranslucent->setObjectName(QStringLiteral("settings-side-panel-translucent"));
+  sideTranslucent->setAccessibleName(I18n::text(QStringLiteral("settings.appearance.side_panel_translucent")));
+  sideTranslucent->setAccessibleDescription(I18n::text(QStringLiteral("settings.appearance.side_panel_translucent_desc")));
+  sideTranslucent->setChecked(dalinira::layout::sidePanelTranslucentEnabled());
+  sideTranslucent->setEnabled(sideLayout(currentLayoutStr));
+  QSlider *sideOpacity = nullptr;
+  QLabel *sideOpacityValue = nullptr;
+  QWidget *sideOpacityControl = sliderControl(&sideOpacity, &sideOpacityValue, dalinira::layout::sidePanelOpacity(), layoutContainer);
+  sideOpacity->setRange(dalinira::layout::kMinSidePanelOpacity, dalinira::layout::kMaxSidePanelOpacity);
+  sideOpacity->setObjectName(QStringLiteral("settings-side-panel-opacity"));
+  sideOpacity->setAccessibleName(I18n::text(QStringLiteral("settings.appearance.side_panel_opacity")));
+  sideOpacity->setAccessibleDescription(I18n::text(QStringLiteral("settings.appearance.side_panel_opacity_desc")));
+  sideOpacity->setEnabled(sideLayout(currentLayoutStr) && sideTranslucent->isChecked());
+  if (sideOpacityValue) sideOpacityValue->setObjectName(QStringLiteral("settings-side-panel-opacity-value"));
+  QSlider *sideBlur = nullptr;
+  QLabel *sideBlurValue = nullptr;
+  QWidget *sideBlurControl = sliderControl(&sideBlur, &sideBlurValue, dalinira::layout::sidePanelBlur(), layoutContainer);
+  sideBlur->setRange(dalinira::layout::kMinSidePanelBlur, dalinira::layout::kMaxSidePanelBlur);
+  sideBlur->setObjectName(QStringLiteral("settings-side-panel-blur"));
+  sideBlur->setAccessibleName(I18n::text(QStringLiteral("settings.appearance.side_panel_blur")));
+  sideBlur->setAccessibleDescription(I18n::text(QStringLiteral("settings.appearance.side_panel_blur_desc")));
+  sideBlur->setEnabled(sideLayout(currentLayoutStr) && sideTranslucent->isChecked());
+  if (sideBlurValue) sideBlurValue->setObjectName(QStringLiteral("settings-side-panel-blur-value"));
+  connect(sideTranslucent, &QCheckBox::toggled, this, [this, sideOpacity, sideBlur](bool enabled) {
+    if (hooks_.setSidePanelTranslucent) hooks_.setSidePanelTranslucent(enabled);
+    else dalinira::layout::setSidePanelTranslucentEnabled(enabled);
+    sideOpacity->setEnabled(enabled);
+    sideBlur->setEnabled(enabled);
+  });
+  connect(sideOpacity, &QSlider::valueChanged, this, [this, sideOpacityValue](int value) {
+    if (sideOpacityValue) sideOpacityValue->setText(QStringLiteral("%1%").arg(value));
+    if (hooks_.setSidePanelOpacity) hooks_.setSidePanelOpacity(value);
+    else dalinira::layout::setSidePanelOpacity(value);
+  });
+  connect(sideBlur, &QSlider::valueChanged, this, [this, sideBlurValue](int value) {
+    if (sideBlurValue) sideBlurValue->setText(QStringLiteral("%1%").arg(value));
+    if (hooks_.setSidePanelBlur) hooks_.setSidePanelBlur(value);
+    else dalinira::layout::setSidePanelBlur(value);
+  });
+  QWidget *sideTranslucentRow =
+      settingRow(layoutContainer, I18n::text(QStringLiteral("settings.appearance.side_panel_translucent")),
+                 I18n::text(QStringLiteral("settings.appearance.side_panel_translucent_desc")), sideTranslucent);
+  if (sideTranslucentRow->layout()) sideTranslucentRow->layout()->setContentsMargins(4, 8, 4, 0);
+  layoutVBox->addWidget(sideTranslucentRow);
+  QWidget *sideOpacityRow =
+      settingRow(layoutContainer, I18n::text(QStringLiteral("settings.appearance.side_panel_opacity")),
+                 I18n::text(QStringLiteral("settings.appearance.side_panel_opacity_desc")), sideOpacityControl);
+  if (sideOpacityRow->layout()) sideOpacityRow->layout()->setContentsMargins(4, 8, 4, 0);
+  layoutVBox->addWidget(sideOpacityRow);
+  QWidget *sideBlurRow =
+      settingRow(layoutContainer, I18n::text(QStringLiteral("settings.appearance.side_panel_blur")),
+                 I18n::text(QStringLiteral("settings.appearance.side_panel_blur_desc")), sideBlurControl);
+  if (sideBlurRow->layout()) sideBlurRow->layout()->setContentsMargins(4, 8, 4, 0);
+  layoutVBox->addWidget(sideBlurRow);
+
+  auto updateLayoutSelection = [this, layoutOptions, layoutFrameWidgets, layoutRadioButtons, compactTopBar,
+                                compactTopBarRow, autoHide, sideBookmarks, iconStrip, sideTranslucent,
+                                sideOpacity, sideBlur, sideLayout](int index) {
     if (index < 0 || index >= static_cast<int>(layoutOptions.size())) return;
     const QString selectedId = layoutOptions[index].id;
     for (int i = 0; i < static_cast<int>(layoutFrameWidgets.size()); ++i) {
@@ -1816,22 +2013,30 @@ QWidget *SettingsPage::createAppearanceSection() {
         layoutRadioButtons[i]->setChecked(isSelected);
       }
     }
-    if (selectedId == QLatin1String("floating_panel")) {
-      if (hooks_.setSidePanelAutoHide) hooks_.setSidePanelAutoHide(true);
-      else dalinira::layout::setSidePanelAutoHideEnabled(true);
-    }
-    dalinira::layout::setPersistedLayoutMode(dalinira::layout::layoutModeFromString(selectedId));
+    // A side card picks the side only: auto-hide (its own box) stays as it is.
+    const bool side = sideLayout(selectedId);
+    if (side) QSettings().setValue(QStringLiteral("browser/sidePanelDockedMode"), selectedId);
+    const bool keepAutoHide = side && dalinira::layout::sidePanelAutoHideEnabled(
+        dalinira::layout::layoutModeFromString(selectedId));
+    const QString appliedId = keepAutoHide ? QStringLiteral("floating_panel") : selectedId;
+    dalinira::layout::setPersistedLayoutMode(dalinira::layout::layoutModeFromString(appliedId));
     // Every layout-card selection re-applies that layout's bookmarks bar
     // default and persists it (Classic: New Tab Only; others: Always Hide).
     dalinira::layout::setPersistedBookmarkBarMode(selectedId == QLatin1String("classic")
         ? dalinira::layout::BookmarkBarMode::NewTabOnly : dalinira::layout::BookmarkBarMode::Never);
-    autoHide->setEnabled(sideLayout(selectedId));
-    sideBookmarks->setEnabled(sideLayout(selectedId));
+    compactTopBar->setEnabled(!side);
+    compactTopBarRow->setVisible(!side);
+    autoHide->setEnabled(side);
+    sideBookmarks->setEnabled(side);
+    sideTranslucent->setEnabled(side);
+    sideOpacity->setEnabled(side && sideTranslucent->isChecked());
+    sideBlur->setEnabled(side && sideTranslucent->isChecked());
     {
       const QSignalBlocker blocker(autoHide);
-      autoHide->setChecked(dalinira::layout::sidePanelAutoHideEnabled(dalinira::layout::layoutModeFromString(selectedId)));
+      autoHide->setChecked(dalinira::layout::sidePanelAutoHideEnabled(dalinira::layout::layoutModeFromString(appliedId)));
     }
-    if (hooks_.setLayoutMode) hooks_.setLayoutMode(selectedId);
+    iconStrip->setEnabled(side && autoHide->isChecked());
+    if (hooks_.setLayoutMode) hooks_.setLayoutMode(appliedId);
     syncLayoutSelection();
     syncBookmarkBarControls();
   };
@@ -2326,6 +2531,12 @@ QWidget *SettingsPage::createDownloadsSection() {
   addRow(card, settingRow(card, I18n::text(QStringLiteral("settings.downloads.location")), I18n::text(QStringLiteral("settings.downloads.location_desc")), folderControl, BrowserIcon::Folder, true));
   auto *ask = new QCheckBox(card); ask->setAccessibleName(I18n::text(QStringLiteral("settings.downloads.ask_location"))); ask->setChecked(profileService_->asksDownloadLocation());
   addRow(card, settingRow(card, I18n::text(QStringLiteral("settings.downloads.ask_location")), I18n::text(QStringLiteral("settings.downloads.ask_location_desc")), ask));
+  auto *openPdf = new QCheckBox(card);
+  openPdf->setObjectName(QStringLiteral("settings-downloads-open-pdf"));
+  openPdf->setAccessibleName(I18n::text(QStringLiteral("settings.downloads.open_pdf")));
+  openPdf->setChecked(profileService_->opensPdfInViewer());
+  addRow(card, settingRow(card, I18n::text(QStringLiteral("settings.downloads.open_pdf")), I18n::text(QStringLiteral("settings.downloads.open_pdf_desc")), openPdf));
+  connect(openPdf, &QCheckBox::toggled, this, [this](bool value) { profileService_->setOpensPdfInViewer(value); });
   section.layout->addWidget(card);
   auto *activity = makeCard(section.page, I18n::text(QStringLiteral("settings.downloads.session_card")));
   auto *list = new QListWidget(activity); list->setObjectName(QStringLiteral("settings-data-list")); list->setAccessibleName(I18n::text(QStringLiteral("settings.downloads.session_list"))); list->setMinimumHeight(180);
@@ -2759,10 +2970,186 @@ QWidget *SettingsPage::createExtensionsSection() {
   return section.page;
 }
 
+// Settings › Features "DaliNira features": each optional feature on or off
+// in one place. A row writes through the same call as the feature's own
+// page and both show the stored value (syncFeatureSwitches()); "Settings ›"
+// opens the feature's own page. A feature that is not there has no row.
+QFrame *SettingsPage::createFeatureSwitchesCard(QWidget *parent) {
+  auto *card = makeCard(parent, I18n::text(QStringLiteral("settings.features.app_card")));
+  card->setObjectName(QStringLiteral("settings-features-card"));
+  auto *audio = hooks_.audioEffects ? hooks_.audioEffects() : nullptr;
+  auto *microphone = audio ? audio->microphoneEffects() : nullptr;
+  auto *performance = hooks_.performanceManager ? hooks_.performanceManager() : nullptr;
+  auto *translation = profileService_ ? profileService_->translateService() : nullptr;
+  auto *workspaces = hooks_.workspaceRegistry ? hooks_.workspaceRegistry() : nullptr;
+  auto *profile = profileService_;
+  auto &quick = dalinira::webapp::WebAppQuickLauncherSettings::instance();
+  auto &mpris = dalinira::media::MprisSettings::instance();
+  using dalinira::PerformancePolicyMode;
+  struct Feature {
+    QString id;
+    BrowserIcon icon;
+    std::function<bool()> get;
+    std::function<void(bool)> set;
+    std::function<void()> open;  // empty: no own page
+    // Runs `changed` (with `context`) when the feature changes elsewhere;
+    // empty: the row follows on the next syncFeatureSwitches().
+    std::function<void(QObject *context, std::function<void()> changed)> watch;
+  };
+  const auto watchOf = [](auto *sender, auto signal) {
+    return [sender, signal](QObject *context, std::function<void()> changed) {
+      QObject::connect(sender, signal, context, [changed] { changed(); });
+    };
+  };
+  const auto showCategory = [this](Category category) { return [this, category] { setCategory(category); }; };
+  QVector<Feature> features;
+  if (audio) {
+    features.push_back({QStringLiteral("web_audio"), BrowserIcon::Audio, [audio] { return audio->enabled(); },
+                        [audio](bool on) { audio->setEnabled(on); }, hooks_.openAudioEffects,
+                        watchOf(audio, &WebAudioEffectsController::stateChanged)});
+  }
+  if (microphone) {
+    features.push_back({QStringLiteral("mic_noise"), BrowserIcon::Microphone,
+                        [microphone] { return microphone->noiseSuppression(); },
+                        [microphone](bool on) { microphone->setNoiseSuppression(on); }, hooks_.openAudioEffects,
+                        watchOf(microphone, &dalinira::audio::MicrophoneEffectsController::noiseSuppressionChanged)});
+  }
+  features.push_back({QStringLiteral("tab_previews"), BrowserIcon::Image,
+                      [] { return dalinira::desktop_tabs::TabHoverPreview::enabled(); },
+                      [](bool on) { dalinira::desktop_tabs::TabHoverPreview::setEnabled(on); },
+                      showCategory(Category::Performance), {}});
+  if (performance) {
+    // Off is the Performance page's "Off" card; on again is Balanced (the
+    // recommended mode).
+    features.push_back({QStringLiteral("tab_sleep"), BrowserIcon::Performance,
+                        [performance] { return performance->policyMode() != PerformancePolicyMode::Off; },
+                        [performance](bool on) {
+                          const bool isOn = performance->policyMode() != PerformancePolicyMode::Off;
+                          if (on != isOn)
+                            performance->setPolicyMode(on ? PerformancePolicyMode::Balanced : PerformancePolicyMode::Off);
+                        },
+                        showCategory(Category::Performance),
+                        watchOf(performance, &dalinira::TabPerformanceManager::policyModeChanged)});
+  }
+  if (translation) {
+    features.push_back({QStringLiteral("translation"), BrowserIcon::Translate,
+                        [translation] { return translation->isEnabled(); },
+                        [translation](bool on) {
+                          translation->setEnabled(on);
+                          translation->savePreferences();
+                        },
+                        showCategory(Category::Languages), {}});
+  }
+  if (workspaces) {
+    features.push_back({QStringLiteral("workspaces"), BrowserIcon::Folder, [workspaces] { return workspaces->enabled(); },
+                        [workspaces](bool on) { workspaces->setEnabled(on); },
+                        categoryIndexes_.contains(Category::Containers) ? showCategory(Category::Containers)
+                                                                         : std::function<void()>(),
+                        watchOf(workspaces, &dalinira::core::WorkspaceRegistry::enabledChanged)});
+  }
+  if (profile && !profile->isPrivate()) {
+    features.push_back({QStringLiteral("password_autofill"), BrowserIcon::Password,
+                        [profile] { return profile->isPasswordAutofillEnabled(); },
+                        [profile](bool on) { profile->setPasswordAutofillEnabled(on); },
+                        showCategory(Category::Passwords),
+                        watchOf(profile, &BrowserProfileService::passwordAutofillChanged)});
+  }
+  features.push_back({QStringLiteral("media_controls"), BrowserIcon::Play, [&mpris] { return mpris.enabled(); },
+                      [&mpris](bool on) { mpris.setEnabled(on); }, {},
+                      watchOf(&mpris, &dalinira::media::MprisSettings::enabledChanged)});
+  features.push_back({QStringLiteral("quick_launcher"), BrowserIcon::Grid, [&quick] { return quick.enabled(); },
+                      [&quick](bool on) { quick.setEnabled(on); },
+                      categoryIndexes_.contains(Category::WebApps) ? showCategory(Category::WebApps)
+                                                                    : std::function<void()>(),
+                      watchOf(&quick, &dalinira::webapp::WebAppQuickLauncherSettings::changed)});
+  auto &tiling = dalinira::tiling::TilingSettings::instance();
+  features.push_back({QStringLiteral("tiling"), BrowserIcon::Cards, [&tiling] { return tiling.enabled(); },
+                      [&tiling](bool on) { tiling.setEnabled(on); }, {},
+                      watchOf(&tiling, &dalinira::tiling::TilingSettings::enabledChanged)});
+
+  for (const Feature &feature : features) {
+    // Literal keys (the catalog audit finds them in the source).
+    static const QHash<QString, std::pair<QString, QString>> kKeys = {
+        {QStringLiteral("web_audio"), {QStringLiteral("settings.features.app.web_audio"),
+                                       QStringLiteral("settings.features.app.web_audio_desc")}},
+        {QStringLiteral("mic_noise"), {QStringLiteral("settings.features.app.mic_noise"),
+                                       QStringLiteral("settings.features.app.mic_noise_desc")}},
+        {QStringLiteral("tab_previews"), {QStringLiteral("settings.features.app.tab_previews"),
+                                          QStringLiteral("settings.features.app.tab_previews_desc")}},
+        {QStringLiteral("tab_sleep"), {QStringLiteral("settings.features.app.tab_sleep"),
+                                       QStringLiteral("settings.features.app.tab_sleep_desc")}},
+        {QStringLiteral("translation"), {QStringLiteral("settings.features.app.translation"),
+                                         QStringLiteral("settings.features.app.translation_desc")}},
+        {QStringLiteral("workspaces"), {QStringLiteral("settings.features.app.workspaces"),
+                                        QStringLiteral("settings.features.app.workspaces_desc")}},
+        {QStringLiteral("password_autofill"), {QStringLiteral("settings.features.app.password_autofill"),
+                                               QStringLiteral("settings.features.app.password_autofill_desc")}},
+        {QStringLiteral("media_controls"), {QStringLiteral("settings.features.app.media_controls"),
+                                            QStringLiteral("settings.features.app.media_controls_desc")}},
+        {QStringLiteral("quick_launcher"), {QStringLiteral("settings.features.app.quick_launcher"),
+                                            QStringLiteral("settings.features.app.quick_launcher_desc")}},
+        {QStringLiteral("tiling"), {QStringLiteral("settings.features.app.tiling"),
+                                    QStringLiteral("settings.features.app.tiling_desc")}}};
+    const QString titleKey = kKeys.value(feature.id).first;
+    const QString descriptionKey = kKeys.value(feature.id).second;
+    auto *control = new QWidget(card);
+    auto *controlLayout = new QHBoxLayout(control);
+    controlLayout->setContentsMargins(0, 0, 0, 0);
+    controlLayout->setSpacing(10);
+    if (feature.open) {
+      auto *open = new QPushButton(I18n::text(QStringLiteral("settings.features.open")), control);
+      open->setObjectName(QStringLiteral("settings-pill-btn"));
+      open->setProperty("featureOpen", feature.id);
+      open->setCursor(Qt::PointingHandCursor);
+      open->setAccessibleName(I18n::text(QStringLiteral("settings.features.open_named")).arg(I18n::text(titleKey)));
+      connect(open, &QPushButton::clicked, this, feature.open);
+      controlLayout->addWidget(open);
+    }
+    auto *toggle = new GlowToggleSwitch(control);
+    toggle->setObjectName(QStringLiteral("settings-feature-switch-") + feature.id);
+    toggle->setAccessibleName(I18n::text(titleKey));
+    toggle->setChecked(feature.get());
+    controlLayout->addWidget(toggle);
+    const auto get = feature.get;
+    const QPointer<GlowToggleSwitch> guarded(toggle);
+    const auto sync = [guarded, get] {
+      if (!guarded || guarded->isChecked() == get()) return;
+      const QSignalBlocker blocker(guarded.data());
+      guarded->setChecked(get());
+    };
+    featureRowSyncs_.push_back(sync);
+    connect(toggle, &QCheckBox::toggled, this, [this, set = feature.set](bool on) {
+      set(on);
+      syncFeatureSwitches();
+    });
+    // Changed elsewhere while this page shows (where the feature says so).
+    if (feature.watch) feature.watch(toggle, sync);
+    auto *row = settingRow(card, I18n::text(titleKey), I18n::text(descriptionKey), control,
+                           feature.icon, true);
+    // Bound to their keys: several of these Turkish words also name other
+    // things, so the live language switch must not look them up by text.
+    if (auto *title = row->findChild<QLabel *>(QStringLiteral("settings-row-title")))
+      dalinira::i18n::bindText(title, titleKey);
+    if (auto *description = row->findChild<QLabel *>(QStringLiteral("settings-row-description")))
+      dalinira::i18n::bindText(description, descriptionKey);
+    dalinira::i18n::bindAccessibleName(toggle, titleKey);
+    if (auto *open = control->findChild<QPushButton *>()) {
+      dalinira::i18n::bindText(open, QStringLiteral("settings.features.open"));
+      dalinira::i18n::bindAccessibleName(open, QStringLiteral("settings.features.open_named"),
+                                         {QLatin1Char('@') + titleKey});
+    }
+    addRow(card, row);
+  }
+  if (auto *title = card->findChild<QLabel *>(QStringLiteral("settings-card-title")))
+    dalinira::i18n::bindText(title, QStringLiteral("settings.features.app_card"));
+  return card;
+}
+
 QWidget *SettingsPage::createFeaturesSection() {
   using namespace dalinira::layout;
   Section section = makeSection(I18n::text(QStringLiteral("settings.category.features")),
                                 I18n::text(QStringLiteral("settings.description.features")));
+  section.layout->addWidget(createFeatureSwitchesCard(section.page));
   auto *card = makeCard(section.page, I18n::text(QStringLiteral("settings.features.toolbar_card")));
   struct Feature {
     const char *key;
@@ -3312,12 +3699,6 @@ QWidget *SettingsPage::createWebAppQuickLauncherCard(QWidget *parent) {
   return group;
 }
 
-QWidget *SettingsPage::createAccessibilitySection() {
-  Section section = makeSection(I18n::text(QStringLiteral("settings.category.accessibility")), I18n::text(QStringLiteral("settings.accessibility.description")));
-  section.layout->addWidget(placeholderPanel(section.page, BrowserIcon::Accessibility, I18n::text(QStringLiteral("settings.accessibility.placeholder_title")), I18n::text(QStringLiteral("settings.accessibility.placeholder_desc"))));
-  section.layout->addStretch(); return section.page;
-}
-
 QWidget *SettingsPage::createSystemSection() {
   Section section = makeSection(I18n::text(QStringLiteral("settings.category.system")), I18n::text(QStringLiteral("settings.system.description")));
 
@@ -3706,6 +4087,15 @@ void SettingsPage::applyFilter(const QString &query) {
     const int sidebarRow = contentSidebarRows_.value(contentIndex, -1);
     const bool match = term.isEmpty() || searchable.toCaseFolded().contains(term);
     if (sidebarRow >= 0) sidebar_->item(sidebarRow)->setHidden(!match);
+    // A closed section (Shortcuts › tab numbers) that holds the match opens.
+    if (match && !term.isEmpty())
+      for (QAbstractButton *toggle : page->findChildren<QAbstractButton *>()) {
+        auto *panel = qobject_cast<QWidget *>(toggle->property("settingsDisclosurePanel").value<QObject *>());
+        if (!panel || !toggle->isCheckable() || toggle->isChecked()) continue;
+        QString inside;
+        for (const QLabel *label : panel->findChildren<QLabel *>()) inside += QLatin1Char(' ') + label->text();
+        if (inside.toCaseFolded().contains(term)) toggle->setChecked(true);
+      }
     if (match && firstMatchRow < 0) firstMatchRow = sidebarRow;
   }
   if (!term.isEmpty() && firstMatchRow >= 0) sidebar_->setCurrentRow(firstMatchRow);

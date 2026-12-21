@@ -1,5 +1,6 @@
 #include <QMenu>
 #include <QApplication>
+#include <QTimer>
 #include <QBoxLayout>
 #include <QCursor>
 #include <QClipboard>
@@ -9,6 +10,7 @@
 #include <QFile>
 #include <QGridLayout>
 #include <QLabel>
+#include <QContextMenuEvent>
 #include <QEnterEvent>
 #include <QLineEdit>
 #include <QListWidget>
@@ -16,6 +18,7 @@
 #include <QSettings>
 #include <QRadioButton>
 #include <QScreen>
+#include <QSlider>
 #include <QStackedWidget>
 #include <QTemporaryDir>
 #include <QToolButton>
@@ -33,8 +36,10 @@
 #include "layout/bookmark_bar_controller.h"
 #include "layout/browser_layout_controller.h"
 #include "layout/browser_side_panel.h"
+#include "layout/navigation_controls_controller.h"
 #include "settings/settings_page.h"
 #include "newtab/new_tab_html.h"
+#include <cstdlib>
 
 // _Exit, not abort: a failed check is a test failure, not a crash (no core
 // dump and no systemd-coredump journal entry).
@@ -51,6 +56,8 @@ int main(int argc, char **argv) {
   dalinira::test::ScopedRecordingBackend backend;
   QSettings().setValue(QStringLiteral("browser/layout"), QStringLiteral("classic"));
   QSettings().setValue(QStringLiteral("browser/sidePanelAutoHide"), false);
+  QSettings().setValue(QStringLiteral("browser/compactTopBar"), false);
+  QSettings().remove(QStringLiteral("browser/compactTopBarAddressWidth"));
   QTemporaryDir directory;
   CHECK(directory.isValid());
   BrowserProfileService profile(directory.path(), nullptr);
@@ -232,6 +239,24 @@ int main(int argc, char **argv) {
     CHECK(QMetaObject::invokeMethod(&window, "onTabHovered", Q_ARG(int, first),
                                     Q_ARG(QPoint, classicRect.center()), Q_ARG(QRect, classicRect)));
     const QStringList classicLines = cardLines();
+    // The tab's context menu hides the card, and no card opens over the menu.
+    {
+      bool hiddenUnderMenu = false, staysHidden = false, menuSeen = false;
+      QTimer::singleShot(0, &window, [&] {
+        auto *card = window.findChild<TabHoverCard *>();
+        menuSeen = QApplication::activePopupWidget() != nullptr;
+        hiddenUnderMenu = card && !card->isVisible();
+        QMetaObject::invokeMethod(&window, "onTabHovered", Q_ARG(int, first),
+                                  Q_ARG(QPoint, classicRect.center()), Q_ARG(QRect, classicRect));
+        staysHidden = card && !card->isVisible();
+        if (auto *popup = QApplication::activePopupWidget()) popup->close();
+      });
+      window.onTabContextMenuRequested(first, classicRect.center());
+      CHECK(menuSeen && hiddenUnderMenu && staysHidden);
+      CHECK(QMetaObject::invokeMethod(&window, "onTabHovered", Q_ARG(int, first),
+                                      Q_ARG(QPoint, classicRect.center()), Q_ARG(QRect, classicRect)));
+      CHECK(cardLines() == classicLines);  // after the menu the card works again
+    }
     hideCard();
     const dalinira::TabResourceText expected = dalinira::describeTabResources(window.tabResourceSnapshot(first));
     CHECK(!expected.memory.isEmpty() && classicLines.contains(expected.memory));
@@ -326,6 +351,25 @@ int main(int argc, char **argv) {
     CHECK(leaves == 1 && shown == 0);
     settle(550);
     CHECK(shown == 0);
+    // A right-click on the hovered tab: its menu opens, the memory card goes
+    // and does not come back over the menu.
+    int menus = 0;
+    QObject::connect(&solo, &BrowserSidePanel::tabContextMenuRequested, &solo, [&](int, const QPoint &) { ++menus; });
+    QWidget *only = soloList->itemWidget(soloList->item(0));
+    CHECK(only && only->isVisible());
+    QCursor::setPos(only->mapToGlobal(only->rect().center()));
+    const QPointF onlyCenter = only->rect().center();
+    QEnterEvent enterOnly(onlyCenter, onlyCenter, only->mapToGlobal(onlyCenter));
+    QApplication::sendEvent(only, &enterOnly);
+    settle(550);
+    CHECK(shown == 1);
+    shown = 0; leaves = 0;
+    const QPoint at = soloList->visualItemRect(soloList->item(0)).center();
+    QContextMenuEvent menu(QContextMenuEvent::Mouse, at, soloList->viewport()->mapToGlobal(at));
+    QApplication::sendEvent(soloList->viewport(), &menu);
+    settle(550);
+    CHECK(menus == 1 && leaves == 1 && shown == 0);
+    std::cout << "PASS a tab's right-click menu hides its memory card" << std::endl;
   }
   window.activateWindow(); settle(100);  // the standalone panel was a window of its own
   // The page, address field, suggestions and action connections are reused.
@@ -459,24 +503,36 @@ int main(int argc, char **argv) {
   CHECK(window.tabInfo(second).url == QUrl(QStringLiteral("https://second.example/")));
   setSidePanelAutoHideEnabled(false);
   window.showSettings(SettingsPage::Category::Appearance);
-  auto *floatingChoice = window.findChild<QRadioButton *>(QStringLiteral("settings-layout-floating_panel"));
-  CHECK(floatingChoice);
-  floatingChoice->click(); settle(250);
-  CHECK(window.currentLayoutMode() == BrowserLayoutMode::FloatingSidebar);
-  CHECK(sidePanelAutoHideEnabled(BrowserLayoutMode::FloatingSidebar));
-  CHECK(window.layoutController()->isAutoHideActive());
-  // Both the panel toggle and the Settings cards describe the same mode.
-  window.applyLayoutMode(BrowserLayoutMode::VerticalTabsRight);
+  // Three cards (classic, left, right) choose the panel's side; auto-hide is
+  // its own lasting choice: picking a side never turns it off.
+  CHECK(!window.findChild<QRadioButton *>(QStringLiteral("settings-layout-floating_panel")));
+  auto *leftChoice = window.findChild<QRadioButton *>(QStringLiteral("settings-layout-left_panel"));
   auto *rightChoice = window.findChild<QRadioButton *>(QStringLiteral("settings-layout-right_panel"));
   auto *autoHideChoice = window.findChild<QCheckBox *>(QStringLiteral("settings-side-panel-auto-hide"));
   auto *pin = window.findChild<QToolButton *>(QStringLiteral("sidePanelPinButton"));
-  CHECK(rightChoice && autoHideChoice && pin);
+  CHECK(leftChoice && rightChoice && autoHideChoice && pin);
+  rightChoice->click(); settle(250);
+  CHECK(window.currentLayoutMode() == BrowserLayoutMode::VerticalTabsRight && !autoHideChoice->isChecked());
+  autoHideChoice->click(); settle(250);
+  CHECK(window.currentLayoutMode() == BrowserLayoutMode::FloatingSidebar);
+  CHECK(sidePanelAutoHideEnabled(BrowserLayoutMode::FloatingSidebar) && window.layoutController()->isAutoHideActive());
+  CHECK(rightChoice->isChecked() && rightChoice->parentWidget()->property("selected").toBool());
+  CHECK(!window.layoutController()->panelOnLeft());
+  leftChoice->click(); settle(250);
+  CHECK(window.currentLayoutMode() == BrowserLayoutMode::FloatingSidebar && autoHideChoice->isChecked());
+  CHECK(leftChoice->isChecked() && window.layoutController()->panelOnLeft());
+  rightChoice->click(); settle(250);
+  CHECK(window.currentLayoutMode() == BrowserLayoutMode::FloatingSidebar && autoHideChoice->isChecked());
+  CHECK(rightChoice->isChecked() && !window.layoutController()->panelOnLeft());
+  std::cout << "PASS a side card keeps auto-hide; no separate floating card" << std::endl;
+  // The panel's pin is the same choice as the auto-hide box.
+  window.applyLayoutMode(BrowserLayoutMode::VerticalTabsRight);
   CHECK(rightChoice->isChecked() && !autoHideChoice->isChecked());
   pin->click(); settle(250);
   CHECK(window.currentLayoutMode() == BrowserLayoutMode::FloatingSidebar);
-  CHECK(floatingChoice->isChecked() && autoHideChoice->isChecked());
+  CHECK(rightChoice->isChecked() && autoHideChoice->isChecked());
   CHECK(!pin->isChecked());
-  CHECK(floatingChoice->parentWidget()->property("selected").toBool());
+  CHECK(rightChoice->parentWidget()->property("selected").toBool());
   CHECK(!window.layoutController()->panelOnLeft());
   pin->click(); settle(250);
   CHECK(window.currentLayoutMode() == BrowserLayoutMode::VerticalTabsRight);
@@ -490,7 +546,7 @@ int main(int argc, char **argv) {
   window.navigateFromUserInput(QStringLiteral("auto hide search regression")); settle(250);
   CHECK(!window.isCurrentTabNewTab());
   CHECK(window.layoutController()->sidePanelState() == SidePanelState::Collapsed);
-  CHECK(floatingChoice->isChecked() && autoHideChoice->isChecked());
+  CHECK(rightChoice->isChecked() && autoHideChoice->isChecked());
   // Submitting from the omnibox (which lives in the panel and has focus) is a
   // navigation: the panel glides away by itself, also with the pointer still
   // resting on it, and that resting pointer does not bring it back. The
@@ -523,6 +579,42 @@ int main(int argc, char **argv) {
     CHECK(window.layoutController()->sidePanelState() == SidePanelState::Revealed);
     QCursor::setPos(away); window.layoutController()->updatePanelForPointer(away); settle(250);
     CHECK(window.layoutController()->sidePanelState() == SidePanelState::Collapsed);
+  }
+  // Icons while hidden (Settings, under auto-hide): off by default, usable
+  // only with auto-hide; on, a website leaves the strip of tab icons beside
+  // the page, one per tab the panel lists, and an icon selects its tab.
+  {
+    auto *iconStripChoice = window.findChild<QCheckBox *>(QStringLiteral("settings-side-panel-icon-strip"));
+    CHECK(iconStripChoice && !iconStripChoice->isChecked() && !sidePanelIconStripEnabled());
+    CHECK(iconStripChoice->isEnabled());  // the floating layout: auto-hide on
+    auto *strip = window.findChild<QWidget *>(QStringLiteral("sidePanelIconStrip"));
+    CHECK(strip && !strip->isVisible());
+    iconStripChoice->click(); settle(100);
+    CHECK(sidePanelIconStripEnabled());
+    CHECK(window.layoutController()->isIconStripShown() && strip->isVisible());
+    const auto stripButtons = [strip] {
+      return strip->findChildren<QToolButton *>(QStringLiteral("sidePanelIconStripButton"));
+    };
+    const int before = static_cast<int>(stripButtons().size());
+    CHECK(before >= 2 && before <= window.tabCount());
+    const int added = window.addNewTab(QUrl(QStringLiteral("https://strip.example/"))); settle(100);
+    CHECK(added >= 0 && static_cast<int>(stripButtons().size()) == before + 1);
+    QToolButton *firstIcon = nullptr;
+    for (QToolButton *button : stripButtons())
+      if (button->property("tabIndex").toInt() == first) firstIcon = button;
+    CHECK(firstIcon && window.tabStrip()->currentIndex() != first);
+    firstIcon->click(); settle(100);
+    CHECK(window.tabStrip()->currentIndex() == first);
+    // Auto-hide off (the pin): the strip goes and its choice is greyed.
+    pin->click(); settle(250);
+    CHECK(!window.layoutController()->isIconStripShown() && !strip->isVisible());
+    CHECK(!iconStripChoice->isEnabled() && iconStripChoice->isChecked());
+    pin->click(); settle(250);
+    CHECK(iconStripChoice->isEnabled() && window.layoutController()->isIconStripShown());
+    iconStripChoice->click(); settle(100);
+    CHECK(!sidePanelIconStripEnabled() && !window.layoutController()->isIconStripShown() && !strip->isVisible());
+    window.switchTab(added); settle(100);
+    std::cout << "PASS the icon strip setting shows tab icons beside the page" << std::endl;
   }
   // Keyboard reveal on a website, then Enter: the panel must not stay open.
   // The page view's setFocus() is made a no-op (disabled view), as with the
@@ -606,5 +698,180 @@ int main(int argc, char **argv) {
   CHECK(foundBookmark);
   menu->close(); settle();
   CHECK(currentBookmarkBarMode() == barMode);
-  std::cout << "PASS: compact sidebar, shared URL/search/actions, saved bookmarks, tab switching, favicon, narrow width, keyboard reveal, focus hold, fullscreen and normal toolbar restoration\n";
+
+  // Single-row compact top bar (Classic layout only): default off, draggable
+  // splitter between address bar and horizontal tabs, narrow resize safety,
+  // tab overflow with readable minimum URL width, and persistence.
+  {
+    window.applyLayoutMode(BrowserLayoutMode::Classic);
+    window.resize(1200, 700);
+    settle();
+    CHECK(!compactTopBarEnabled());
+    CHECK(!window.isCompactTopBarActive());
+    CHECK(top->isVisible() && nav->isVisible() && nav->isAncestorOf(address));
+
+    // Settings UI: toggle exists, starts unchecked, enabled/visible only in Classic.
+    SettingsPage::Hooks hooks;
+    hooks.layoutMode = [&] { return layoutModeToString(window.currentLayoutMode()); };
+    hooks.setLayoutMode = [&](const QString &m) { window.applyLayoutMode(layoutModeFromString(m)); };
+    hooks.setSidePanelTranslucent = &BrowserWindow::applySidePanelTranslucencyToAllWindows;
+    hooks.setSidePanelOpacity = &BrowserWindow::applySidePanelOpacityToAllWindows;
+    hooks.setSidePanelBlur = &BrowserWindow::applySidePanelBlurToAllWindows;
+    hooks.setCompactTopBar = &BrowserWindow::applyCompactTopBarToAllWindows;
+    SettingsPage settings(&profile, hooks);
+    settings.setCategory(SettingsPage::Category::Appearance);
+    settings.resize(900, 700);
+    settings.show();
+    settle();
+    auto *compactBox = settings.findChild<QCheckBox *>(QStringLiteral("settings-classic-compact-top-bar"));
+    auto *compactRow = settings.findChild<QWidget *>(QStringLiteral("settings-classic-compact-top-bar-row"));
+    auto *translucentBox = settings.findChild<QCheckBox *>(QStringLiteral("settings-side-panel-translucent"));
+    auto *opacitySlider = settings.findChild<QSlider *>(QStringLiteral("settings-side-panel-opacity"));
+    auto *blurSlider = settings.findChild<QSlider *>(QStringLiteral("settings-side-panel-blur"));
+    CHECK(compactBox && compactRow && translucentBox && opacitySlider && blurSlider);
+    CHECK(!compactBox->isChecked() && compactBox->isEnabled() && compactRow->isVisible());
+    // The glass panel is off by default; in Classic mode its controls are disabled.
+    CHECK(!translucentBox->isChecked() && !translucentBox->isEnabled());
+    CHECK(!sidePanelTranslucentEnabled() && !panel->isTranslucentEnabled());
+    CHECK(!opacitySlider->isEnabled() && opacitySlider->value() == kDefaultSidePanelOpacity);
+    CHECK(!blurSlider->isEnabled() && blurSlider->value() == kDefaultSidePanelBlur);
+
+    // Switching to vertical tabs hides & disables compact top bar, enables translucency controls.
+    window.applyLayoutMode(BrowserLayoutMode::VerticalTabsLeft);
+    settings.syncLayoutSelection();
+    settle();
+    CHECK(!compactBox->isEnabled() && compactRow->isHidden());
+    // The sliders follow the (off) glass switch until the user turns it on.
+    CHECK(translucentBox->isEnabled() && !opacitySlider->isEnabled() && !blurSlider->isEnabled());
+    translucentBox->click();
+    settle();
+    CHECK(sidePanelTranslucentEnabled() && panel->isTranslucentEnabled() &&
+          opacitySlider->isEnabled() && blurSlider->isEnabled());
+    opacitySlider->setValue(30);
+    blurSlider->setValue(68);
+    settle();
+    CHECK(sidePanelOpacity() == 30 && panel->opacityPercent() == 30);
+    CHECK(sidePanelBlur() == 68 && panel->blurPercent() == 68);
+    translucentBox->click();
+    settle();
+    CHECK(!sidePanelTranslucentEnabled() && !panel->isTranslucentEnabled() &&
+          !opacitySlider->isEnabled() && !blurSlider->isEnabled());
+    translucentBox->click();
+    settle();
+    CHECK(sidePanelTranslucentEnabled() && panel->isTranslucentEnabled() &&
+          opacitySlider->isEnabled() && blurSlider->isEnabled());
+    opacitySlider->setValue(kDefaultSidePanelOpacity);
+    blurSlider->setValue(kDefaultSidePanelBlur);
+    settle();
+    // Back to the default (off), as the rest of the test expects.
+    translucentBox->click();
+    settle();
+    CHECK(!sidePanelTranslucentEnabled() && !panel->isTranslucentEnabled());
+
+    // Back to Classic: enable compact mode via the checkbox.
+    window.applyLayoutMode(BrowserLayoutMode::Classic);
+    settings.syncLayoutSelection();
+    settle();
+    CHECK(compactBox->isEnabled() && compactRow->isVisible());
+    compactBox->click();
+    settle();
+    CHECK(compactTopBarEnabled());
+    CHECK(window.isCompactTopBarActive());
+    CHECK(top->isVisible() && nav->isHidden());
+    CHECK(top->isAncestorOf(address));
+
+    auto *handle = top->findChild<QWidget *>(QStringLiteral("compactTopBarSplitterHandle"));
+    auto *backBtn = window.findChild<QToolButton *>(QStringLiteral("backBtn"));
+    auto *reloadBtn = window.findChild<QToolButton *>(QStringLiteral("reloadBtn"));
+    auto *menuBtn = window.findChild<QToolButton *>(QStringLiteral("mainMenuButton"));
+    auto *capMin = window.findChild<QToolButton *>(QStringLiteral("captionMinimize"));
+    auto *capClose = window.findChild<QToolButton *>(QStringLiteral("captionClose"));
+    auto *tabs = window.tabStrip();
+    CHECK(handle && handle->isVisible() && backBtn && reloadBtn && menuBtn && capMin && capClose && tabs);
+    CHECK(top->isAncestorOf(backBtn) && top->isAncestorOf(menuBtn) && top->isAncestorOf(capClose));
+    // Left-to-right ordering on one single top row without overlapping:
+    // tabs first, then the handle, the navigation buttons and the address.
+    const auto xInTop = [&](QWidget *w) { return w->mapTo(top, QPoint(0, 0)).x(); };
+    CHECK(xInTop(tabs) + tabs->width() <= xInTop(handle) + 1);
+    CHECK(xInTop(handle) < xInTop(backBtn));
+    CHECK(xInTop(backBtn) < xInTop(reloadBtn));
+    CHECK(xInTop(reloadBtn) < xInTop(address));
+    CHECK(xInTop(address) + address->width() <= xInTop(menuBtn) + 1);
+    CHECK(xInTop(menuBtn) < xInTop(capMin));
+    CHECK(xInTop(capClose) + capClose->width() <= top->width() + 1);
+    // No stored width yet: the address field takes about half of the room
+    // the tabs and the field share.
+    CHECK(compactTopBarAddressWidth() == 0);
+    CHECK(std::abs(address->width() - tabs->width()) <= 24);
+    CHECK(address->width() >= kMinCompactTopBarAddressWidth);
+
+    // Drag the splitter handle 80px left (the address is on its right):
+    // the field widens and the width is stored.
+    const int widthBeforeDrag = address->width();
+    const QPointF localCenter = handle->rect().center();
+    const QPointF startGlobal = handle->mapToGlobal(localCenter);
+    const QPointF endGlobal = startGlobal - QPointF(80.0, 0.0);
+    QMouseEvent press(QEvent::MouseButtonPress, localCenter, startGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent move(QEvent::MouseMove, localCenter - QPointF(80.0, 0.0), endGlobal, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, localCenter - QPointF(80.0, 0.0), endGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(handle, &press);
+    QApplication::sendEvent(handle, &move);
+    QApplication::sendEvent(handle, &release);
+    settle();
+    const int widthAfterDrag = address->width();
+    CHECK(widthAfterDrag >= widthBeforeDrag + 60);
+    CHECK(compactTopBarAddressWidth() == widthAfterDrag);
+
+    // Open many tabs: tabs shrink/scroll, "+" stays inside strip, address keeps readable width.
+    for (int i = 0; i < 16; ++i)
+      window.addNewTab(QUrl(QStringLiteral("https://tab%1.example/").arg(i)));
+    settle();
+    CHECK(tabs->isOverflowing());
+    CHECK(tabs->rect().contains(tabs->newTabButtonRect()));
+    CHECK(address->width() >= kMinCompactTopBarAddressWidth);
+
+    // Narrow window resize: address keeps readable width, captions stay inside window,
+    // and widening back restores the user's persisted preferred width.
+    window.resize(660, 500);
+    settle(50);
+    CHECK(address->width() >= 120);
+    CHECK(xInTop(capClose) + capClose->width() <= top->width() + 1);
+    CHECK(tabs->width() >= 60);
+    window.resize(1200, 700);
+    settle(50);
+    CHECK(address->width() == widthAfterDrag);
+
+    // Side panel mode ignores compact top bar; returning to Classic re-enters compact mode.
+    window.applyLayoutMode(BrowserLayoutMode::VerticalTabsLeft);
+    settle();
+    CHECK(!window.isCompactTopBarActive() && top->isHidden() && nav->isHidden());
+    window.applyLayoutMode(BrowserLayoutMode::Classic);
+    settle();
+    CHECK(window.isCompactTopBarActive() && top->isVisible() && nav->isHidden());
+    CHECK(address->width() == widthAfterDrag);
+
+    // A fresh window restores both persisted compact mode and address width.
+    {
+      BrowserWindow restoredWindow(services);
+      restoredWindow.resize(1200, 700);
+      restoredWindow.show();
+      settle();
+      auto *restoredAddress = restoredWindow.findChild<QLineEdit *>(QStringLiteral("omnibox"));
+      auto *restoredNav = restoredWindow.findChild<QWidget *>(QStringLiteral("navBar"));
+      CHECK(restoredWindow.isCompactTopBarActive() && restoredNav && restoredNav->isHidden());
+      CHECK(restoredAddress && restoredAddress->width() == widthAfterDrag);
+      restoredWindow.close();
+      settle();
+    }
+
+    // Turning compact mode off restores classic two-row layout cleanly.
+    compactBox->click();
+    settle();
+    CHECK(!compactTopBarEnabled());
+    CHECK(!window.isCompactTopBarActive());
+    CHECK(top->isVisible() && nav->isVisible() && nav->isAncestorOf(address));
+    CHECK(handle->isHidden());
+    settings.close();
+  }
+  std::cout << "PASS: compact sidebar, compact single-row top bar, shared URL/search/actions, saved bookmarks, tab switching, favicon, narrow width, keyboard reveal, focus hold, fullscreen and normal toolbar restoration\n";
 }

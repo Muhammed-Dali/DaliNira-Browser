@@ -1,4 +1,6 @@
 #include "browser_layout_controller.h"
+#include "browser_side_panel.h"
+#include "live_glass.h"
 
 #include "core/browser_ui_metrics.h"
 
@@ -65,6 +67,95 @@ void setSidePanelBookmarksVisible(bool visible) {
   settings.sync();
 }
 
+namespace {
+const QString kSidePanelIconStripKey = QStringLiteral("browser/sidePanelIconStrip");
+}
+
+bool sidePanelIconStripEnabled() { return QSettings().value(kSidePanelIconStripKey, false).toBool(); }
+
+void setSidePanelIconStripEnabled(bool enabled) {
+  QSettings settings;
+  settings.setValue(kSidePanelIconStripKey, enabled);
+  settings.sync();
+}
+
+namespace {
+const QString kSidePanelTranslucentKey = QStringLiteral("browser/sidePanelTranslucent");
+const QString kSidePanelWallpaperGlassKey = QStringLiteral("browser/sidePanelWallpaperGlass");
+const QString kSidePanelOpacityKey = QStringLiteral("browser/sidePanelOpacity");
+const QString kSidePanelBlurKey = QStringLiteral("browser/sidePanelBlur");
+}  // namespace
+
+bool sidePanelTranslucentEnabled() {
+  // Off by default: the user turns the glass panel on in Settings.
+  return QSettings().value(kSidePanelTranslucentKey, false).toBool();
+}
+
+void setSidePanelTranslucentEnabled(bool enabled) {
+  QSettings settings;
+  settings.setValue(kSidePanelTranslucentKey, enabled);
+  settings.sync();
+}
+
+bool sidePanelWallpaperGlassEnabled() {
+  return QSettings().value(kSidePanelWallpaperGlassKey, false).toBool();
+}
+
+void setSidePanelWallpaperGlassEnabled(bool enabled) {
+  QSettings settings;
+  settings.setValue(kSidePanelWallpaperGlassKey, enabled);
+  settings.sync();
+}
+
+int sidePanelOpacity() {
+  const int stored = QSettings().value(kSidePanelOpacityKey, kDefaultSidePanelOpacity).toInt();
+  return std::clamp(stored, kMinSidePanelOpacity, kMaxSidePanelOpacity);
+}
+
+void setSidePanelOpacity(int percent) {
+  QSettings settings;
+  settings.setValue(kSidePanelOpacityKey, std::clamp(percent, kMinSidePanelOpacity, kMaxSidePanelOpacity));
+  settings.sync();
+}
+
+int sidePanelBlur() {
+  const int stored = QSettings().value(kSidePanelBlurKey, kDefaultSidePanelBlur).toInt();
+  return std::clamp(stored, kMinSidePanelBlur, kMaxSidePanelBlur);
+}
+
+void setSidePanelBlur(int percent) {
+  QSettings settings;
+  settings.setValue(kSidePanelBlurKey, std::clamp(percent, kMinSidePanelBlur, kMaxSidePanelBlur));
+  settings.sync();
+}
+
+namespace {
+const QString kCompactTopBarKey = QStringLiteral("browser/compactTopBar");
+const QString kCompactTopBarAddressWidthKey = QStringLiteral("browser/compactTopBarAddressWidth");
+}  // namespace
+
+bool compactTopBarEnabled() { return QSettings().value(kCompactTopBarKey, false).toBool(); }
+
+void setCompactTopBarEnabled(bool enabled) {
+  QSettings settings;
+  settings.setValue(kCompactTopBarKey, enabled);
+  settings.sync();
+}
+
+int compactTopBarAddressWidth() {
+  const QSettings settings;
+  if (!settings.contains(kCompactTopBarAddressWidthKey)) return 0;
+  const int stored = settings.value(kCompactTopBarAddressWidthKey, 0).toInt();
+  return stored <= 0 ? 0 : std::clamp(stored, kMinCompactTopBarAddressWidth, 2400);
+}
+
+void setCompactTopBarAddressWidth(int width) {
+  QSettings settings;
+  if (width <= 0) settings.remove(kCompactTopBarAddressWidthKey);
+  else settings.setValue(kCompactTopBarAddressWidthKey, std::clamp(width, kMinCompactTopBarAddressWidth, 2400));
+  settings.sync();
+}
+
 BrowserLayoutController::BrowserLayoutController(QWidget *window,
                                                  QWidget *bodyContainer,
                                                  QBoxLayout *bodyLayout,
@@ -104,11 +195,31 @@ BrowserLayoutController::BrowserLayoutController(QWidget *window,
     if (!pointerOverPanel(QCursor::pos())) hidePointerRevealed();
   });
 
+  stripRevealTimer_ = new QTimer(this);
+  stripRevealTimer_->setObjectName(QStringLiteral("sidePanelIconStripRevealTimer"));
+  stripRevealTimer_->setSingleShot(true);
+  stripRevealTimer_->setInterval(kIconStripRevealDelayMs);
+  connect(stripRevealTimer_, &QTimer::timeout, this, [this] {
+    if (!pointerOnStrip_ || !iconStripShown_ || state_ != SidePanelState::Collapsed || userBusyElsewhere()) return;
+    pointerRevealed_ = true;
+    evaluate();
+  });
+
   // The window controls strip (side layouts): a plain row, empty space (the
   // title-drag area) then the caption box at its right end.
   if (window_) {
-    topStrip_ = new QWidget(window_);
+    auto *strip = new LiveGlassStrip(window_);
+    topStrip_ = strip;
     topStrip_->setObjectName(QStringLiteral("windowControlsStrip"));
+    // The strip follows the side panel's glass look (no switch of its own).
+    if (auto *panel = qobject_cast<BrowserSidePanel *>(sidePanel_)) {
+      const auto followPanel = [strip, panel] {
+        strip->setGlass(panel->isGlassEnabled(), panel->isWallpaperGlassEnabled(), panel->opacityPercent(),
+                        panel->blurPercent());
+      };
+      followPanel();
+      connect(panel, &BrowserSidePanel::glassAppearanceChanged, strip, followPanel);
+    }
     topStrip_->setAttribute(Qt::WA_StyledBackground, true);
     topStrip_->setAttribute(Qt::WA_ShowWithoutActivating);
     topStrip_->setMouseTracking(true);
@@ -212,8 +323,17 @@ void BrowserLayoutController::setLayoutMode(BrowserLayoutMode mode, bool animate
 
 void BrowserLayoutController::applyClassicLayout(bool /*animated*/) {
   if (topBar_) topBar_->setVisible(!fullScreen_);
-  if (navBar_) navBar_->setVisible(!fullScreen_);
+  if (navBar_) navBar_->setVisible(!fullScreen_ && !compactTopBarEnabled_);
   if (tabStrip_) tabStrip_->show();
+}
+
+void BrowserLayoutController::setCompactTopBarEnabled(bool enabled) {
+  if (compactTopBarEnabled_ == enabled) return;
+  compactTopBarEnabled_ = enabled;
+  if (mode_ == BrowserLayoutMode::Classic) {
+    if (topBar_) topBar_->setVisible(!fullScreen_);
+    if (navBar_) navBar_->setVisible(!fullScreen_ && !compactTopBarEnabled_);
+  }
 }
 
 void BrowserLayoutController::applyLeftPanelLayout(bool /*animated*/) {
@@ -264,7 +384,8 @@ void BrowserLayoutController::setNewTabActive(bool newTab, bool loading) {
 }
 
 bool BrowserLayoutController::pointerInRevealBand(const QPoint &globalPos) const {
-  if (!bodyContainer_) return false;
+  // With the icon strip, hovering the strip reveals (after a short delay).
+  if (!bodyContainer_ || iconStripShown_) return false;
   const QPoint local = bodyContainer_->mapFromGlobal(globalPos);
   const int edgeDistance = panelOnLeft() ? local.x() : bodyContainer_->width() - 1 - local.x();
   return local.y() >= 0 && local.y() < bodyContainer_->height() && edgeDistance >= 0 && edgeDistance < kRevealEdgePx;
@@ -363,6 +484,7 @@ void BrowserLayoutController::evaluate(bool navigation) {
     next = SidePanelState::Revealed;
   }
   if (next != state_) applyState(next);
+  updateIconStrip();
   updateRevealEdge();
   updateWindowControlsStrip();
 }
@@ -440,6 +562,7 @@ void BrowserLayoutController::applyState(SidePanelState next) {
       break;
   }
   if (panelHadFocus && focused && sidePanel_->isVisible()) focused->setFocus(Qt::OtherFocusReason);
+  updateIconStrip();
   updateRevealEdge();
   emit sidePanelStateChanged(next);
 }
@@ -447,7 +570,7 @@ void BrowserLayoutController::applyState(SidePanelState next) {
 void BrowserLayoutController::updateRevealEdge() {
   if (!nativeOverlayHost_ || !bodyContainer_) return;
   const bool shown = (state_ == SidePanelState::Collapsed || state_ == SidePanelState::Revealed) &&
-                     isAutoHideActive() && !fullScreen_;
+                     isAutoHideActive() && !fullScreen_ && !iconStripShown_;
   if (!shown) { if (revealEdge_) revealEdge_->hide(); return; }
   if (!revealEdge_) {
     revealEdge_ = new QWidget(nativeOverlayHost_);
@@ -677,6 +800,22 @@ bool BrowserLayoutController::pointerOverPanel(const QPoint &globalPos) const {
 
 bool BrowserLayoutController::eventFilter(QObject *watched, QEvent *event) {
   if (watched == bodyContainer_ && event->type() == QEvent::Resize) updateRevealEdge();
+  // The icon strip (seen through the application filter, once).
+  if (watched == iconStrip_ && event->type() == QEvent::Enter) {
+    pointerOnStrip_ = true;
+    if (iconStripShown_ && state_ == SidePanelState::Collapsed) stripRevealTimer_->start();
+  } else if (watched == iconStrip_ && event->type() == QEvent::Leave) {
+    pointerOnStrip_ = false;
+    stripRevealTimer_->stop();
+  } else if (iconStrip_ && iconStripShown_ && (event->type() == QEvent::MouseMove ||
+             event->type() == QEvent::MouseButtonPress)) {
+    auto *widget = qobject_cast<QWidget *>(watched);
+    if (widget && (widget == iconStrip_ || iconStrip_->isAncestorOf(widget))) {
+      // Choosing an icon: a move restarts the wait, a click cancels it.
+      if (event->type() == QEvent::MouseButtonPress) stripRevealTimer_->stop();
+      else if (pointerOnStrip_ && state_ == SidePanelState::Collapsed) stripRevealTimer_->start();
+    }
+  }
   // Window controls strip: follows the page area; revealed from the top edge.
   if (mode_ != BrowserLayoutMode::Classic && topStrip_) {
     if ((watched == pageStack_ || watched == window_) && (event->type() == QEvent::Resize || event->type() == QEvent::Move))
@@ -790,6 +929,52 @@ void BrowserLayoutController::updatePanelForPointer(const QPoint &globalPos) {
     return;
   }
   if (!hideTimer_->isActive()) hideTimer_->start();
+}
+
+void BrowserLayoutController::setIconStrip(QWidget *strip) {
+  iconStrip_ = strip;
+  iconStripShown_ = false;
+  if (strip) {
+    strip->setAttribute(Qt::WA_ShowWithoutActivating);
+    strip->hide();
+  }
+  evaluate();
+}
+
+void BrowserLayoutController::setIconStripEnabled(bool enabled) {
+  if (iconStripEnabled_ == enabled) return;
+  iconStripEnabled_ = enabled;
+  evaluate();
+}
+
+bool BrowserLayoutController::iconStripWanted() const {
+  return iconStrip_ && bodyLayout_ && iconStripEnabled_ && mode_ != BrowserLayoutMode::Classic && isAutoHideActive() &&
+         !newTabHold_ && !fullScreen_ && (state_ == SidePanelState::Collapsed || state_ == SidePanelState::Revealed);
+}
+
+void BrowserLayoutController::updateIconStrip() {
+  if (!iconStrip_ || !bodyLayout_) return;
+  if (!iconStripWanted()) {
+    stripRevealTimer_->stop();
+    if (bodyLayout_->indexOf(iconStrip_) >= 0) bodyLayout_->removeWidget(iconStrip_);
+    iconStrip_->hide();
+    iconStripShown_ = false;
+    return;
+  }
+  // Beside the page on the panel's side; the panel is never docked meanwhile.
+  const int index = bodyLayout_->indexOf(iconStrip_);
+  const bool placed = index >= 0 && (panelOnLeft() ? index == 0 : index == bodyLayout_->count() - 1);
+  if (!placed) {
+    if (index >= 0) bodyLayout_->removeWidget(iconStrip_);
+    if (iconStrip_->parentWidget() != bodyContainer_) iconStrip_->setParent(bodyContainer_);
+    if (panelOnLeft()) bodyLayout_->insertWidget(0, iconStrip_);
+    else bodyLayout_->addWidget(iconStrip_);
+  }
+  iconStrip_->setFixedWidth(kIconStripWidth);
+  if (iconStrip_->property("panelOnRight").toBool() != !panelOnLeft())
+    iconStrip_->setProperty("panelOnRight", !panelOnLeft());
+  iconStrip_->show();
+  iconStripShown_ = true;
 }
 
 void BrowserLayoutController::revealForKeyboard() {
