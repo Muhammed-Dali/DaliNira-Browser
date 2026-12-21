@@ -15,6 +15,9 @@ using dalinira::i18n::I18n;
 #include <QVBoxLayout>
 #include <QLabel>
 #include <QListWidget>
+// quickAccessMenuAboutToShow(QUrl, QMenu *): moc needs the complete type
+// (older Qt 6 releases do not pull it in through other headers).
+#include <QMenu>
 #include <QToolButton>
 #include <QStyle>
 #include <QApplication>
