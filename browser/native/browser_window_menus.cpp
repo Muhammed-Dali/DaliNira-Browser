@@ -88,6 +88,11 @@ void BrowserWindow::showMainMenu() {
   enableForEngine(fillPassword, dalinira::engine::EngineCapability::PasswordAutofill, canFillPassword);
   QAction *history = menu.addAction(BrowserIcons::icon(BrowserIcon::History), I18n::text(QStringLiteral("menu.history")));
   addShortcutHint(history, QStringLiteral("history.open"));
+  if (services_.tabArchiver && archiveWindows(services_.profileService).contains(this)) {
+    QAction *archive = menu.addAction(BrowserIcons::icon(BrowserIcon::Clock), I18n::text(QStringLiteral("settings.tab_archive.card")));
+    archive->setObjectName(QStringLiteral("archivePageAction"));
+    connect(archive, &QAction::triggered, this, &BrowserWindow::showArchive);
+  }
 
   QMenu *bookmarksMenu = menu.addMenu(BrowserIcons::icon(BrowserIcon::Bookmark), I18n::text(QStringLiteral("menu.bookmarks")));
   QUrl bookmarkPage = currentTabUrl();

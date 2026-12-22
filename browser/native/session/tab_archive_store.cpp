@@ -242,11 +242,18 @@ bool TabArchiveStore::commit(const QList<ArchiveBatch> &batches, QString *error)
     return false;
   }
   batches_ = batches;
+  if (changed) changed();
   return true;
 }
 
 bool TabArchiveStore::commitRemoval(const QList<ArchiveBatch> &batches, QString *error) {
   return (state_ == State::Ready && batches == batches_) || commit(batches, error);
+}
+
+bool TabArchiveStore::hasDamagedCopies() const {
+  return !QDir(QFileInfo(path_).absolutePath())
+              .entryList({QStringLiteral("tabs.archive.damaged-*")}, QDir::Files | QDir::Hidden)
+              .isEmpty();
 }
 
 bool TabArchiveStore::removeDamagedCopies(QString *error) {
@@ -333,6 +340,7 @@ bool TabArchiveStore::clear(QString *error) {
   batches_.clear();
   damagedPath_.clear();
   state_ = State::Ready;
+  if (changed) changed();
   return true;
 }
 

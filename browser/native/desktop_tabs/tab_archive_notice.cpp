@@ -53,6 +53,8 @@ TabArchiveNotice::TabArchiveNotice(const QVector<Tab> &tabs, QWidget *parent) : 
   cancel_ = button("tab-archive-cancel");
   later_ = button("tab-archive-later");
   archive_ = button("tab-archive-accept");
+  open_ = button("tab-archive-open");
+  open_->hide();
   close_ = new QToolButton(this);
   close_->setObjectName(QStringLiteral("tab-archive-close"));
   close_->setAutoRaise(true);
@@ -89,6 +91,7 @@ TabArchiveNotice::TabArchiveNotice(const QVector<Tab> &tabs, QWidget *parent) : 
   connect(archive_, &QPushButton::clicked, this, &TabArchiveNotice::archiveRequested);
   connect(later_, &QPushButton::clicked, this, &TabArchiveNotice::laterRequested);
   connect(cancel_, &QPushButton::clicked, this, &TabArchiveNotice::cancelRequested);
+  connect(open_, &QPushButton::clicked, this, &TabArchiveNotice::openArchiveRequested);
   connect(close_, &QToolButton::clicked, this, &TabArchiveNotice::dismissed);
   connect(&i18n::LanguageManager::instance(), &i18n::LanguageManager::languageChanged, this,
           &TabArchiveNotice::retranslate);
@@ -159,12 +162,13 @@ void TabArchiveNotice::removeTab(const QUuid &id) {
   updateCounts();
 }
 
-void TabArchiveNotice::showResult(const std::function<QString()> &text) {
+void TabArchiveNotice::showResult(const std::function<QString()> &text, bool archived) {
   result_ = text;
   for (QWidget *widget : {static_cast<QWidget *>(archive_), static_cast<QWidget *>(later_),
                           static_cast<QWidget *>(cancel_), static_cast<QWidget *>(choose_),
                           static_cast<QWidget *>(list_), static_cast<QWidget *>(hint_)})
     widget->hide();
+  open_->setVisible(archived);
   close_->show();
   updateCounts();
 }
@@ -187,6 +191,7 @@ void TabArchiveNotice::retranslate() {
   cancel_->setText(I18n::text(QStringLiteral("common.cancel")));
   cancel_->setToolTip(I18n::text(QStringLiteral("tab_archive.cancel_hint")));
   choose_->setText(I18n::text(QStringLiteral("tab_archive.choose")));
+  open_->setText(I18n::text(QStringLiteral("tab_archive.open_archive")));
   hint_->setText(I18n::text(QStringLiteral("tab_archive.choose_hint")));
   close_->setAccessibleName(I18n::text(QStringLiteral("common.close")));
   close_->setToolTip(I18n::text(QStringLiteral("common.close")));

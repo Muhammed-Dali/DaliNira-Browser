@@ -20,6 +20,8 @@ class RecordingView final : public engine::EngineView {
     emit urlChanged(url);
   }
   bool isLoading() const override { return loading; }
+  void setContainerId(int id) override { container_ = id; }
+  int containerId() const override { return container_; }
   bool hasMediaInUse() const override { return mediaInUse; }
   bool hasLeaveWarning() const override { return leaveWarning; }
   bool hasOpenDialog() const override { return dialogOpen_; }
@@ -61,6 +63,7 @@ class RecordingView final : public engine::EngineView {
  private:
   TabLifecycleState lifecycle_ = TabLifecycleState::Active;
   bool dialogOpen_ = false;
+  int container_ = 0;
   QUrl url_;
 };
 
@@ -75,8 +78,13 @@ class RecordingBackend final : public engine::EngineBackend {
     return capabilities.contains(capability);
   }
   bool initialize(const engine::EngineStorageManager &) override { return true; }
-  engine::EngineView *createView(QWidget *parent = nullptr) override { return new RecordingView(parent); }
+  engine::EngineView *createView(QWidget *parent = nullptr) override {
+    if (viewsLeft == 0) return nullptr;
+    if (viewsLeft > 0) --viewsLeft;
+    return new RecordingView(parent);
+  }
   engine::EngineProfile *profile() const override { return &profile_; }
+  int viewsLeft = -1;  // how many more views it creates; -1: any number
   QSet<engine::EngineCapability> capabilities{engine::EngineCapability::Navigation,
                                             engine::EngineCapability::PrivateProfile};
  private:

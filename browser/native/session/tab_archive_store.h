@@ -9,6 +9,7 @@
 #include <QUuid>
 #include <QVector>
 
+#include <functional>
 #include <optional>
 
 namespace dalinira::session {
@@ -58,6 +59,10 @@ class TabArchiveStore final {
   QString filePath() const { return path_; }
   // The kept copy when loading found damage; empty otherwise.
   QString damagedFilePath() const { return damagedPath_; }
+  // Any kept copy, also from earlier runs.
+  bool hasDamagedCopies() const;
+  // Called after every change that is on disk.
+  std::function<void()> changed;
 
   // Newest first.
   const QList<ArchiveBatch> &batches() const { return batches_; }

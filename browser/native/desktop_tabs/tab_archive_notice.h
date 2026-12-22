@@ -43,7 +43,8 @@ class TabArchiveNotice final : public QFrame {
   // The pointer or the keyboard is on the strip: a click may follow any moment.
   bool isInHand() const;
   // Replaces the question by one line about what happened.
-  void showResult(const std::function<QString()> &text);
+  // `archived`: with a button to the archive.
+  void showResult(const std::function<QString()> &text, bool archived = false);
   bool isAsking() const { return !result_; }
 
  signals:
@@ -51,6 +52,7 @@ class TabArchiveNotice final : public QFrame {
   void laterRequested();
   void cancelRequested();
   void pinRequested(const QUuid &id);
+  void openArchiveRequested();
   void dismissed();  // the result line's close button
 
  protected:
@@ -79,6 +81,7 @@ class TabArchiveNotice final : public QFrame {
   QPushButton *later_ = nullptr;
   QPushButton *cancel_ = nullptr;
   QPushButton *choose_ = nullptr;
+  QPushButton *open_ = nullptr;
   QToolButton *close_ = nullptr;
   QScrollArea *list_ = nullptr;
   QVBoxLayout *rowsLayout_ = nullptr;

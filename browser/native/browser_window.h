@@ -51,6 +51,8 @@ class INavigationCandidateProvider;
 }
 
 namespace dalinira {
+class ArchivePage;
+struct ReopenedTabs;
 class TabArchiver;
 }
 
@@ -495,6 +497,10 @@ public:
   // Closes a background tab whose entry is on disk; the shown tab stays. Its
   // page may refuse: done(false), the tab is still open.
   void closeArchivedTab(uint64_t tabId, std::function<void(bool closed)> done);
+  // Opens archived tabs again, each in its container and workspace, unloaded
+  // until selected; `show`: a single one is selected at once. An entry leaves
+  // the archive only once its tab is open and in the saved session.
+  dalinira::ReopenedTabs reopenArchivedTabs(const QSet<QUuid> &entries, bool show);
   // Height of the window-wide title-drag strip: the classic tab strip row; 0
   // in side-panel layouts (no strip above the page) and while it is hidden.
   int titleDragZoneHeight() const;
@@ -598,6 +604,8 @@ public:
   // The extensions manager tab (dalinira://extensions); `id`: that
   // extension's details.
   void showExtensions(const QString &id = {});
+  // The archived tabs (dalinira://archive); normal browser windows only.
+  void showArchive();
   void showPasswords();
   void showLangPassword(LangPasswordPage::Section section);
   void toggleLangPasswordPopup();
@@ -685,6 +693,7 @@ public:
   // A container's name for dialogs and menus: 0 is "Kutusuz"; an id the
   // engine has not listed yet is "Kutu N", never "Kutusuz".
   QString containerDisplayName(int containerId) const;
+  bool containerDeleted(int containerId) const;
   // The saved sites of the active workspace's grid (all of them while
   // workspaces are off).
   QList<BrowserProfileService::QuickAccessItem> savedSitesHere() const;
@@ -753,6 +762,7 @@ public:
   // zapper: uBlock Origin's element zapper (removes clicked elements from
   // the page only, saves nothing) instead of the filter-creating picker.
   void saveSessionNow();
+  bool saveReopenedTabs(const QVector<uint64_t> &tabIds);
   void restoreSession(const QVector<SavedTab> &savedTabs);
   void ensureInitialTab();
   void openStartupUrl(const QUrl &url);

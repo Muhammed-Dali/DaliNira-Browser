@@ -396,6 +396,7 @@ QString TabHoverCard::extractDomain(const QUrl &url) {
     if (host == QLatin1String("extensions") || host == QLatin1String("addons")) {
       return I18n::text(QStringLiteral("extensions.toolbar.title"));
     }
+    if (host == QLatin1String("archive")) return I18n::text(QStringLiteral("settings.tab_archive.card"));
     if (host == QLatin1String("audio-effects") || path.contains(QLatin1String("audio-effects"))) {
       return I18n::text(QStringLiteral("menu.audio_effects"));
     }

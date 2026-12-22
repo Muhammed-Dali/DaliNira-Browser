@@ -315,6 +315,7 @@ set(SETTINGS_SOURCES
   browser/native/settings/settings_content_section.cpp
   browser/native/settings/settings_performance_section.cpp
   browser/native/settings/settings_tab_archive_card.cpp
+  browser/native/settings/archive_page.cpp
   browser/native/settings/settings_privacy_section.cpp
   browser/native/settings/settings_languages_section.cpp
   browser/native/settings/settings_containers_section.cpp
@@ -2059,6 +2060,11 @@ add_executable(dalinira-browser-tab-archiver-test browser/native/tests/tab_archi
 target_link_libraries(dalinira-browser-tab-archiver-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
 add_test(NAME browser-tab-archiver COMMAND dalinira-browser-tab-archiver-test)
 set_tests_properties(browser-tab-archiver PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GSETTINGS_BACKEND=memory" TIMEOUT 90)
+# The archived tabs' page: search, open again, delete.
+add_executable(dalinira-browser-archive-page-test browser/native/tests/archive_page_test.cpp)
+target_link_libraries(dalinira-browser-archive-page-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
+add_test(NAME browser-tab-archive-page COMMAND dalinira-browser-archive-page-test)
+set_tests_properties(browser-tab-archive-page PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GSETTINGS_BACKEND=memory" TIMEOUT 90)
 add_executable(dalinira-browser-side-panel-folders-window-test browser/native/tests/side_panel_folders_window_test.cpp)
 target_link_libraries(dalinira-browser-side-panel-folders-window-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
 add_test(NAME browser-side-panel-folders-window COMMAND dalinira-browser-side-panel-folders-window-test)

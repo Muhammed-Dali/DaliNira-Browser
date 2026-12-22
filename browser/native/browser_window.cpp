@@ -71,6 +71,7 @@
 #include "layout/navigation_controls_controller.h"
 #include "layout/browser_side_panel.h"
 #include "layout/extensions_toolbar.h"
+#include "settings/archive_page.h"
 #include "settings/extensions_page.h"
 #include "layout/toolbar_features.h"
 
@@ -2250,6 +2251,12 @@ bool BrowserWindow::moveGroupToWorkspace(const QUuid &groupId, const QUuid &targ
   return true;
 }
 
+bool BrowserWindow::containerDeleted(int containerId) const {
+  // Known only once the engine has sent its list.
+  const auto *containers = containerId > 0 ? geckoContainerRegistryForWorkspaces() : nullptr;
+  return containers && containers->loaded() && !containers->find(containerId);
+}
+
 QString BrowserWindow::containerDisplayName(int containerId) const {
   if (containerId <= 0) return I18n::text(QStringLiteral("containers.none"));
   const auto *containers = geckoContainerRegistryForWorkspaces();
@@ -2801,6 +2808,7 @@ int BrowserWindow::addPageTab(const QUrl &url, int insertIndex, bool initiallyPi
     if (host == QLatin1String("welcome") || host == QLatin1String("onboarding")) { showOnboarding(); return tabStrip_ ? tabStrip_->currentIndex() : 0; }
     if (host == QLatin1String("settings")) { showSettings(); return tabStrip_->currentIndex(); }
     if (host == QLatin1String("extensions") || host == QLatin1String("addons")) { showExtensions(); return tabStrip_->currentIndex(); }
+    if (host == QLatin1String("archive")) { showArchive(); return tabStrip_->currentIndex(); }
     if (host == QLatin1String("lang-password") || host == QLatin1String("passwords")) { showPasswords(); return tabStrip_->currentIndex(); }
     if (host == QLatin1String("audio-effects")) { showAudioEffects(); return tabStrip_->currentIndex(); }
     if (host == QLatin1String("eq-presets")) { showEqPresetBrowser(); return tabStrip_->currentIndex(); }
@@ -4558,6 +4566,7 @@ void BrowserWindow::handleEngineInternalNavigation(dalinira::engine::EngineView 
   if (host == QLatin1String("downloads")) { showMediaDownloads(); return; }
   if (host == QLatin1String("settings")) { showSettings(); return; }
   if (host == QLatin1String("extensions") || host == QLatin1String("addons")) { showExtensions(); return; }
+  if (host == QLatin1String("archive")) { showArchive(); return; }
   if (host == QLatin1String("lang-password") || host == QLatin1String("passwords")) { showPasswords(); return; }
   if (host == QLatin1String("blocker")) { showSettings(SettingsPage::Category::Privacy); return; }
 
@@ -4784,6 +4793,7 @@ void BrowserWindow::navigateFromUserInput(const QString &rawInput, const QString
     if (host == QLatin1String("welcome") || host == QLatin1String("onboarding")) { showOnboarding(); return; }
     if (host == QLatin1String("settings")) { showSettings(); return; }
     if (host == QLatin1String("extensions") || host == QLatin1String("addons")) { showExtensions(); return; }
+    if (host == QLatin1String("archive")) { showArchive(); return; }
     if (host == QLatin1String("lang-password") || host == QLatin1String("passwords")) { showPasswords(); return; }
     if (host == QLatin1String("audio-effects")) { showAudioEffects(); return; }
     if (host == QLatin1String("eq-presets")) { showEqPresetBrowser(); return; }
@@ -5274,6 +5284,7 @@ void BrowserWindow::applyAppearanceToAllWindows(const QString &themeString) {
         page->refreshAppearance();
       }
       for (ExtensionsPage *page : window->findChildren<ExtensionsPage *>()) page->refreshAppearance();
+      for (auto *page : window->findChildren<dalinira::ArchivePage *>()) page->refreshAppearance();
       const auto newTabControllers = window->findChildren<GeckoNewTabController *>();
       for (GeckoNewTabController *controller : newTabControllers) {
         if (controller) controller->refreshNow();
@@ -5718,6 +5729,45 @@ void BrowserWindow::showExtensions(const QString &id) {
           dalinira::engine::EngineBackend::backendForType(dalinira::engine::EngineType::Gecko));
       gecko && gecko->session())
     gecko->session()->listExtensions();
+}
+
+void BrowserWindow::showArchive() {
+  if (!services_.tabArchiver || !services_.tabManager || !archiveWindows(services_.profileService).contains(this)) return;
+  const auto existing = services_.tabManager->findInternal(this, QStringLiteral("archive"));
+  if (const auto *record = existing.isNull() ? nullptr : services_.tabManager->record(existing); record && record->content) {
+    if (const int index = pageStack_->indexOf(record->content); index >= 0) {
+      switchTab(index);
+      return;
+    }
+  }
+  // The page can be dragged to another window: always the one it is in now.
+  const auto page = std::make_shared<QPointer<dalinira::ArchivePage>>();
+  const auto host = [page] { return *page ? qobject_cast<BrowserWindow *>((*page)->window()) : nullptr; };
+  dalinira::ArchivePage::Hooks hooks;
+  hooks.icon = [host](const QUrl &url) {
+    const auto *window = host();
+    const QIcon known = window ? cachedNewTabFavicon(window->services_.profileService, url) : QIcon();
+    return known.isNull() ? platformPresetFavicon(url) : known;
+  };
+  hooks.container = [host](int id) {
+    const auto *window = host();
+    return window ? dalinira::ArchivePage::Container{window->containerDisplayName(id), window->containerDeleted(id)}
+                  : dalinira::ArchivePage::Container{};
+  };
+  hooks.workspace = [host](const QUuid &id) {
+    const auto *window = host();
+    if (!window || !window->workspacesActive()) return QString();
+    const auto *registry = window->workspaceRegistry();
+    const auto workspace = registry->find(registry->resolve(id));
+    return workspace ? workspace->name : QString();
+  };
+  hooks.reopen = [host](const QSet<QUuid> &entries, bool show) {
+    auto *window = host();
+    return window ? window->reopenArchivedTabs(entries, show) : dalinira::ReopenedTabs{};
+  };
+  *page = new dalinira::ArchivePage(services_.tabArchiver, hooks);
+  openInternalTab(*page, I18n::text(QStringLiteral("settings.tab_archive.card")), BrowserIcons::icon(BrowserIcon::Clock),
+                  QStringLiteral("archive"));
 }
 
 ExtensionsPage *BrowserWindow::createExtensionsPage() {

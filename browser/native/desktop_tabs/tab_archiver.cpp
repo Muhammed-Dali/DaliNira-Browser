@@ -45,6 +45,7 @@ TabArchiver::TabArchiver(BrowserProfileService *profile, TabManager *tabs, Timin
                          std::function<QDateTime()> now, QObject *parent)
     : QObject(parent), profile_(profile), tabs_(tabs), timing_(timing), now_(std::move(now)),
       store_(profile->dataDirectory()) {
+  store_.changed = [this] { emit archiveChanged(); };
   connect(&timer_, &QTimer::timeout, this, &TabArchiver::check);
   timer_.start(static_cast<int>(timing_.checkEveryMs));
 }
@@ -224,6 +225,10 @@ void TabArchiver::ask(const QVector<TabArchiveNotice::Tab> &tabs) {
     if (notice_->tabs().isEmpty()) closeNotice();
   });
   connect(notice_, &TabArchiveNotice::dismissed, this, &TabArchiver::closeNotice);
+  connect(notice_, &TabArchiveNotice::openArchiveRequested, this, [this, window = QPointer<BrowserWindow>(host)] {
+    closeNotice();
+    if (window) window->showArchive();
+  });
   host->showArchiveNotice(notice_);
 }
 
@@ -286,10 +291,12 @@ void TabArchiver::archive(const QSet<QUuid> &chosen) {
   // On disk: now the tabs close. A page may still refuse; its entry goes.
   *closed = batch->tabs.size();
   const QPointer<TabArchiveNotice> notice = notice_;
-  notice->showResult(result);
-  QTimer::singleShot(kDoneShownMs, notice, [notice, closed] {
-    if (notice && *closed > 0) notice->deleteLater();
+  notice->showResult(result, true);
+  auto *hide = new QTimer(notice);
+  connect(hide, &QTimer::timeout, notice, [notice, closed] {
+    if (*closed > 0 && !notice->isInHand()) notice->deleteLater();
   });
+  hide->start(kDoneShownMs);
   for (const session::ArchivedTab &tab : batch->tabs) {
     const auto [window, tabId] = places.value(tab.id);
     if (!window) continue;
@@ -298,7 +305,7 @@ void TabArchiver::archive(const QSet<QUuid> &chosen) {
       QString problem;
       if (!self->store_.removeTabs({id}, &problem)) qWarning().noquote() << "Tab archive:" << problem;
       --*closed;
-      if (notice) notice->showResult(result);
+      if (notice) notice->showResult(result, *closed > 0);
     });
   }
 }

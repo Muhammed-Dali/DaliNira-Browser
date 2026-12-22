@@ -63,6 +63,7 @@ class TabArchiver final : public QObject {
 
  signals:
   void settingsChanged();
+  void archiveChanged();
 
  private:
   // Pages are asked about typed input first; `asked`: those just asked.
