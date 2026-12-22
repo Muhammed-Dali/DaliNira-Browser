@@ -22,7 +22,6 @@ using i18n::I18n;
 constexpr qint64 kMinuteMs = 60LL * 1000;
 constexpr qint64 kDayMs = 24LL * 60 * kMinuteMs;
 constexpr int kDefaultDays = 7;
-constexpr int kInputAnswerMs = 6000;  // more than a page's own time limit
 constexpr int kDoneShownMs = 10000;
 
 QString enabledKey() { return QStringLiteral("tabArchive/enabled"); }
@@ -95,7 +94,24 @@ TabArchiveRules TabArchiver::rules() const {
   return rules;
 }
 
-void TabArchiver::look(bool mayWait) {
+void TabArchiver::askPages(const QSet<QUuid> &tabs, std::function<void()> then) {
+  askingPages_ = true;
+  const quint64 round = ++askRound_;
+  const auto left = std::make_shared<qsizetype>(tabs.size() + 1);
+  const std::function<void()> answered = [self = QPointer<TabArchiver>(this), left, round, then = std::move(then)] {
+    if (--*left > 0 || !self || self->askRound_ != round) return;
+    self->askingPages_ = false;
+    then();
+  };
+  for (const QUuid &tab : tabs) {
+    if (tabs_) tabs_->performanceManager()->checkUnsavedInput(tab, answered);
+    else answered();
+  }
+  answered();
+}
+
+void TabArchiver::look(const std::optional<QSet<QUuid>> &asked) {
+  if (askingPages_) return;
   const bool mayAsk = mayAskNow();
   const bool asking = notice_ && notice_->isAsking();
   // Off; just woken up; or the clock changed: not now, and no day is lost.
@@ -106,27 +122,36 @@ void TabArchiver::look(bool mayWait) {
 
   const TabArchiveRules rules = this->rules();
   QVector<TabArchiveNotice::Tab> unused;
-  bool waiting = false;
+  const QSet<QUuid> shown = asking ? notice_->tabs() : QSet<QUuid>();
+  QSet<QUuid> toAsk;
   bool moreSoon = false;    // others become due within the gathering time
   qint64 longestDueMs = 0;  // how long the first of the due tabs has been due
   for (BrowserWindow *window : BrowserWindow::archiveWindows(profile_)) {
     for (int i = 0; i < window->tabCount(); ++i) {
       const BrowserTabInfo &tab = window->tabInfo(i);
       KeepOpenReasons reasons = window->reasonsToKeepTabOpen(i, rules);
-      if (reasons == KeepOpenReason::UnsavedInput) {
-        auto *performance = tabs_->performanceManager();
-        if (!performance->unsavedInput(tab.uuid)) performance->checkUnsavedInput(tab.uuid);
-        if (!performance->unsavedInput(tab.uuid)) waiting = true;
-        reasons = window->reasonsToKeepTabOpen(i, rules);
-      }
+      const auto *performance = tabs_->performanceManager();
       const qint64 dueForMs = tabs_->unusedMs(tab.uuid) - rules.unusedAfterMs;
+      const bool unknownInput = !tab.deferredUrl.isValid() && !performance->unsavedInput(tab.uuid);
+      // An answer from before sleep counts; a sleeping page is not woken. Any
+      // other page answers now, before its tab is offered.
+      const bool askable = !tab.deferredUrl.isValid() && !performance->isTabFrozen(tab.uuid) &&
+                           !performance->isTabDiscarded(tab.uuid);
+      if (askable && !shown.contains(tab.uuid) && !(asked && asked->contains(tab.uuid)) &&
+          (!reasons || (unknownInput && reasons == KeepOpenReason::UnsavedInput))) {
+        if (!asked) {
+          toAsk.insert(tab.uuid);
+          longestDueMs = std::max(longestDueMs, dueForMs);
+        }
+        continue;
+      }
       if (!reasons) {
         unused.append({tab.uuid, tab.title, tab.deferredUrl.isValid() ? tab.deferredUrl : tab.url, tab.icon});
         longestDueMs = std::max(longestDueMs, dueForMs);
       } else if (dueForMs < 0 && dueForMs >= -timing_.gatherMs) {
         // Typed input that is not known yet is asked about once the tab is due.
         reasons.setFlag(KeepOpenReason::RecentlyUsed, false);
-        if (!tabs_->performanceManager()->unsavedInput(tab.uuid)) reasons.setFlag(KeepOpenReason::UnsavedInput, false);
+        if (unknownInput) reasons.setFlag(KeepOpenReason::UnsavedInput, false);
         if (!reasons) moreSoon = true;
       }
     }
@@ -153,21 +178,18 @@ void TabArchiver::look(bool mayWait) {
     // Tabs that became due since join, but never under the user's hand: nobody
     // confirms a number they have not seen.
     if (!notice_->isInHand()) {
-      const QSet<QUuid> shown = notice_->tabs();
       for (const auto &tab : std::as_const(unused))
         if (!shown.contains(tab.id)) notice_->addTab(tab);
     }
     if (notice_->tabs().isEmpty()) closeNotice();
+    else if (!toAsk.isEmpty()) askPages(toAsk, [this, toAsk] { look(toAsk); });
     return;
   }
   if (!mayAsk) return;
-  if (waiting && mayWait) {
-    QTimer::singleShot(kInputAnswerMs, this, [this] { look(false); });
-    return;
-  }
   // One question for all: wait a little for tabs that are nearly due.
-  if (unused.isEmpty() || (moreSoon && longestDueMs < timing_.gatherMs)) return;
-  ask(unused);
+  if (moreSoon && longestDueMs < timing_.gatherMs) return;
+  if (!toAsk.isEmpty()) askPages(toAsk, [this, toAsk] { look(toAsk); });
+  else if (!unused.isEmpty()) ask(unused);
 }
 
 void TabArchiver::ask(const QVector<TabArchiveNotice::Tab> &tabs) {
@@ -210,9 +232,19 @@ void TabArchiver::archiveChosen() {
   const QSet<QUuid> chosen = notice_->chosen();
   markUsed(notice_->tabs() - chosen);  // kept on purpose
   askLater();
+  // The pages are asked again: the answers may be as old as the question.
+  notice_->setEnabled(false);
+  askPages(chosen, [this, chosen, notice = notice_] {
+    if (!notice || notice != notice_) return;  // turned off or closed meanwhile
+    notice->setEnabled(true);
+    archive(chosen);
+  });
+}
 
-  // Asked again now: a tab may have been used since. The user confirmed, so
-  // only the hold after a wake-up no longer matters.
+void TabArchiver::archive(const QSet<QUuid> &chosen) {
+  if (!notice_ || !profile_ || !tabs_) return;
+  // A tab may have been used since. The user confirmed, so only the hold after
+  // a wake-up no longer matters.
   const TabArchiveRules rules = this->rules();
   QHash<QUuid, QPair<QPointer<BrowserWindow>, uint64_t>> places;
   QVector<session::ArchivedTab> leaving;

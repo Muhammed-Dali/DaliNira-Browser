@@ -7,6 +7,7 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QLabel>
@@ -24,6 +25,7 @@
 
 #include "browser_window.h"
 #include "desktop_tabs/tab_archiver.h"
+#include "desktop_tabs/tab_performance_manager.h"
 #include "desktop_tabs/tab_strip_widget.h"
 #include "engine/gecko/container_registry.h"
 #include "recording_engine_backend.h"
@@ -398,6 +400,143 @@ void unknownInputIsAskedFirst() {
   EXPECT(notice->tabs() == QSet<QUuid>{b.uuid(c)});
 }
 
+// The archive asks the pages itself, whatever tab sleep is set to.
+void inputIsCheckedWithSleepOff() {
+  Browser b;
+  auto *performance = b.tabs.performanceManager();
+  const auto mode = performance->policyMode();
+  performance->setPolicyMode(dalinira::PerformancePolicyMode::Off);
+  const auto a = b.add("https://a.example/");
+  b.add("https://shown.example/");
+  b.view(a)->unsavedInput = true;
+  b.pass(8 * kDay);
+  EXPECT(!b.look());
+  EXPECT(b.view(a)->inputChecks > 0);
+  EXPECT(b.isOpen(a) && b.archived().isEmpty());
+  performance->setPolicyMode(mode);
+}
+
+void oldInputAnswersAreNotTrusted() {
+  Browser b;
+  const auto a = b.add("https://a.example/"), c = b.add("https://c.example/");
+  b.add("https://shown.example/");
+  b.pass(8 * kDay);
+  // Answered "nothing typed" earlier, as before light sleep.
+  b.tabs.performanceManager()->checkUnsavedInput(b.uuid(a));
+  b.view(a)->unsavedInput = true;
+  auto *notice = b.look();
+  REQUIRE(notice);
+  EXPECT(notice->tabs() == QSet<QUuid>{b.uuid(c)});
+}
+
+void inputIsCheckedAgainBeforeClosing() {
+  Browser b;
+  const auto a = b.add("https://a.example/"), c = b.add("https://c.example/"), d = b.add("https://d.example/");
+  b.add("https://shown.example/");
+  b.pass(8 * kDay);
+  REQUIRE(b.look());
+  EXPECT(b.archiver->notice()->tabs().size() == 3);
+  b.view(a)->unsavedInput = true;
+  b.view(c)->unsavedInput = std::nullopt;
+  b.press("tab-archive-accept");
+  EXPECT(b.isOpen(a) && b.isOpen(c) && !b.isOpen(d));
+  EXPECT(b.archived() == QStringList{"https://d.example/"});
+}
+
+void unknownInputKeepsTheTab() {
+  Browser b;
+  const auto a = b.add("https://a.example/");
+  b.add("https://shown.example/");
+  b.view(a)->unsavedInput = std::nullopt;
+  b.pass(8 * kDay);
+  EXPECT(!b.look());
+  EXPECT(b.isOpen(a));
+}
+
+void waitFor(const std::function<bool()> &done) {
+  QElapsedTimer timer;
+  timer.start();
+  while (!done() && timer.elapsed() < 6000) QApplication::processEvents(QEventLoop::AllEvents, 20);
+}
+
+void slowAndMissingAnswers() {
+  Browser b;
+  const auto a = b.add("https://a.example/");
+  b.add("https://shown.example/");
+  b.view(a)->holdInputAnswers = true;
+  b.pass(8 * kDay);
+  EXPECT(!b.look());
+  EXPECT(!b.look());  // one question at a time
+  EXPECT(b.view(a)->heldInputAnswers.size() == 1);
+  b.view(a)->answerInputChecks();
+  Browser::settle();
+  REQUIRE(b.archiver->notice());
+  // Nothing closes before the answer, and nothing without one.
+  b.press("tab-archive-accept");
+  EXPECT(b.isOpen(a) && b.archived().isEmpty());
+  b.press("tab-archive-accept");
+  EXPECT(b.view(a)->heldInputAnswers.size() == 1);
+  waitFor([&] { return !b.archiver->notice() || !b.archiver->notice()->isAsking(); });
+  REQUIRE(b.archiver->notice());
+  EXPECT(!b.archiver->notice()->isAsking() && b.archiver->notice()->isEnabled());
+  b.view(a)->answerInputChecks();  // too late
+  Browser::settle();
+  EXPECT(b.isOpen(a) && b.archived().isEmpty());
+}
+
+// Another page still thinking never swallows the user's click.
+void archiveWorksWhileAnotherPageIsAsked() {
+  Browser b;
+  const auto a = b.add("https://a.example/"), c = b.add("https://c.example/");
+  b.add("https://shown.example/");
+  b.view(c)->mediaInUse = true;
+  b.view(c)->holdInputAnswers = true;
+  b.pass(8 * kDay);
+  REQUIRE(b.look());
+  b.view(c)->mediaInUse = false;
+  REQUIRE(b.look());
+  EXPECT(b.view(c)->heldInputAnswers.size() == 1);
+  b.press("tab-archive-accept");
+  EXPECT(!b.isOpen(a) && b.isOpen(c));
+  b.view(c)->answerInputChecks();
+  Browser::settle();
+  EXPECT(b.isOpen(c) && b.archived() == QStringList{"https://a.example/"});
+}
+
+void sleepingTabsUseTheAnswerFromBefore() {
+  Browser b;
+  auto *performance = b.tabs.performanceManager();
+  const auto a = b.add("https://a.example/"), c = b.add("https://c.example/");
+  b.add("https://shown.example/");
+  b.view(a)->canSleep = b.view(c)->canSleep = true;
+  b.view(c)->unsavedInput = true;  // the user may still put it to sleep
+  EXPECT(performance->sleepTab(b.uuid(a)) && performance->sleepTab(b.uuid(c)));
+  const int checks = b.view(a)->inputChecks, typedChecks = b.view(c)->inputChecks;
+  b.pass(8 * kDay);
+  auto *notice = b.look();
+  REQUIRE(notice);
+  EXPECT(notice->tabs() == QSet<QUuid>{b.uuid(a)});
+  EXPECT(performance->isTabDiscarded(b.uuid(a)) && performance->isTabDiscarded(b.uuid(c)));
+  EXPECT(b.view(a)->inputChecks == checks && b.view(c)->inputChecks == typedChecks);
+  b.press("tab-archive-accept");
+  EXPECT(!b.isOpen(a) && b.isOpen(c));
+  EXPECT(b.archived() == QStringList{"https://a.example/"});
+}
+
+void sleepingTabWithoutAnAnswerStays() {
+  Browser b;
+  auto *performance = b.tabs.performanceManager();
+  const auto a = b.add("https://a.example/");
+  b.add("https://shown.example/");
+  b.view(a)->canSleep = true;
+  b.view(a)->setLifecycleState(dalinira::TabLifecycleState::Frozen);
+  EXPECT(performance->isTabFrozen(b.uuid(a)));
+  const int checks = b.view(a)->inputChecks;
+  b.pass(8 * kDay);
+  EXPECT(!b.look());
+  EXPECT(b.view(a)->inputChecks == checks && performance->isTabFrozen(b.uuid(a)));
+}
+
 void refusedCloseIsRolledBack() {
   Browser b;
   const auto a = b.add("https://a.example/"), c = b.add("https://c.example/");
@@ -720,6 +859,14 @@ int main(int argc, char **argv) {
   openListKeepsTheStrip();
   closedListGivesTheFullTimeAgain();
   unknownInputIsAskedFirst();
+  inputIsCheckedWithSleepOff();
+  oldInputAnswersAreNotTrusted();
+  inputIsCheckedAgainBeforeClosing();
+  unknownInputKeepsTheTab();
+  slowAndMissingAnswers();
+  archiveWorksWhileAnotherPageIsAsked();
+  sleepingTabsUseTheAnswerFromBefore();
+  sleepingTabWithoutAnAnswerStays();
   refusedCloseIsRolledBack();
   unwritableArchiveClosesNothing();
   everyNormalWindowOnce();

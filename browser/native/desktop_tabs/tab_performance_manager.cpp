@@ -493,6 +493,7 @@ bool TabPerformanceManager::requestTransition(TabManager::TabId id, TabLifecycle
         return;
       }
       self->unsavedInputChecks_.insert(id, UnsavedInputCheck::Checked);
+      self->unsavedInputAnswers_.insert(id, *dirty);
       dispatch();
     });
   } else dispatch();
@@ -619,21 +620,23 @@ ProtectedReasons TabPerformanceManager::lightSleepBlockingReasons(TabManager::Ta
 
 void TabPerformanceManager::resetUnsavedInputCheck(TabManager::TabId id) {
   unsavedInputChecks_.remove(id);
+  unsavedInputAnswers_.remove(id);
   if (explicitFormDirty_.value(id, false)) setTabFormDirty(id, false);
 }
 
-void TabPerformanceManager::requestUnsavedInputCheck(TabManager::TabId id) {
+void TabPerformanceManager::requestUnsavedInputCheck(TabManager::TabId id, std::function<void()> done) {
   const TabManager::TabRecord *record = tabManager_ ? tabManager_->record(id) : nullptr;
   if (!record || !record->lifecycle) {
     unsavedInputChecks_.insert(id, UnsavedInputCheck::Checked);  // nothing to ask
+    if (done) done();
     return;
   }
   unsavedInputChecks_.insert(id, UnsavedInputCheck::Pending);
   const quint64 serial = ++unsavedInputSerial_;
   unsavedInputRequestSerial_.insert(id, serial);
   QPointer<TabPerformanceManager> self(this);
-  const auto finish = [self, id, serial](std::optional<bool> dirty) {
-    if (!self || self->isTearingDown_ || !self->metadataMap_.contains(id)) return;
+  const auto store = [self, id, serial](std::optional<bool> dirty) {
+    if (!self->metadataMap_.contains(id)) return;
     // Only the answer to the current request, while it is still pending (not
     // shown, answered or timed out meanwhile).
     if (self->unsavedInputRequestSerial_.value(id) != serial ||
@@ -642,10 +645,18 @@ void TabPerformanceManager::requestUnsavedInputCheck(TabManager::TabId id) {
     const auto *record = self->tabManager_ ? self->tabManager_->record(id) : nullptr;
     const bool requireKnown = record && record->lifecycle && record->lifecycle->requiresKnownUnsavedInputForDiscard();
     self->unsavedInputChecks_.insert(id, !dirty.has_value() && requireKnown ? UnsavedInputCheck::Unknown : UnsavedInputCheck::Checked);
+    if (dirty.has_value()) self->unsavedInputAnswers_.insert(id, *dirty);
+    else self->unsavedInputAnswers_.remove(id);
     // No answer (engine could not run the check): nothing detected, and
     // nothing is invented either.
     self->setTabFormDirty(id, dirty.value_or(false));
     self->scheduleNextDeadlineCheck();
+  };
+  const auto finish = [self, store, done = std::move(done), finished = std::make_shared<bool>(false)](std::optional<bool> dirty) {
+    if (*finished || !self || self->isTearingDown_) return;
+    *finished = true;
+    store(dirty);
+    if (done) done();
   };
   record->lifecycle->checkUnsavedInput(finish);
   QTimer::singleShot(kUnsavedInputCheckTimeoutMs, this, [finish] { finish(std::nullopt); });
@@ -654,14 +665,18 @@ void TabPerformanceManager::requestUnsavedInputCheck(TabManager::TabId id) {
 std::optional<bool> TabPerformanceManager::unsavedInput(TabManager::TabId id) const {
   if (isTabFormDirty(id)) return true;
   if (unsavedInputChecks_.value(id, UnsavedInputCheck::NotChecked) != UnsavedInputCheck::Checked) return std::nullopt;
-  return false;
+  const auto answer = unsavedInputAnswers_.constFind(id);
+  return answer == unsavedInputAnswers_.cend() ? std::nullopt : std::optional<bool>(*answer);
 }
 
-void TabPerformanceManager::checkUnsavedInput(TabManager::TabId id) {
+void TabPerformanceManager::checkUnsavedInput(TabManager::TabId id, std::function<void()> done) {
   const auto it = metadataMap_.constFind(id);
-  if (it == metadataMap_.cend() || it->visible) return;
-  const auto check = unsavedInputChecks_.value(id, UnsavedInputCheck::NotChecked);
-  if (check == UnsavedInputCheck::NotChecked || check == UnsavedInputCheck::Unknown) requestUnsavedInputCheck(id);
+  if (it == metadataMap_.cend() || it->visible || pendingTransitions_.contains(id) || isTabFrozen(id) ||
+      isTabDiscarded(id)) {
+    if (done) done();
+    return;
+  }
+  requestUnsavedInputCheck(id, std::move(done));
 }
 
 bool TabPerformanceManager::wakeTab(TabManager::TabId id) {
@@ -1036,6 +1051,7 @@ void TabPerformanceManager::onTabRemoved(TabManager::TabId id) {
   explicitPermissionPrompt_.remove(id);
   explicitPageDialog_.remove(id);
   unsavedInputChecks_.remove(id);
+  unsavedInputAnswers_.remove(id);
   unsavedInputRequestSerial_.remove(id);
   lifecycleRetryAfterMs_.remove(id);
 

@@ -12,6 +12,7 @@
 #include <QUuid>
 #include <QUrl>
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 #include "engine/tab_lifecycle_state.h"
@@ -243,10 +244,12 @@ class TabPerformanceManager : public QObject {
 
   // Whether the page holds typed input, as last answered for this document
   // while hidden; nullopt: not asked, no answer yet or the page could not
-  // tell. checkUnsavedInput() asks when there is no answer (light sleep asks
-  // the same question and shares the answer).
+  // tell. A sleeping tab keeps the answer from before it slept.
   std::optional<bool> unsavedInput(TabManager::TabId id) const;
-  void checkUnsavedInput(TabManager::TabId id);
+  // Asks the page now, whatever the sleep settings and an earlier answer say.
+  // `done` runs once, at the latest after the check's time limit. A tab on
+  // screen or asleep is not asked (nor woken): `done` runs at once.
+  void checkUnsavedInput(TabManager::TabId id, std::function<void()> done = {});
 
   // External explicit signal hooks (for testing or controller integration)
   void setTabVisible(TabManager::TabId id, bool visible);
@@ -303,9 +306,11 @@ class TabPerformanceManager : public QObject {
   // sleep, through the engine adapter; the answer holds until the tab is shown
   // or navigates again (a hidden page cannot be typed into).
   enum class UnsavedInputCheck { NotChecked, Pending, Checked, Unknown };
-  void requestUnsavedInputCheck(TabManager::TabId id);
+  void requestUnsavedInputCheck(TabManager::TabId id, std::function<void()> done = {});
   void resetUnsavedInputCheck(TabManager::TabId id);
   QHash<TabManager::TabId, UnsavedInputCheck> unsavedInputChecks_;
+  // What the page itself answered; no entry when it could not tell.
+  QHash<TabManager::TabId, bool> unsavedInputAnswers_;
   QHash<TabManager::TabId, quint64> unsavedInputRequestSerial_;
   quint64 unsavedInputSerial_ = 0;
   bool applySleep(TabManager::TabId id, bool manual);

@@ -7,6 +7,7 @@
 #include "engine/engine_view.h"
 #include <QSet>
 #include <memory>
+#include <utility>
 
 namespace dalinira::test {
 class RecordingView final : public engine::EngineView {
@@ -26,7 +27,26 @@ class RecordingView final : public engine::EngineView {
     dialogOpen_ = open;
     emit dialogStateChanged(open);
   }
-  void checkUnsavedInput(std::function<void(std::optional<bool>)> callback) override { callback(unsavedInput); }
+  bool requiresKnownUnsavedInputForDiscard() const override { return true; }
+  void checkUnsavedInput(std::function<void(std::optional<bool>)> callback) override {
+    ++inputChecks;
+    if (holdInputAnswers) heldInputAnswers.append(std::move(callback));
+    else callback(unsavedInput);
+  }
+  void answerInputChecks() {
+    for (const auto &answer : std::exchange(heldInputAnswers, {})) answer(unsavedInput);
+  }
+  TabLifecycleState lifecycleState() const override { return lifecycle_; }
+  bool supportsLifecycleState(TabLifecycleState state) const override {
+    return canSleep || state == TabLifecycleState::Active;
+  }
+  bool setLifecycleState(TabLifecycleState state) override {
+    if (!supportsLifecycleState(state)) return false;
+    if (state == lifecycle_) return true;
+    lifecycle_ = state;
+    emit lifecycleStateChanged(state);
+    return true;
+  }
   void requestClose(std::function<void(bool)> done) override { done(allowClose); }
   QList<QUrl> navigations;
   bool loading = false;
@@ -34,7 +54,12 @@ class RecordingView final : public engine::EngineView {
   bool leaveWarning = false;
   bool allowClose = true;
   std::optional<bool> unsavedInput = false;
+  int inputChecks = 0;
+  bool holdInputAnswers = false;
+  QList<std::function<void(std::optional<bool>)>> heldInputAnswers;
+  bool canSleep = false;
  private:
+  TabLifecycleState lifecycle_ = TabLifecycleState::Active;
   bool dialogOpen_ = false;
   QUrl url_;
 };

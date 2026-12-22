@@ -9,6 +9,7 @@
 #include <QUuid>
 
 #include <functional>
+#include <optional>
 
 #include "desktop_tabs/tab_archive_notice.h"
 #include "desktop_tabs/tab_archive_policy.h"
@@ -57,17 +58,20 @@ class TabArchiver final : public QObject {
   TabArchiveRules rules() const;
 
   // Run by the timer.
-  void check() { look(true); }
+  void check() { look(); }
   TabArchiveNotice *notice() const { return notice_; }
 
  signals:
   void settingsChanged();
 
  private:
-  // `mayWait`: pages asked about typed input get a moment to answer.
-  void look(bool mayWait);
+  // Pages are asked about typed input first; `asked`: those just asked.
+  void look(const std::optional<QSet<QUuid>> &asked = std::nullopt);
+  // Asks these tabs' pages, then runs `then`. A newer round replaces this one.
+  void askPages(const QSet<QUuid> &tabs, std::function<void()> then);
   void ask(const QVector<TabArchiveNotice::Tab> &tabs);
   void archiveChosen();
+  void archive(const QSet<QUuid> &chosen);
   void closeNotice();
   void askLater();
   bool mayAskNow();
@@ -80,6 +84,8 @@ class TabArchiver final : public QObject {
   session::TabArchiveStore store_;
   QPointer<TabArchiveNotice> notice_;
   QDateTime askedAt_;
+  bool askingPages_ = false;
+  quint64 askRound_ = 0;
   QTimer timer_;
 };
 
