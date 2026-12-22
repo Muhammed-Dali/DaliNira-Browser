@@ -273,10 +273,12 @@ set(NEWTAB_SOURCES
 
 set(DESKTOP_TABS_SOURCES
   browser/native/desktop_tabs/tab_manager.cpp
+  browser/native/desktop_tabs/tab_usage_tracker.cpp
   browser/native/desktop_tabs/tab_performance_manager.cpp
   browser/native/desktop_tabs/tab_lifecycle_adapter.cpp
   browser/native/desktop_tabs/tab_resource_model.cpp
   browser/native/desktop_tabs/system_memory_pressure_monitor.cpp
+  browser/native/desktop_tabs/tab_archive_policy.cpp
   browser/native/desktop_tabs/tab_throbber.cpp
   browser/native/desktop_tabs/tab_hover_card.cpp
   browser/native/desktop_tabs/tab_appearance.cpp
@@ -418,6 +420,7 @@ set(WINDOW_SOURCES
   browser/native/bookmarks/bookmark_editor.cpp
   browser/native/bookmarks/bookmark_visuals.cpp
   browser/native/bookmarks/bookmarks_library.cpp
+  browser/native/browser_window_archive.cpp
   browser/native/browser_window_menus.cpp
   browser/native/browser_window_page_actions.cpp
   browser/native/browser_window_quick_access.cpp
@@ -1252,6 +1255,9 @@ set(DALINIRA_TEST_LANDLOCK ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_audio_boundary_test.mjs)
   add_test(NAME browser-gecko-media-rules-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_media_rules_test.mjs)
+  add_test(NAME browser-gecko-tab-use-unit
+    COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_tab_use_test.mjs)
+  set_tests_properties(browser-gecko-tab-use-unit PROPERTIES LABELS "gecko;unit" TIMEOUT 15)
   add_test(NAME browser-gecko-letterbox-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_letterbox_test.mjs)
   add_test(NAME browser-gecko-tab-url-unit
@@ -1743,6 +1749,7 @@ add_test(NAME browser-phase2a-policy COMMAND ${DALINIRA_GUI_GATE} $<TARGET_FILE:
 add_executable(dalinira-browser-tab-scheduler-retry-test
   browser/native/tests/tab_scheduler_retry_test.cpp
   browser/native/desktop_tabs/tab_manager.cpp
+  browser/native/desktop_tabs/tab_usage_tracker.cpp
   browser/native/desktop_tabs/tab_performance_manager.cpp
   browser/native/desktop_tabs/tab_lifecycle_adapter.cpp
   browser/native/desktop_tabs/tab_resource_model.cpp
@@ -1758,6 +1765,7 @@ add_executable(dalinira-browser-tab-hover-card-test
   browser/native/desktop_tabs/tab_hover_card.cpp
   browser/native/desktop_tabs/tab_resource_model.cpp
   browser/native/desktop_tabs/tab_manager.cpp
+  browser/native/desktop_tabs/tab_usage_tracker.cpp
   browser/native/desktop_tabs/tab_performance_manager.cpp
   browser/native/desktop_tabs/tab_lifecycle_adapter.cpp
   browser/native/desktop_tabs/system_memory_pressure_monitor.cpp
@@ -2033,6 +2041,16 @@ add_executable(dalinira-browser-session-container-test browser/native/tests/sess
 target_link_libraries(dalinira-browser-session-container-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
 add_test(NAME browser-session-container COMMAND dalinira-browser-session-container-test)
 set_tests_properties(browser-session-container PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+# How long a tab has not been used, for the tab archive.
+add_executable(dalinira-browser-tab-usage-test browser/native/tests/tab_usage_test.cpp)
+target_link_libraries(dalinira-browser-tab-usage-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
+add_test(NAME browser-tab-usage COMMAND dalinira-browser-tab-usage-test)
+set_tests_properties(browser-tab-usage PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+# Which tabs the tab archive leaves open.
+add_executable(dalinira-browser-tab-archive-policy-test browser/native/tests/tab_archive_policy_test.cpp)
+target_link_libraries(dalinira-browser-tab-archive-policy-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
+add_test(NAME browser-tab-archive-policy COMMAND dalinira-browser-tab-archive-policy-test)
+set_tests_properties(browser-tab-archive-policy PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GSETTINGS_BACKEND=memory" TIMEOUT 60)
 add_executable(dalinira-browser-side-panel-folders-window-test browser/native/tests/side_panel_folders_window_test.cpp)
 target_link_libraries(dalinira-browser-side-panel-folders-window-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
 add_test(NAME browser-side-panel-folders-window COMMAND dalinira-browser-side-panel-folders-window-test)
@@ -2878,6 +2896,7 @@ set_tests_properties(browser-bookmark-bar-modes PROPERTIES ENVIRONMENT "QT_QPA_P
 add_executable(dalinira-browser-tab-performance-manager-test
   browser/native/tests/tab_performance_manager_test.cpp
   browser/native/desktop_tabs/tab_manager.cpp
+  browser/native/desktop_tabs/tab_usage_tracker.cpp
   browser/native/desktop_tabs/tab_performance_manager.cpp
   browser/native/desktop_tabs/tab_lifecycle_adapter.cpp
   browser/native/desktop_tabs/tab_resource_model.cpp
@@ -2892,6 +2911,7 @@ set_tests_properties(browser-tab-performance-manager PROPERTIES
 add_executable(dalinira-browser-tab-sleep-policy-test
   browser/native/tests/tab_sleep_policy_test.cpp
   browser/native/desktop_tabs/tab_manager.cpp
+  browser/native/desktop_tabs/tab_usage_tracker.cpp
   browser/native/desktop_tabs/tab_performance_manager.cpp
   browser/native/desktop_tabs/tab_lifecycle_adapter.cpp
   browser/native/desktop_tabs/tab_resource_model.cpp
@@ -3002,6 +3022,7 @@ add_executable(dalinira-browser-adaptive-audio-dsp-test
   browser/native/eq/eq_preset_repository.cpp
   browser/native/eq/eq_preset_page.cpp
   browser/native/desktop_tabs/tab_manager.cpp
+  browser/native/desktop_tabs/tab_usage_tracker.cpp
   browser/native/audio/microphone_effects_controller.cpp
   browser/native/audio/pipewire_microphone_bridge.cpp
   browser/native/audio/microphone_denoiser.cpp
@@ -3672,7 +3693,7 @@ if(NOT DALINIRA_GECKO_TEST_HOOKS)
     browser-gecko-focus-handoff browser-gecko-startup-cancellation-sealed browser-gecko-startup-x11-fixture-sealed
     browser-gecko-navigation-confirmation-unit browser-gecko-audio-boundary-unit browser-gecko-host-package-no-test-hooks
     browser-gecko-password-policy-unit browser-gecko-password-boundary-unit browser-gecko-login-capture-unit
-    browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-media-rules-unit browser-gecko-letterbox-unit browser-gecko-tab-url-unit browser-gecko-containers-unit browser-gecko-tiling-unit browser-gecko-tiling-protocol browser-gecko-print-request-protocol browser-gecko-window-print-request browser-gecko-window-tiling browser-gecko-window-tiling-ui browser-gecko-host-prefs-unit browser-gecko-pdf-viewer-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
+    browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-media-rules-unit browser-gecko-tab-use-unit browser-gecko-letterbox-unit browser-gecko-tab-url-unit browser-gecko-containers-unit browser-gecko-tiling-unit browser-gecko-tiling-protocol browser-gecko-print-request-protocol browser-gecko-window-print-request browser-gecko-window-tiling browser-gecko-window-tiling-ui browser-gecko-host-prefs-unit browser-gecko-pdf-viewer-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
     browser-gecko-runtime-extraction-unit browser-gecko-low-memory-unit browser-gecko-page-thumbnail-unit
     browser-gecko-window browser-gecko-web-app-management browser-gecko-web-app-prompt browser-gecko-web-app-identity-protocol
     browser-gecko-web-app-navigation browser-gecko-web-app-navigation-protocol browser-gecko-containers-protocol browser-gecko-window-containers browser-gecko-window-workspaces browser-gecko-window-workspaces-grid browser-gecko-window-workspaces-screenshots

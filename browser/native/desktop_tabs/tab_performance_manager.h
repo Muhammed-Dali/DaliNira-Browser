@@ -241,6 +241,13 @@ class TabPerformanceManager : public QObject {
   void setTabFormDirty(TabManager::TabId id, bool dirty);
   bool isTabFormDirty(TabManager::TabId id) const;
 
+  // Whether the page holds typed input, as last answered for this document
+  // while hidden; nullopt: not asked, no answer yet or the page could not
+  // tell. checkUnsavedInput() asks when there is no answer (light sleep asks
+  // the same question and shares the answer).
+  std::optional<bool> unsavedInput(TabManager::TabId id) const;
+  void checkUnsavedInput(TabManager::TabId id);
+
   // External explicit signal hooks (for testing or controller integration)
   void setTabVisible(TabManager::TabId id, bool visible);
   void setMediaPlaybackActive(TabManager::TabId id, bool active);

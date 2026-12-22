@@ -1259,6 +1259,8 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     }
     valid = valid && ids.contains(msg.value(QStringLiteral("activeTabId")).toString());
   } else if (type == QLatin1String("state")) {
+    for (const char *key : {"mediaInUse", "dialogOpen"})  // absent in reports of older hosts
+      if (msg.contains(QLatin1String(key))) valid = valid && boolean(key);
     if (msg.contains(QStringLiteral("presented"))) valid = valid && lifecycleFreeze_ && boolean("presented");
     if (msg.contains(QStringLiteral("tabLifecycle")) || msg.contains(QStringLiteral("lifecycleSerial")))
       valid = valid && lifecycleFreeze_ && (msg.value(QStringLiteral("tabLifecycle")) == QLatin1String("active") ||

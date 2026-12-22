@@ -96,6 +96,9 @@ class GeckoEngineView : public EngineView {
   void requestClose(std::function<void(bool allowed)> done) override;
   void requestCloseForDocument(const QString &document, std::function<void(bool allowed)> done);
   bool isAudible() const override;
+  bool hasMediaInUse() const override;
+  bool hasLeaveWarning() const override;
+  bool hasOpenDialog() const override;
   qint64 contentProcessId() const override;
 
   // M3-B6: the page's favicon, full-page zoom and Gecko's find in page.

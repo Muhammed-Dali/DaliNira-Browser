@@ -1230,6 +1230,58 @@ void checkLoadSignals() {
   std::cout << "PASS one loadStarted/loadFinished pair per load (progress and polled state)" << std::endl;
 }
 
+// The tab archive's facts: media in use (silent or paused too) and an open page
+// dialog come with the tab's state; an older host reports neither.
+void checkTabUse(const QString &base) {
+  const QString tabId = QStringLiteral("tab-") + QString(32, QLatin1Char('e'));
+  const QJsonObject state{{"type", "state"}, {"tabId", tabId}, {"url", "https://use.fake.test/"}, {"title", "Use"},
+                          {"documentURI", "https://use.fake.test/"}, {"remoteType", "web"}, {"canGoBack", false},
+                          {"canGoForward", false}, {"loading", false}, {"contentPid", 7}, {"mediaPlaying", false},
+                          {"mediaAudible", false}, {"documentId", "d1"}, {"hasBeforeUnload", false}, {"crashed", false}};
+  const auto with = [&](const char *key, const QJsonValue &value) {
+    QJsonObject changed = state;
+    changed.insert(QString::fromLatin1(key), value);
+    return changed;
+  };
+  {
+    GeckoSession session;
+    Access::markReady(session);
+    Access::receive(session, session.generation(), tabCreated(tabId, {}));
+    View *view = session.view(tabId);
+    CHECK(view);
+    QList<bool> dialogs;
+    QObject::connect(view, &View::dialogStateChanged, [&](bool open) { dialogs.append(open); });
+    const auto receive = [&](const QJsonObject &message) { Access::receive(session, session.generation(), message); };
+    receive(state);
+    CHECK(!view->isMediaInUse() && !view->hasOpenDialog() && !view->hasBeforeUnload() && dialogs.isEmpty());
+    receive(with("mediaInUse", true));
+    CHECK(view->isMediaInUse() && !view->isMediaPlaying());
+    receive(with("mediaPlaying", true));
+    CHECK(view->isMediaInUse());
+    receive(with("hasBeforeUnload", true));
+    CHECK(view->hasBeforeUnload() && !view->isMediaInUse());
+    receive(with("dialogOpen", true));
+    receive(with("dialogOpen", true));
+    CHECK(view->hasOpenDialog() && dialogs == QList<bool>{true});
+    receive(state);
+    CHECK(!view->hasOpenDialog() && dialogs == (QList<bool>{true, false}));
+  }
+  {
+    WindowHost host(base + QStringLiteral("/tab-use"), true, true);
+    CHECK(host.accepted(tabCreated(tabId, host.primary())));
+    CHECK(host.accepted(state));
+    QJsonObject both = with("mediaInUse", true);
+    both.insert("dialogOpen", false);
+    CHECK(host.accepted(both));
+  }
+  for (const char *key : {"mediaInUse", "dialogOpen"}) {
+    WindowHost host(base + QStringLiteral("/bad-") + QLatin1String(key), true, true);
+    CHECK(host.accepted(tabCreated(tabId, host.primary())));
+    CHECK(host.ended(with(key, "yes")));
+  }
+  std::cout << "PASS tab use: media in use, leave warning and page dialogs" << std::endl;
+}
+
 void checkExtensionActionProtocol(const QString &base) {
   const QString tabId = QStringLiteral("tab-") + QString(32, QLatin1Char('a'));
   // Every extension has its own action: the report names it.
@@ -4252,6 +4304,7 @@ int main(int argc, char *argv[]) {
   checkPrivacyDataProtocol(makePrivateDirectory(base + QStringLiteral("/privacy-data-tests")));
   checkCoreProtocol(makePrivateDirectory(base + QStringLiteral("/core-tests")));
   checkLoadSignals();
+  checkTabUse(makePrivateDirectory(base + QStringLiteral("/tab-use-tests")));
   checkMediaDeviceNames();
   checkContextMenuProtocol(makePrivateDirectory(base + QStringLiteral("/menu-tests")));
   checkMediaSessionProtocol(makePrivateDirectory(base + QStringLiteral("/media-session-tests")));

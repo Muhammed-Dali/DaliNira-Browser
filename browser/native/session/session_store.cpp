@@ -66,6 +66,27 @@ void readTile(const QJsonObject &entry, SavedTab &tab) {
   tab.tileActive = entry.value(QStringLiteral("tileActive")).toBool();
 }
 
+void writeUsage(QJsonObject &tab, const dalinira::SavedTabUsage &usage) {
+  QJsonObject entry{{QStringLiteral("unusedMs"), usage.unusedMs},
+                    {QStringLiteral("savedAt"), usage.savedAt.toUTC().toString(Qt::ISODateWithMs)}};
+  if (usage.lastUsedAt.isValid())
+    entry.insert(QStringLiteral("lastUsedAt"), usage.lastUsedAt.toUTC().toString(Qt::ISODateWithMs));
+  tab.insert(QStringLiteral("usage"), entry);
+}
+
+// Whole or not at all: a value that cannot be true (more than 100 years)
+// makes the tab a just used one.
+std::optional<dalinira::SavedTabUsage> readUsage(const QJsonObject &tab) {
+  const QJsonObject entry = tab.value(QStringLiteral("usage")).toObject();
+  const auto date = [&entry](const QString &key) {
+    return QDateTime::fromString(entry.value(key).toString(), Qt::ISODateWithMs).toUTC();
+  };
+  const double unused = entry.value(QStringLiteral("unusedMs")).toDouble(-1);
+  const QDateTime savedAt = date(QStringLiteral("savedAt"));
+  if (!(unused >= 0 && unused <= 100.0 * 366 * 24 * 60 * 60 * 1000) || !savedAt.isValid()) return std::nullopt;
+  return dalinira::SavedTabUsage{static_cast<qint64>(unused), date(QStringLiteral("lastUsedAt")), savedAt};
+}
+
 // The audio runtime harness serves its disposable fixture on this endpoint.
 // It must never become a user's restored browser session.
 bool isRuntimeFixtureUrl(const QUrl &url) {
@@ -155,6 +176,7 @@ QVector<SavedTab> SessionStore::load(const QString &engine) const {
                       entry.value("pinned").toBool(), gid, gname, gcolor, gcol, gparent,
                       entry.value("sleeping").toBool(), quickAccess, container, workspace});
     readTile(entry, result.back());
+    result.back().usage = readUsage(entry);
   }
   if (storageChanged) writeTabs(targetPath, sanitizedTabs, nullptr);
   return result;
@@ -205,6 +227,7 @@ bool SessionStore::save(const TabManager &tabs, QObject *ownerWindow, const QStr
     if (record.id != activePersistent && performance && performance->isTabDiscarded(record.id)) {
       tabObj.insert(QStringLiteral("sleeping"), true);
     }
+    if (record.id != activePersistent) writeUsage(tabObj, tabs.usage().toSave(record.id));
     if (ownerWindow) {
       const auto *bw = qobject_cast<const BrowserWindow*>(ownerWindow);
       if (bw) {
@@ -257,6 +280,7 @@ bool SessionStore::saveSavedTabs(const QVector<SavedTab> &tabs, const QString &e
     if (t.containerId > 0) tabObj.insert(QStringLiteral("containerId"), t.containerId);
     if (!t.workspaceId.isNull()) tabObj.insert(QStringLiteral("workspaceId"), t.workspaceId.toString());
     writeTile(tabObj, t.tileGroupId, t.tileSlot, t.tileLayout, t.tileRatios, t.tileActive);
+    if (t.usage && !t.active) writeUsage(tabObj, *t.usage);
     if (!t.quickAccessUrl.isEmpty()) tabObj.insert(QStringLiteral("quickAccessUrl"),
         BrowserSecurity::sanitizeUrlForPersistence(t.quickAccessUrl).toString(QUrl::FullyEncoded));
     if (t.groupId.has_value() && !t.groupId->isNull()) {

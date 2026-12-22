@@ -120,13 +120,51 @@ static void onlyWebPagesAreStored(const QString &dir) {
   EXPECT(store.batches().size() == 1);
 }
 
-static void secretsInAddressesAreNotStored(const QString &dir) {
+// An address that may only be kept without its secret parts would not reopen
+// the same page: such a tab is not archived at all and stays open.
+static void addressesThatWouldNotReopenAreRefused(const QString &dir) {
   TabArchiveStore store(dir);
-  REQUIRE(store.addBatch({tab("https://user:hunter2@a.example/?token=s3cr3t&page=2")}, kMonday).has_value());
+  const ArchivedTab whole = tab("https://a.example/?page=2&q=a%20b#top");
+  const QVector<ArchivedTab> cut{tab("https://user:hunter2@a.example/"), tab("https://a.example/?token=s3cr3t&page=2"),
+                                 tab("https://a.example/#access_token=s3cr3t")};
+  for (const ArchivedTab &t : cut) {
+    EXPECT(!TabArchiveStore::canStore(t.url));
+    EXPECT(!store.addBatch({t}, kMonday).has_value());
+  }
+  EXPECT(TabArchiveStore::canStore(whole.url));
+  EXPECT(!TabArchiveStore::canStore(QUrl(QStringLiteral("dalinira://settings/"))));
+  const auto added = store.addBatch(cut + QVector<ArchivedTab>{whole}, kMonday);
+  REQUIRE(added.has_value());
+  EXPECT(added->tabs == QVector<ArchivedTab>{whole});
   const QByteArray data = readFile(store.filePath());
-  EXPECT(data.contains("page=2"));
-  EXPECT(!data.contains("s3cr3t"));
-  EXPECT(!data.contains("hunter2"));
+  EXPECT(!data.contains("s3cr3t") && !data.contains("hunter2"));
+}
+
+// A damaged copy may hold any address, so a deletion takes the copies along.
+static void deletionsTakeDamagedCopiesAlong(const QString &dir) {
+  const QString path = TabArchiveStore(dir).filePath();
+  const auto damage = [&path] { writeFile(path, "https://trace.example/ broken"); };
+  damage();
+  TabArchiveStore byContainer(dir);
+  EXPECT(archiveFiles(byContainer).size() == 2);
+  EXPECT(byContainer.removeContainer(2));  // no archived tab of its own
+  EXPECT(archiveFiles(byContainer) == QStringList{QStringLiteral("tabs.archive.json")});
+  EXPECT(byContainer.damagedFilePath().isEmpty());
+
+  damage();
+  TabArchiveStore byDate(dir);
+  REQUIRE(byDate.addBatch({tab("https://old.example/")}, kMonday));
+  EXPECT(byDate.removeSince(kFriday));
+  EXPECT(archiveFiles(byDate) == QStringList{QStringLiteral("tabs.archive.json")});
+  EXPECT(TabArchiveStore(dir).tabCount() == 1);
+
+  // Deleting single tabs or a batch is no request to forget the rest.
+  damage();
+  TabArchiveStore byTab(dir);
+  const auto added = byTab.addBatch({tab("https://a.example/"), tab("https://b.example/")}, kMonday);
+  REQUIRE(added.has_value());
+  EXPECT(byTab.removeTabs({added->tabs.first().id}) && byTab.removeBatch(added->id));
+  EXPECT(archiveFiles(byTab).size() == 2);
 }
 
 static void failedWriteStoresNothing(const QString &dir) {
@@ -328,7 +366,8 @@ int main(int argc, char **argv) {
   const struct { const char *name; void (*run)(const QString &); } tests[] = {
 #define T(f) {#f, f}
       T(emptyProfileWritesNothing), T(batchSurvivesRestart), T(fileIsPrivateAndLeavesNoTemporaries),
-      T(newestBatchComesFirst), T(onlyWebPagesAreStored), T(secretsInAddressesAreNotStored),
+      T(newestBatchComesFirst), T(onlyWebPagesAreStored), T(addressesThatWouldNotReopenAreRefused),
+      T(deletionsTakeDamagedCopiesAlong),
       T(failedWriteStoresNothing), T(damagedFileIsKept), T(damagedEntriesDoNotHideSoundOnes),
       T(damagedFileThatCannotBeKeptIsNotReplaced), T(newerVersionIsUntouched),
       T(unreadableOrForeignPathIsUnavailable), T(removesTabsAndBatches), T(removesDeletedContainersTabs),

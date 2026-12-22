@@ -7,6 +7,8 @@
 #include <QColor>
 #include <optional>
 
+#include "desktop_tabs/tab_usage_tracker.h"
+
 class TabManager;
 class QObject;
 class QJsonArray;
@@ -36,6 +38,9 @@ struct SavedTab final {
   QString tileLayout;
   QVector<double> tileRatios;
   bool tileActive = false;
+  // How long the tab had not been used; none: just used (the tab on screen, a
+  // file of an earlier version, a damaged value).
+  std::optional<dalinira::SavedTabUsage> usage;
 };
 
 // Persists the open tabs of the browsing workspace.

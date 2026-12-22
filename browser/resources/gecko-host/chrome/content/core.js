@@ -575,6 +575,15 @@ const DngCore = (() => {
       parent: { esModuleURI: "chrome://dng/content/DaliNiraMediaParent.sys.mjs" },
       child: { esModuleURI: "chrome://dng/content/DaliNiraMediaChild.sys.mjs" },
     });
+    // Players and page dialogs in use, for the tab archive (host.js reports
+    // them with the tab's state).
+    ChromeUtils.registerWindowActor("DaliNiraTabUse", {
+      safeForUntrustedWebProcess: true, allFrames: true, includeChrome: false,
+      messageManagerGroups: ["browsers"], matches: ["http://*/*", "https://*/*", "about:blank", "about:srcdoc"],
+      parent: { esModuleURI: "chrome://dng/content/DaliNiraTabUseParent.sys.mjs" },
+      child: { esModuleURI: "chrome://dng/content/DaliNiraTabUseChild.sys.mjs",
+        events: { UAWidgetSetupOrChange: {}, UAWidgetTeardown: {}, DOMWillOpenModalDialog: {}, DOMModalDialogClosed: {} } },
+    });
     guardDownloadList().catch(e => dump(`DNG-CORE download list guard failed: ${e}\n`));
     ChromeUtils.registerWindowActor("DaliNiraFavicon", {
       safeForUntrustedWebProcess: true, allFrames: false, includeChrome: false,

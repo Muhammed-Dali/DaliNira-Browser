@@ -64,8 +64,13 @@ class TabArchiveStore final {
   int tabCount() const;
   int tabCountInContainer(int containerId) const;
 
-  // The stored batch, without the tabs that cannot be archived (only http and
-  // https pages can). std::nullopt: nothing was stored, no tab may be closed.
+  // Whether the archive can open this very address again: an http or https
+  // page whose address holds nothing that must not be written to disk (a
+  // password, a token). Any other tab stays open.
+  static bool canStore(const QUrl &url);
+
+  // The stored batch, without the tabs whose address canStore() refuses.
+  // std::nullopt: nothing was stored, no tab may be closed.
   std::optional<ArchiveBatch> addBatch(const QVector<ArchivedTab> &tabs, const QDateTime &archivedAt,
                                        QString *error = nullptr);
 
@@ -73,6 +78,8 @@ class TabArchiveStore final {
   // ignored; a batch without tabs disappears.
   bool removeTabs(const QSet<QUuid> &ids, QString *error = nullptr);
   bool removeBatch(const QUuid &id, QString *error = nullptr);
+  // The next two also delete the damaged copies: what a copy holds cannot be
+  // told apart, so it could keep what the user just deleted.
   bool removeContainer(int containerId, QString *error = nullptr);
   // Batches archived at or after `since`.
   bool removeSince(const QDateTime &since, QString *error = nullptr);
@@ -90,6 +97,7 @@ class TabArchiveStore final {
   // commit() for a removal: nothing is written when nothing was removed.
   bool commitRemoval(const QList<ArchiveBatch> &batches, QString *error);
   bool keepDamagedFile(const QByteArray &data);
+  bool removeDamagedCopies(QString *error);
 
   QString path_;
   QString damagedPath_;

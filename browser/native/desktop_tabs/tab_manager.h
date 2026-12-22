@@ -9,6 +9,7 @@
 #include <memory>
 
 #include "desktop_tabs/tab_resource_model.h"
+#include "desktop_tabs/tab_usage_tracker.h"
 
 class QWidget;
 
@@ -54,7 +55,8 @@ class TabManager final : public QObject {
     quint64 activationSerial = 0;
   };
 
-  explicit TabManager(QObject *parent = nullptr);
+  explicit TabManager(QObject *parent = nullptr,
+                      dalinira::TabUsageTracker::Clock clock = dalinira::TabUsageTracker::Clock::system());
   ~TabManager() override;
 
   TabId registerEngineTab(QWidget *content, QObject *ownerWindow, bool detached, const QString &title, const QUrl &url = {});
@@ -84,6 +86,11 @@ class TabManager final : public QObject {
   // The shared resource model (lifecycle, memory, CPU) of one tab; see
   // desktop_tabs/tab_resource_model.h.
   dalinira::TabResourceSnapshot resourceSnapshot(TabId id);
+  // When the tabs were last used, for the tab archive. Registering, showing
+  // and leaving a tab and the start and end of its sound are marked here.
+  dalinira::TabUsageTracker &usage() const { return *usage_; }
+  // 0 for the tab its window shows.
+  qint64 unusedMs(TabId id) const;
 
  signals:
   void tabRegistered(TabManager::TabId id, TabManager::TabKind kind);
@@ -94,9 +101,14 @@ class TabManager final : public QObject {
   void tabRecentlyAudibleChanged(TabManager::TabId id, bool audible);
 
  private:
+  // `shown` becomes the active tab of its window; the one it replaces was in
+  // use until now.
+  void setActive(TabRecord &shown);
+
   QHash<TabId, TabRecord> records_;
   QHash<const QWidget *, TabId> contentIndex_;
   quint64 activationSerial_ = 0;
   std::unique_ptr<dalinira::TabPerformanceManager> performanceManager_;
   std::unique_ptr<dalinira::TabResourceModel> resourceModel_;
+  std::unique_ptr<dalinira::TabUsageTracker> usage_;
 };

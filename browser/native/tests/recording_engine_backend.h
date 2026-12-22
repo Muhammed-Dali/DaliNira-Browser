@@ -18,8 +18,22 @@ class RecordingView final : public engine::EngineView {
     url_ = url;
     emit urlChanged(url);
   }
+  bool isLoading() const override { return loading; }
+  bool hasMediaInUse() const override { return mediaInUse; }
+  bool hasLeaveWarning() const override { return leaveWarning; }
+  bool hasOpenDialog() const override { return dialogOpen_; }
+  void setOpenDialog(bool open) {
+    dialogOpen_ = open;
+    emit dialogStateChanged(open);
+  }
+  void checkUnsavedInput(std::function<void(std::optional<bool>)> callback) override { callback(unsavedInput); }
   QList<QUrl> navigations;
+  bool loading = false;
+  bool mediaInUse = false;
+  bool leaveWarning = false;
+  std::optional<bool> unsavedInput = false;
  private:
+  bool dialogOpen_ = false;
   QUrl url_;
 };
 

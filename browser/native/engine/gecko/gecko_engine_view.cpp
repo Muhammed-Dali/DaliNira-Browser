@@ -904,6 +904,7 @@ void GeckoEngineView::bind(GeckoSessionView *view) {
   connect(view, &GeckoSessionView::loadProgress, this, &EngineView::loadProgress);
   connect(view, &GeckoSessionView::audibleChanged, this, &EngineView::audibleChanged);
   connect(view, &GeckoSessionView::mediaPlayingChanged, this, &GeckoEngineView::mediaPlayingChanged);
+  connect(view, &GeckoSessionView::dialogStateChanged, this, &EngineView::dialogStateChanged);
   connect(view, &GeckoSessionView::printRequested, this, &EngineView::printRequested);
   connect(view, &GeckoSessionView::pdfSaveRequested, this, [this](const QString &token, const QString &name) {
     emit pdfSaveRequested(exportPath(token, QStringLiteral(".pdf")), name);
@@ -1063,6 +1064,9 @@ bool GeckoEngineView::canGoBack() const { return view_ && view_->canGoBack(); }
 bool GeckoEngineView::canGoForward() const { return view_ && view_->canGoForward(); }
 bool GeckoEngineView::isAudible() const { return view_ && view_->isAudible(); }
 bool GeckoEngineView::isMediaPlaying() const { return view_ && view_->isMediaPlaying(); }
+bool GeckoEngineView::hasMediaInUse() const { return view_ && view_->isMediaInUse(); }
+bool GeckoEngineView::hasLeaveWarning() const { return view_ && view_->hasBeforeUnload(); }
+bool GeckoEngineView::hasOpenDialog() const { return view_ && view_->hasOpenDialog(); }
 void GeckoEngineView::requestContextMenu(const QPoint &position, bool shift) {
   if (!view_ || !backend_ || !backend_->session()->supportsContextMenu() || !engineActive_ ||
       !isVisible() || !rect().contains(position) || !isWebUrl(documentUrl())) return;

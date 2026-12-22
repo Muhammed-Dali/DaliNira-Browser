@@ -156,6 +156,7 @@ using dalinira::i18n::I18n;
 #include "downloads/download_desktop_actions.h"
 #include "downloads/download_toolbar_ui.h"
 #include "downloads/download_ui_model.h"
+#include "downloads/general_download_manager.h"
 #include "downloads/local_media_delivery.h"
 #include "downloads/media_page_url_resolver.h"
 #include "translate/translate_service.h"
@@ -816,6 +817,8 @@ BrowserWindow::BrowserWindow(const BrowserServices &services, bool isCaptureShel
     });
     connect(services_.profileService, &BrowserProfileService::downloadsChanged,
             this, &BrowserWindow::syncNewTabViews);
+    connect(services_.profileService, &BrowserProfileService::downloadsChanged,
+            this, &BrowserWindow::updateDownloadProtection);
   }
 
   connect(&TabThrobber::instance(), &TabThrobber::throbberTick, this, &BrowserWindow::onThrobberTick);
@@ -2618,6 +2621,17 @@ void BrowserWindow::createTileController() {
   };
   tiles_ = new dalinira::tiling::TileController(std::move(host), this);
   connect(tiles_, &dalinira::tiling::TileController::activeTileChanged, this, [this] { updateFindBarPosition(); });
+  // Every tile of a group is in use while it is in the group, not only the
+  // active one; a tab that leaves it was used until now.
+  connect(tiles_, &dalinira::tiling::TileController::groupsChanged, this, [this, tiled = QSet<QUuid>()]() mutable {
+    if (!services_.tabManager) return;
+    const QSet<QUuid> before = std::exchange(tiled, {});
+    for (const auto &group : tiles_->groups())
+      for (const quint64 id : group.tabIds)
+        if (const int index = findIndexByTabId(id); index >= 0) tiled.insert(tabs_[index].uuid);
+    for (const QUuid &tab : before + tiled)
+      if (services_.tabManager->record(tab)) services_.tabManager->usage().markUsed(tab);
+  });
   connect(tiles_, &dalinira::tiling::TileController::groupsChanged, this, [this] {
     syncTilingChrome();
     // Tiling started or ended for the current tab: a lone New Tab holds the
@@ -7241,6 +7255,7 @@ void BrowserWindow::restoreSession(const QVector<SavedTab> &savedTabs) {
   struct RestoredTile { int slot; uint64_t tabId; bool active; };
   QHash<QUuid, QVector<RestoredTile>> tileMembers;
   QHash<QUuid, const SavedTab *> tileFirst;
+  QHash<QUuid, dalinira::SavedTabUsage> usage;
   // TabLayoutModel reserves the first N slots for pinned-tab geometry. Restore
   // pinned tabs first (stable within each class), and insert each item with its
   // final presentation state so a normal tab is never placed in a pinned slot.
@@ -7253,6 +7268,7 @@ void BrowserWindow::restoreSession(const QVector<SavedTab> &savedTabs) {
         idx = addNewTab(tab.url, -1, tab.pinned, tab.title, true, tab.containerId);
       }
       if (idx >= 0 && idx < tabs_.size()) tabs_[idx].quickAccessUrl = tab.quickAccessUrl;
+      if (idx >= 0 && idx < tabs_.size() && tab.usage) usage.insert(tabs_[idx].uuid, *tab.usage);
       // Its saved workspace; one that no longer exists is the first.
       if (idx >= 0 && idx < tabs_.size()) {
         const auto *registry = workspaceRegistry();
@@ -7313,6 +7329,13 @@ void BrowserWindow::restoreSession(const QVector<SavedTab> &savedTabs) {
     switchTab(0);
   }
   if (tabStrip_ && tabStrip_->currentIndex() >= 0) loadDeferredTab(tabStrip_->currentIndex());
+  // Last: adding and selecting the tabs above marked them as just used.
+  if (services_.tabManager) {
+    for (auto it = usage.cbegin(); it != usage.cend(); ++it) {
+      const auto *record = services_.tabManager->record(it.key());
+      if (record && !record->active) services_.tabManager->usage().restore(it.key(), it.value());
+    }
+  }
   for (const auto &tab : std::as_const(tabs_))
     if (tab.deferredUrl.isValid()) syncTabSleepingIndicator(tab.uuid);
   updateBookmarkBarVisibility();
@@ -11073,6 +11096,18 @@ void BrowserWindow::updatePermissionProtection() {
     for (const GeckoPermissionRequest &request : std::as_const(geckoPermissionQueue_))
       pending = pending || request.tabId == tab.id;
     if (!tab.uuid.isNull()) perf->setPermissionPromptActive(tab.uuid, pending);
+  }
+}
+
+void BrowserWindow::updateDownloadProtection() {
+  auto *perf = services_.tabManager ? services_.tabManager->performanceManager() : nullptr;
+  if (!perf || !services_.profileService || !services_.profileService->downloadManager()) return;
+  const auto views = services_.profileService->downloadManager()->downloadingViews();
+  for (const BrowserTabInfo &tab : std::as_const(tabs_)) {
+    if (tab.uuid.isNull()) continue;
+    const bool active = tab.engineView && views.contains(tab.engineView.data());
+    if (active != perf->protectedReasons(tab.uuid).testFlag(dalinira::ProtectedReason::BrowserDownload))
+      perf->setBrowserDownloadActive(tab.uuid, active);
   }
 }
 

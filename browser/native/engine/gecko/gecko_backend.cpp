@@ -162,8 +162,10 @@ GeckoBackend::GeckoBackend(Config config, QObject *parent)
   });
   connect(session_, &GeckoSession::downloadRequested, this, [this](const QString &tabId, const QJsonObject &request) {
     if (config_.isolated) return;
-    const auto context = downloadContext(request);
+    auto context = downloadContext(request);
     if (!context) return;
+    for (const QPointer<GeckoEngineView> &view : std::as_const(views_))
+      if (view && view->hostTabId() == tabId) context->sourceView = view.data();
     if (!context->isPrivate) {
       emit downloadContextRequested(*context);
       return;

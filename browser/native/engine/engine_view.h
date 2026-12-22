@@ -119,6 +119,11 @@ class EngineView : public QWidget {
   virtual bool isAudible() const { return false; }
   // A modal page dialog (alert/confirm/prompt/beforeunload) is open.
   virtual bool hasOpenDialog() const { return false; }
+  // The page has audio or video that plays or is paused part-way, silent
+  // video included. For the tab archive only: tab sleeping has its own rule.
+  virtual bool hasMediaInUse() const { return false; }
+  // The page registered a "leave this page?" question (beforeunload).
+  virtual bool hasLeaveWarning() const { return false; }
   // The OS process rendering this page (its Gecko content process); 0 while
   // there is none (sleeping, not started) or it is unknown.
   // Feeds the shared tab resource model (desktop_tabs/tab_resource_model.h).

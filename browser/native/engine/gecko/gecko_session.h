@@ -90,6 +90,9 @@ class GeckoSessionView : public QObject {
   bool canGoForward() const { return state_.value(QStringLiteral("canGoForward")).toBool(); }
   bool isAudible() const { return state_.value(QStringLiteral("mediaAudible")).toBool(); }
   bool isMediaPlaying() const { return state_.value(QStringLiteral("mediaPlaying")).toBool(); }
+  // Playing or paused part-way, silent media included (tab archive only).
+  bool isMediaInUse() const { return isMediaPlaying() || state_.value(QStringLiteral("mediaInUse")).toBool(); }
+  bool hasOpenDialog() const { return state_.value(QStringLiteral("dialogOpen")).toBool(); }
   bool hasBeforeUnload() const { return state_.value(QStringLiteral("hasBeforeUnload")).toBool(); }
   QString documentId() const { return state_.value(QStringLiteral("documentId")).toString(); }
   qint64 contentProcessId() const;
@@ -168,6 +171,7 @@ class GeckoSessionView : public QObject {
   void loadProgress(int progress);
   void audibleChanged(bool audible);
   void mediaPlayingChanged(bool playing);
+  void dialogStateChanged(bool open);
   void resourceLifecycleChanged();
   void webProcessTerminated(int reason);
   void lifecycleStateChanged(dalinira::engine::GeckoSessionView::State state);

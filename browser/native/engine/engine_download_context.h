@@ -4,6 +4,8 @@
 #include <QByteArray>
 #include <QList>
 #include <QNetworkCookie>
+#include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QUrl>
 
@@ -12,6 +14,7 @@ namespace dalinira::engine {
 struct EngineDownloadContext {
   EngineType sourceEngine = EngineType::Gecko;
   uint64_t sourceTabId = 0;
+  QPointer<QObject> sourceView;  // the page's EngineView, while it exists
   QUrl url;
   QUrl pageUrl;
   QUrl originalUrl;

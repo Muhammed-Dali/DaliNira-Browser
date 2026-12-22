@@ -117,6 +117,7 @@ void GeckoSessionView::update(const QJsonObject &state) {
   if (old.value(QStringLiteral("mediaAudible")) != state.value(QStringLiteral("mediaAudible"))) emit audibleChanged(isAudible());
   if (old.value(QStringLiteral("mediaPlaying")) != state.value(QStringLiteral("mediaPlaying")))
     emit mediaPlayingChanged(isMediaPlaying());
+  if (old.value(QStringLiteral("dialogOpen")).toBool() != hasOpenDialog()) emit dialogStateChanged(hasOpenDialog());
   const bool wasLoading = old.value(QStringLiteral("loading")).toBool();
   if (!wasLoading && isLoading()) beginLoad();
   // Fallback: the polled state saw the load end, but no progress stop came

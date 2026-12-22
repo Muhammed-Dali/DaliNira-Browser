@@ -7,6 +7,8 @@
 #include <QNetworkCookie>
 #include <QNetworkReply>
 #include <QObject>
+#include <QPointer>
+#include <QSet>
 #include <QUrl>
 #include <QUuid>
 #include <QVector>
@@ -41,6 +43,7 @@ struct GeneralDownloadRequest {
   bool overwriteExisting = false;
   dalinira::engine::EngineType sourceEngine = dalinira::engine::EngineType::Gecko;
   uint64_t sourceTabId = 0;
+  QPointer<QObject> sourceView;  // the page's EngineView, while it exists
   QUrl pageUrl;
   QUrl originalUrl;
   bool isPrivate = false;
@@ -88,6 +91,9 @@ class GeneralDownloadManager final : public QObject {
   GeneralDownloadJob job(const QUuid &id) const;
   GeneralDownloadRequest request(const QUuid &id) const;
   bool hasActiveJobs() const;
+  // The pages (EngineView) with a download that is waiting to start or
+  // running; a paused one does not count.
+  QSet<const QObject *> downloadingViews() const;
   QString tempDownloadPath(const QUuid &id) const;
   QString statePath(const QUuid &id) const;
 

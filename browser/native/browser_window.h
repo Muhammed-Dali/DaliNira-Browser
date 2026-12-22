@@ -89,6 +89,7 @@ enum class BrowserLayoutMode;
 #include "core/browser_policy.h"
 #include "core/browser_profile_service.h"
 #include "core/web_app_installer.h"
+#include "desktop_tabs/tab_archive_policy.h"
 #include "desktop_tabs/tab_manager.h"
 #include "desktop_tabs/tab_group_model.h"
 #include "downloads/media_download_page.h"
@@ -481,6 +482,8 @@ public:
   dalinira::desktop_tabs::TabStripWidget *tabStrip() const { return tabStrip_; }
   // Tab tiling: this window's tile groups.
   dalinira::tiling::TileController *tileController() const { return tiles_; }
+  // Why the tab archive must leave this tab open, now; none: it may close it.
+  dalinira::KeepOpenReasons reasonsToKeepTabOpen(int index, const dalinira::TabArchiveRules &rules) const;
   // Height of the window-wide title-drag strip: the classic tab strip row; 0
   // in side-panel layouts (no strip above the page) and while it is hidden.
   int titleDragZoneHeight() const;
@@ -1076,6 +1079,8 @@ private:
   // and raised.
   void keepOverlayAboveNativePage(QWidget *overlay);
   void updatePermissionProtection();
+  // A tab whose download runs neither sleeps nor is archived.
+  void updateDownloadProtection();
   void syncTabSleepingIndicator(const QUuid &uuid);
   void loadDeferredTab(int index);
   bool deferRestoredLoad_ = false;  // restoreSession: the tab being added is not the active one

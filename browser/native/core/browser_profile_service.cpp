@@ -263,6 +263,7 @@ void BrowserProfileService::handleDownloadContext(const dalinira::engine::Engine
     GeneralDownloadRequest request;
     request.sourceEngine = context.sourceEngine;
     request.sourceTabId = context.sourceTabId;
+    request.sourceView = context.sourceView;
     request.url = context.url;
     request.pageUrl = context.pageUrl;
     request.originalUrl = context.originalUrl;

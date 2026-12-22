@@ -26,6 +26,7 @@ const MAX_URL_LENGTH = 8192;
 const XHTML_NS = "http://www.w3.org/1999/xhtml";
 
 const { DaliNiraHostRegistry } = ChromeUtils.importESModule("chrome://dng/content/DaliNiraHostRegistry.sys.mjs");
+const { DaliNiraTabUse } = ChromeUtils.importESModule("chrome://dng/content/DaliNiraTabUse.sys.mjs");
 let gBrowser = null;  // the browser of the tab the embedder last activated
 let gLastState = "";
 let gLastUrl = START_URL;
@@ -358,6 +359,7 @@ function ipcReportState(state, tab = DngTabs.tabForBrowser(gBrowser)) {
     remoteType: state.remoteType,
     mediaPlaying: mc?.isPlaying ?? false,
     mediaAudible: mc?.isAudible ?? false,
+    ...DaliNiraTabUse.of(tab),
     progress: tab.progress,
     ...(DngLifecycle.enabled ? { tabLifecycle: DngLifecycle.state(tab),
       lifecycleSerial: tab.lifecycleSerial || 0, presented: DngTabs.isActive(tab) && tab.presented !== false } : {}),

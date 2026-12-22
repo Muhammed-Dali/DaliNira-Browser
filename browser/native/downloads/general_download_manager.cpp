@@ -461,6 +461,18 @@ bool GeneralDownloadManager::hasActiveJobs() const {
   return false;
 }
 
+QSet<const QObject *> GeneralDownloadManager::downloadingViews() const {
+  QSet<const QObject *> views;
+  for (const GeneralDownloadJob &job : jobs_) {
+    if (job.state != GeneralDownloadState::Queued && job.state != GeneralDownloadState::Probing &&
+        job.state != GeneralDownloadState::Downloading)
+      continue;
+    const auto request = requests_.constFind(job.id);
+    if (request != requests_.cend() && request->sourceView) views.insert(request->sourceView);
+  }
+  return views;
+}
+
 int GeneralDownloadManager::indexOf(const QUuid &id) const {
   for (int index = 0; index < jobs_.size(); ++index)
     if (jobs_.at(index).id == id) return index;

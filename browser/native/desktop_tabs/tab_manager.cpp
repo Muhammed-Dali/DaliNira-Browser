@@ -8,15 +8,32 @@
 
 #include <algorithm>
 
-TabManager::TabManager(QObject *parent)
+TabManager::TabManager(QObject *parent, dalinira::TabUsageTracker::Clock clock)
     : QObject(parent),
       performanceManager_(std::make_unique<dalinira::TabPerformanceManager>(this, nullptr)),
-      resourceModel_(std::make_unique<dalinira::TabResourceModel>()) {
+      resourceModel_(std::make_unique<dalinira::TabResourceModel>()),
+      usage_(std::make_unique<dalinira::TabUsageTracker>(std::move(clock))) {
   connect(performanceManager_.get(), &dalinira::TabPerformanceManager::tabAboutToSleep, this,
           [this](TabId id) { resourceModel_->noteAboutToSleep(id, dalinira::TabResourceModel::inputs(*this)); });
 }
 
 TabManager::~TabManager() = default;
+
+qint64 TabManager::unusedMs(TabId id) const {
+  const TabRecord *tab = record(id);
+  return !tab || tab->active ? 0 : usage_->unusedMs(id);
+}
+
+void TabManager::setActive(TabRecord &shown) {
+  for (TabRecord &other : records_) {
+    if (other.ownerWindow != shown.ownerWindow || !other.active) continue;
+    other.active = false;
+    usage_->markUsed(other.id);
+  }
+  shown.active = true;
+  shown.activationSerial = ++activationSerial_;
+  usage_->markUsed(shown.id);
+}
 
 TabManager::TabId TabManager::registerEngineTab(QWidget *content, QObject *ownerWindow, bool detached,
                                                 const QString &title, const QUrl &url) {
@@ -41,6 +58,7 @@ TabManager::TabId TabManager::registerEngineTab(QWidget *content, QObject *owner
   records_.insert(record.id, record);
   contentIndex_.insert(content, record.id);
   connect(content, &QObject::destroyed, this, [this, id = record.id] { remove(id); });
+  usage_->markUsed(record.id);
   emit tabRegistered(record.id, TabKind::Web);
   return record.id;
 }
@@ -68,6 +86,7 @@ TabManager::TabId TabManager::registerInternalTab(QWidget *content, QObject *own
   records_.insert(record.id, record);
   contentIndex_.insert(content, record.id);
   connect(content, &QObject::destroyed, this, [this, id = record.id] { remove(id); });
+  usage_->markUsed(record.id);
   emit tabRegistered(record.id, TabKind::Internal);
   return record.id;
 }
@@ -77,13 +96,9 @@ bool TabManager::transfer(TabId id, QObject *ownerWindow, bool detached) {
   // Any registered tab moves: engine pages and internal pages alike.
   if (it == records_.end() || !ownerWindow || !it->content) return false;
   if (detached && !it->capabilities.detachable) return false;
-  for (auto other = records_.begin(); other != records_.end(); ++other) {
-    if (other->ownerWindow == ownerWindow) other->active = false;
-  }
   it->ownerWindow = ownerWindow;
   it->detached = detached;
-  it->active = true;
-  it->activationSerial = ++activationSerial_;
+  setActive(it.value());
   int nextOrder = 0;
   for (const TabRecord &record : records_) {
     if (record.ownerWindow == ownerWindow && record.id != id) nextOrder = std::max(nextOrder, record.order + 1);
@@ -96,11 +111,7 @@ bool TabManager::transfer(TabId id, QObject *ownerWindow, bool detached) {
 bool TabManager::activate(TabId id) {
   auto it = records_.find(id);
   if (it == records_.end() || !it->ownerWindow) return false;
-  for (auto other = records_.begin(); other != records_.end(); ++other) {
-    if (other->ownerWindow == it->ownerWindow) other->active = false;
-  }
-  it->active = true;
-  it->activationSerial = ++activationSerial_;
+  setActive(it.value());
   emit tabActivated(id);
   return true;
 }
@@ -112,6 +123,7 @@ bool TabManager::remove(TabId id) {
   contentIndex_.remove(it->content);
   QPointer<dalinira::TabLifecycleAdapter> lifecycle = it->lifecycle;
   records_.erase(it);
+  usage_->remove(removedId);
   emit tabRemoved(removedId);
   delete lifecycle.data();
   return true;
@@ -148,6 +160,7 @@ bool TabManager::updateRecentlyAudible(TabId id, bool audible) {
   if (it == records_.end()) return false;
   if (it->recentlyAudible == audible) return true;
   it->recentlyAudible = audible;
+  usage_->markUsed(id);
   emit tabRecentlyAudibleChanged(id, audible);
   return true;
 }

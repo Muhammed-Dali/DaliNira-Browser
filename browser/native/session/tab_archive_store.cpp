@@ -31,14 +31,6 @@ void setError(QString *error, const QString &text) {
 
 QString systemError(int code) { return QString::fromLocal8Bit(std::strerror(code)); }
 
-// The address as it may be kept on disk; empty for anything but a web page.
-QUrl archivableUrl(const QUrl &url) {
-  const QUrl safe = BrowserSecurity::sanitizeUrlForPersistence(url);
-  const QString scheme = safe.scheme().toLower();
-  const bool web = scheme == QLatin1String("http") || scheme == QLatin1String("https");
-  return safe.isValid() && web && !safe.host().isEmpty() ? safe : QUrl();
-}
-
 // Writes `data` to the open descriptor, flushes it to the disk and closes it.
 bool writeAndClose(int fd, const QByteArray &data, QString *error) {
   qsizetype written = 0;
@@ -61,6 +53,16 @@ bool syncFolder(const QString &folder) {
   const bool synced = ::fsync(fd) == 0;
   ::close(fd);
   return synced;
+}
+
+// Deletes the archive folder's files matching `pattern`.
+bool removeFiles(const QString &folderPath, const QString &pattern) {
+  const QDir folder(folderPath);
+  if (!folder.exists()) return true;
+  const QStringList names = folder.entryList({pattern}, QDir::Files | QDir::Hidden | QDir::System);
+  bool removed = true;
+  for (const QString &name : names) removed = QFile::remove(folder.filePath(name)) && removed;
+  return names.isEmpty() || (removed && syncFolder(folderPath));
 }
 
 QByteArray toJson(const QList<ArchiveBatch> &batches) {
@@ -92,8 +94,8 @@ QDateTime readDate(const QJsonValue &value) {
 std::optional<ArchivedTab> readTab(const QJsonObject &entry) {
   ArchivedTab tab;
   tab.id = QUuid::fromString(entry.value(QStringLiteral("id")).toString());
-  tab.url = archivableUrl(QUrl(entry.value(QStringLiteral("url")).toString()));
-  if (tab.id.isNull() || tab.url.isEmpty()) return std::nullopt;
+  tab.url = QUrl(entry.value(QStringLiteral("url")).toString());
+  if (tab.id.isNull() || !TabArchiveStore::canStore(tab.url)) return std::nullopt;
   tab.title = entry.value(QStringLiteral("title")).toString();
   tab.lastUsedAt = readDate(entry.value(QStringLiteral("lastUsedAt")));
   // The session file's rule: an integer 1..65535, anything else is none.
@@ -247,6 +249,22 @@ bool TabArchiveStore::commitRemoval(const QList<ArchiveBatch> &batches, QString 
   return (state_ == State::Ready && batches == batches_) || commit(batches, error);
 }
 
+bool TabArchiveStore::removeDamagedCopies(QString *error) {
+  if (!removeFiles(QFileInfo(path_).absolutePath(), QStringLiteral("tabs.archive.damaged-*"))) {
+    setError(error, QStringLiteral("Cannot delete the damaged tab archive copies"));
+    return false;
+  }
+  damagedPath_.clear();
+  return true;
+}
+
+bool TabArchiveStore::canStore(const QUrl &url) {
+  const QString scheme = url.scheme().toLower();
+  const bool web = scheme == QLatin1String("http") || scheme == QLatin1String("https");
+  return url.isValid() && web && !url.host().isEmpty() &&
+         BrowserSecurity::sanitizeUrlForPersistence(url).toString(QUrl::FullyEncoded) == url.toString(QUrl::FullyEncoded);
+}
+
 int TabArchiveStore::tabCount() const {
   int count = 0;
   for (const ArchiveBatch &batch : batches_) count += static_cast<int>(batch.tabs.size());
@@ -265,10 +283,8 @@ int TabArchiveStore::tabCountInContainer(int containerId) const {
 std::optional<ArchiveBatch> TabArchiveStore::addBatch(const QVector<ArchivedTab> &tabs, const QDateTime &archivedAt,
                                                       QString *error) {
   ArchiveBatch batch{QUuid::createUuid(), archivedAt.toUTC(), {}};
-  for (ArchivedTab tab : tabs) {
-    tab.url = archivableUrl(tab.url);
-    if (!tab.id.isNull() && !tab.url.isEmpty()) batch.tabs.append(tab);
-  }
+  for (const ArchivedTab &tab : tabs)
+    if (!tab.id.isNull() && canStore(tab.url)) batch.tabs.append(tab);
   if (batch.tabs.isEmpty() || !batch.archivedAt.isValid()) {
     setError(error, QStringLiteral("There is no tab to archive"));
     return std::nullopt;
@@ -292,8 +308,8 @@ bool TabArchiveStore::removeBatch(const QUuid &id, QString *error) {
 
 bool TabArchiveStore::removeContainer(int containerId, QString *error) {
   if (containerId <= 0) return true;
-  return commitRemoval(
-      withoutTabs(batches_, [containerId](const ArchivedTab &tab) { return tab.containerId == containerId; }), error);
+  const auto inContainer = [containerId](const ArchivedTab &tab) { return tab.containerId == containerId; };
+  return commitRemoval(withoutTabs(batches_, inContainer), error) && removeDamagedCopies(error);
 }
 
 bool TabArchiveStore::removeSince(const QDateTime &since, QString *error) {
@@ -303,19 +319,14 @@ bool TabArchiveStore::removeSince(const QDateTime &since, QString *error) {
   }
   QList<ArchiveBatch> next = batches_;
   next.removeIf([&since](const ArchiveBatch &batch) { return batch.archivedAt >= since; });
-  return commitRemoval(next, error);
+  return commitRemoval(next, error) && removeDamagedCopies(error);
 }
 
 bool TabArchiveStore::clear(QString *error) {
-  const QDir folder(QFileInfo(path_).absolutePath());
-  bool removed = true;
   // The archive, its kept damaged copies and any interrupted write.
-  const QStringList names = folder.exists()
-      ? folder.entryList({QStringLiteral("tabs.archive.*")}, QDir::Files | QDir::Hidden | QDir::System)
-      : QStringList();
-  for (const QString &name : names) removed = QFile::remove(folder.filePath(name)) && removed;
+  const bool removed = removeFiles(QFileInfo(path_).absolutePath(), QStringLiteral("tabs.archive.*"));
   const QFileInfo left(path_);
-  if (!removed || left.exists() || left.isSymLink() || (folder.exists() && !syncFolder(folder.path()))) {
+  if (!removed || left.exists() || left.isSymLink()) {
     setError(error, QStringLiteral("Cannot delete the tab archive"));
     return false;
   }

@@ -651,6 +651,19 @@ void TabPerformanceManager::requestUnsavedInputCheck(TabManager::TabId id) {
   QTimer::singleShot(kUnsavedInputCheckTimeoutMs, this, [finish] { finish(std::nullopt); });
 }
 
+std::optional<bool> TabPerformanceManager::unsavedInput(TabManager::TabId id) const {
+  if (isTabFormDirty(id)) return true;
+  if (unsavedInputChecks_.value(id, UnsavedInputCheck::NotChecked) != UnsavedInputCheck::Checked) return std::nullopt;
+  return false;
+}
+
+void TabPerformanceManager::checkUnsavedInput(TabManager::TabId id) {
+  const auto it = metadataMap_.constFind(id);
+  if (it == metadataMap_.cend() || it->visible) return;
+  const auto check = unsavedInputChecks_.value(id, UnsavedInputCheck::NotChecked);
+  if (check == UnsavedInputCheck::NotChecked || check == UnsavedInputCheck::Unknown) requestUnsavedInputCheck(id);
+}
+
 bool TabPerformanceManager::wakeTab(TabManager::TabId id) {
   return canWakeNow(id) && resumeTab(id);
 }
