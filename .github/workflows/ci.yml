@@ -150,10 +150,12 @@ jobs:
         if: ${{ matrix.package_family == 'pacman' }}
         shell: bash
         run: |
+          # ttf-dejavu: the packages depend on ttf-font. Without any font Qt draws
+          # every letter as a wide box, and the text-fits checks fail.
           pacman -Syu --noconfirm --needed \
             bubblewrap cmake ffmpeg git ninja nodejs python zstd sqlite openssl libpsl libxcb pkgconf \
             qt6-base qt6-declarative qt6-imageformats qt6-svg qt6-wayland wayland-protocols libxkbcommon \
-            glib2 libsecret libpipewire dbus
+            glib2 libsecret libpipewire dbus ttf-dejavu
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

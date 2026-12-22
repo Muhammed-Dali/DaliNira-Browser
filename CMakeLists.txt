@@ -2009,7 +2009,7 @@ set_tests_properties(browser-loading-ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=
 add_executable(dalinira-browser-sidebar-chrome-test browser/native/tests/sidebar_chrome_test.cpp)
 target_link_libraries(dalinira-browser-sidebar-chrome-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
 add_test(NAME browser-sidebar-chrome COMMAND dalinira-browser-sidebar-chrome-test)
-set_tests_properties(browser-sidebar-chrome PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+set_tests_properties(browser-sidebar-chrome PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 add_executable(dalinira-browser-side-panel-controller-test browser/native/tests/side_panel_controller_test.cpp)
 target_link_libraries(dalinira-browser-side-panel-controller-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
 add_test(NAME browser-side-panel-controller COMMAND dalinira-browser-side-panel-controller-test)

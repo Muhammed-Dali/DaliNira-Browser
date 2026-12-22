@@ -810,32 +810,21 @@ int main(int argc, char **argv) {
     const int widthBeforeDrag = address->width();
     const QPointF localCenter = handle->rect().center();
     const QPointF startGlobal = handle->mapToGlobal(localCenter);
-    const QPointF endGlobal = startGlobal - QPointF(80.0, 0.0);
-    QMouseEvent press(QEvent::MouseButtonPress, localCenter, startGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-    QMouseEvent move(QEvent::MouseMove, localCenter - QPointF(80.0, 0.0), endGlobal, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-    QMouseEvent release(QEvent::MouseButtonRelease, localCenter - QPointF(80.0, 0.0), endGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-    QApplication::sendEvent(handle, &press);
-    QApplication::sendEvent(handle, &move);
-    QApplication::sendEvent(handle, &release);
+    // Build each event only when it is sent: in older Qt 6 (seen in 6.4), mouse
+    // events that exist at the same time share one pointer position, so a press built
+    // together with the move already reports the end of the drag.
+    const auto sendMouse = [&](QEvent::Type type, const QPointF &offset, Qt::MouseButton button,
+                               Qt::MouseButtons buttons) {
+      QMouseEvent event(type, localCenter + offset, startGlobal + offset, button, buttons, Qt::NoModifier);
+      QApplication::sendEvent(handle, &event);
+    };
+    const QPointF dragOffset(-80.0, 0.0);
+    sendMouse(QEvent::MouseButtonPress, QPointF(), Qt::LeftButton, Qt::LeftButton);
+    sendMouse(QEvent::MouseMove, dragOffset, Qt::NoButton, Qt::LeftButton);
+    sendMouse(QEvent::MouseButtonRelease, dragOffset, Qt::LeftButton, Qt::NoButton);
     settle();
     const int widthAfterDrag = address->width();
-    CHECK(widthAfterDrag > widthBeforeDrag);
-    if (widthAfterDrag < widthBeforeDrag + 60) {
-      // It stopped short of the drag: only right if it reached its largest
-      // width (the tabs keep their minimum), which a narrower offscreen screen
-      // on older Qt releases reaches sooner. Then a second drag must not widen
-      // it any further.
-      std::cerr << "compact drag: before=" << widthBeforeDrag << " after=" << widthAfterDrag
-                << " topBar=" << top->width() << " tabs=" << tabs->width() << " window=" << window.width() << '\n';
-      QMouseEvent pressAgain(QEvent::MouseButtonPress, localCenter, startGlobal, Qt::LeftButton, Qt::LeftButton,
-                             Qt::NoModifier);
-      QApplication::sendEvent(handle, &pressAgain);
-      QApplication::sendEvent(handle, &move);
-      QApplication::sendEvent(handle, &release);
-      settle();
-      std::cerr << "compact drag: second=" << address->width() << '\n';
-      CHECK(address->width() == widthAfterDrag);
-    }
+    CHECK(widthAfterDrag >= widthBeforeDrag + 60);
     CHECK(compactTopBarAddressWidth() == widthAfterDrag);
 
     // Open many tabs: tabs shrink/scroll, "+" stays inside strip, address keeps readable width.
