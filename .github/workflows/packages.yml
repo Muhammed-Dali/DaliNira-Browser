@@ -629,7 +629,7 @@ jobs:
           # missing runtime dependency.
           if command -v apt-get >/dev/null; then
             for attempt in 1 2 3; do
-              if DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 desktop-file-utils; then
+              if DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -o Acquire::Retries=3 desktop-file-utils python3; then
                 break
               fi
               [ "$attempt" -lt 3 ] || exit 1
