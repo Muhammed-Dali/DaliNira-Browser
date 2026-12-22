@@ -73,6 +73,17 @@ Release details are in
 [GitHub Releases](https://github.com/Muhammed-Dali/DaliNira-Browser/releases/latest)
 and the [changelog](CHANGELOG.md).
 
+## Contributors welcome
+
+DaliNira is built by a solo developer, and help is welcome. You do not need to know C++ to take part:
+
+- **Code:** C++20, Qt 6 and Gecko
+- **Testing:** try DaliNira on your distribution and report what you find
+- **Translations:** add a language or improve an existing one
+- **Documentation:** make the first build easier for newcomers
+
+Start with the [good first issues](https://github.com/Muhammed-Dali/DaliNira-Browser/issues?q=is%3Aopen+label%3A%22good+first+issue%22), see where [help is wanted](https://github.com/Muhammed-Dali/DaliNira-Browser/issues?q=is%3Aopen+label%3A%22help+wanted%22), or read [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Engine and display
 
 ### Mozilla Gecko
