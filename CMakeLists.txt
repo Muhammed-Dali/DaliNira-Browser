@@ -301,6 +301,7 @@ set(DESKTOP_TABS_SOURCES
 
 set(SESSION_SOURCES
   browser/native/session/session_store.cpp
+  browser/native/session/tab_archive_store.cpp
 )
 
 set(SETTINGS_SOURCES
@@ -1621,6 +1622,16 @@ target_include_directories(dalinira-browser-workspace-registry-test PRIVATE brow
 target_link_libraries(dalinira-browser-workspace-registry-test PRIVATE Qt6::Core Qt6::Gui)
 add_test(NAME browser-workspace-registry COMMAND dalinira-browser-workspace-registry-test)
 set_tests_properties(browser-workspace-registry PROPERTIES TIMEOUT 30)
+
+# The tab archive's file and its failure handling, without any window.
+add_executable(dalinira-browser-tab-archive-store-test
+  browser/native/tests/tab_archive_store_test.cpp
+  browser/native/session/tab_archive_store.cpp
+  browser/native/core/security_utils.cpp)
+target_include_directories(dalinira-browser-tab-archive-store-test PRIVATE browser/native)
+target_link_libraries(dalinira-browser-tab-archive-store-test PRIVATE Qt6::Core)
+add_test(NAME browser-tab-archive-store COMMAND dalinira-browser-tab-archive-store-test)
+set_tests_properties(browser-tab-archive-store PROPERTIES TIMEOUT 30)
 
 add_executable(dalinira-browser-media-platform-registry-test
   browser/native/tests/media_platform_registry_test.cpp
