@@ -435,6 +435,9 @@ void BrowserSidePanel::setupUi() {
 
   tabsHeader_ = new QLabel(tabsHeaderWidget);
   tabsHeader_->setObjectName(QStringLiteral("sidePanelTabsHeader"));
+  // A long translation or a wide font must never make the panel wider than
+  // its narrowest width: the heading gives up room instead.
+  tabsHeader_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   tabsHeaderLayout->addWidget(tabsHeader_, 1);
 
   newTabButton_ = new QToolButton(tabsHeaderWidget);

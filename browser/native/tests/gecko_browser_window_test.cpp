@@ -5782,7 +5782,8 @@ int runWorkspaces(BrowserProfileService &profile, GeckoSession *session, const Q
   const int workNew = browser.tabStrip()->currentIndex();
   CHECK(workNew >= 0 && !hidden(workNew) && browser.tabWorkspace(workNew) == work->id);
   CHECK(browser.tabContainerId(workNew) == 2);
-  CHECK(browser.tabStrip()->tabAt(browser.tabStrip()->tabRect(workNew).center()) == workNew);
+  // The strip lays the new tab out on its next pass (slower on some runners).
+  CHECK(waitUntil([&] { return browser.tabStrip()->tabAt(browser.tabStrip()->tabRect(workNew).center()) == workNew; }));
   CHECK(shownRows().contains(browser.tabInfo(workNew).id));
   const int workTab = browser.openConfiguredNewTab();
   CHECK(workTab >= 0 && browser.tabContainerId(workTab) == 2 && browser.tabWorkspace(workTab) == work->id);
@@ -6637,9 +6638,14 @@ int runWorkspacesGrid(BrowserProfileService &profile, GeckoSession *session, con
   drain();
   CHECK(asked && browser.tabCount() == countBefore + 1);
   CHECK(indexOf(keepId) >= 0 && browser.tabWorkspace(indexOf(keepId)) == general && !hidden(indexOf(keepId)));
+  // The reopened tab reports its address once the host has created it.
   int reopened = -1;
-  for (int i = 0; i < browser.tabCount(); ++i)
-    if (browser.tabWorkspace(i) == work->id && pageHost(i) == QStringLiteral("move-a.fake.test")) reopened = i;
+  CHECK(waitUntil([&] {
+    reopened = -1;
+    for (int i = 0; i < browser.tabCount(); ++i)
+      if (browser.tabWorkspace(i) == work->id && pageHost(i) == QStringLiteral("move-a.fake.test")) reopened = i;
+    return reopened >= 0;
+  }));
   CHECK(reopened >= 0 && browser.tabContainerId(reopened) == 2 && hidden(reopened));
   std::cout << "PASS a different container asks, and opening anew keeps the original" << std::endl;
 

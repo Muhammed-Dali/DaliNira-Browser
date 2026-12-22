@@ -12,6 +12,8 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QVBoxLayout>
+
+#include <algorithm>
 #include "core/keyboard_shortcut_service.h"
 #include "i18n/i18n.h"
 
@@ -470,6 +472,19 @@ void TabGroupPopup::showForGroup(const QUuid &groupId, const QPoint &globalPosBe
   nameEdit_->blockSignals(false);
 
   updateColorSelection(group.color);
+
+  // 290 px fits the rows in the usual fonts; a wider font or a longer
+  // translation widens the popup (up to 480 px) instead of cutting a row's
+  // text. A row is a button with its own layout, which the button's size
+  // hint ignores, so measure the layouts.
+  int needed = 290;
+  const QMargins outer = layout() ? layout()->contentsMargins() : QMargins();
+  for (auto *row : findChildren<QPushButton *>()) {
+    if (row->isHidden() || !row->layout()) continue;
+    // 16 px: the rows' stylesheet padding (8 px on each side).
+    needed = std::max(needed, row->layout()->sizeHint().width() + 16 + outer.left() + outer.right());
+  }
+  setFixedWidth(std::min(needed, 480));
 
   adjustSize();
   const QRect screenGeom = screen() ? screen()->availableGeometry() : QRect(0, 0, 1920, 1080);
