@@ -3,6 +3,7 @@
 // through SettingsPage::Hooks; the list always shows the shared registry.
 #include "settings_page.h"
 #include "settings_ui_helpers.h"
+#include "desktop_tabs/tab_archiver.h"
 #include "core/glow_toggle_switch.h"
 #include "core/workspace_registry.h"
 #include "engine/gecko/container_registry.h"
@@ -445,8 +446,11 @@ QWidget *SettingsPage::createContainersSection() {
     const auto container = selected();
     if (!container || !hooks_.deleteContainer) return;
     const int tabs = hooks_.containerTabCount ? hooks_.containerTabCount(container->id) : 0;
-    QMessageBox box(QMessageBox::Warning, I18n::text(QStringLiteral("settings.containers.delete_title")),
-                    I18n::text(QStringLiteral("settings.containers.delete_confirm")).arg(container->name).arg(tabs),
+    QString question = I18n::text(QStringLiteral("settings.containers.delete_confirm")).arg(container->name).arg(tabs);
+    const QPointer<dalinira::TabArchiver> archiver = hooks_.tabArchiver ? hooks_.tabArchiver() : nullptr;
+    if (const int archived = archiver ? archiver->store().tabCountInContainer(container->id) : 0)
+      question += QLatin1Char('\n') + I18n::text(QStringLiteral("settings.containers.delete_archived")).arg(archived);
+    QMessageBox box(QMessageBox::Warning, I18n::text(QStringLiteral("settings.containers.delete_title")), question,
                     QMessageBox::NoButton, page);
     box.setObjectName(QStringLiteral("containers-delete-confirm"));
     box.setTextFormat(Qt::PlainText);
@@ -456,6 +460,12 @@ QWidget *SettingsPage::createContainersSection() {
     box.exec();
     if (box.clickedButton() != confirm) return;
     const QPointer<QWidget> guardedPage(page);
+    // First, so no archived tab is left without its container.
+    if (archiver && !archiver->store().removeContainer(container->id)) {
+      QMessageBox::warning(page, I18n::text(QStringLiteral("settings.containers.delete_title")),
+                           I18n::text(QStringLiteral("settings.containers.archive_failed")));
+      return;
+    }
     hooks_.deleteContainer(container->id, [guardedPage](bool deleted) {
       if (!deleted && guardedPage)
         QMessageBox::warning(guardedPage, I18n::text(QStringLiteral("settings.containers.delete_title")),

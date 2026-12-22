@@ -455,6 +455,7 @@ QWidget *SettingsPage::createPerformanceSection() {
 
   addRow(allowlistCard, allowlistContainer);
   section.layout->addWidget(allowlistCard);
+  if (auto *archiveCard = createTabArchiveCard(section.page)) section.layout->addWidget(archiveCard);
 
   // --------------------------------------------------------------------------
   // Card 4: SİSTEM BELLEK DURUMU (Memory Status Indicator)

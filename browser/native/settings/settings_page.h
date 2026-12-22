@@ -24,6 +24,7 @@ class PrivacyDetailSubpage;
 class SitePermissionDetailSubpage;
 
 namespace dalinira {
+class TabArchiver;
 class TabPerformanceManager;
 namespace core {
 class WorkspaceRegistry;
@@ -106,6 +107,8 @@ class SettingsPage final : public QWidget {
     // Audio Effects page.
     std::function<WebAudioEffectsController *()> audioEffects;
     std::function<void()> openAudioEffects;
+    // The profile's tab archive; unset or null: no archive settings.
+    std::function<dalinira::TabArchiver *()> tabArchiver;
   };
 
   SettingsPage(BrowserProfileService *profileService, Hooks hooks, QWidget *parent = nullptr);
@@ -143,6 +146,8 @@ class SettingsPage final : public QWidget {
   QWidget *createStartupSection();
   QWidget *createAppearanceSection();
   QWidget *createPerformanceSection();
+  // Null without a tab archive (private and web app windows).
+  QWidget *createTabArchiveCard(QWidget *parent);
   QWidget *createContentSection();
   QWidget *createPrivacySection();
   QWidget *createSearchSection();

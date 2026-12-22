@@ -50,6 +50,10 @@ namespace dalinira::core {
 class INavigationCandidateProvider;
 }
 
+namespace dalinira {
+class TabArchiver;
+}
+
 namespace dalinira::tiling {
 class TileController;
 }
@@ -172,6 +176,7 @@ struct BrowserServices {
   SongFinderSettings *songFinderSettings = nullptr;
   MediaDownloadService *mediaDownload = nullptr;
   dalinira::tor::TorBrowserService *torService = nullptr;
+  dalinira::TabArchiver *tabArchiver = nullptr;
 };
 
 // Authoritative tab state held within a BrowserWindow.
@@ -484,6 +489,12 @@ public:
   dalinira::tiling::TileController *tileController() const { return tiles_; }
   // Why the tab archive must leave this tab open, now; none: it may close it.
   dalinira::KeepOpenReasons reasonsToKeepTabOpen(int index, const dalinira::TabArchiveRules &rules) const;
+  // The profile's normal browser windows, the ones the archive looks at.
+  static QList<BrowserWindow *> archiveWindows(const BrowserProfileService *profile);
+  void showArchiveNotice(QWidget *notice);
+  // Closes a background tab whose entry is on disk; the shown tab stays. Its
+  // page may refuse: done(false), the tab is still open.
+  void closeArchivedTab(uint64_t tabId, std::function<void(bool closed)> done);
   // Height of the window-wide title-drag strip: the classic tab strip row; 0
   // in side-panel layouts (no strip above the page) and while it is hidden.
   int titleDragZoneHeight() const;
@@ -932,8 +943,9 @@ private:
   static BrowserWindowOpener s_browserWindowOpener;
   void closeTabForWindowClose(uint64_t tabId);
   // rememberClosed=false: the tab is not offered by "reopen closed tab" (a
-  // New Tab replaced by a browser page).
-  void closeTabNow(int index, bool rememberClosed = true, bool keepWindowOpen = false);
+  // New Tab replaced by a browser page). keepShownTab: closing a background tab
+  // does not select its neighbour.
+  void closeTabNow(int index, bool rememberClosed = true, bool keepWindowOpen = false, bool keepShownTab = false);
   QList<BrowserTabInfo> tabs_;
 
   dalinira::engine::EngineType currentWorkspaceEngine_ = dalinira::engine::EngineType::Gecko;

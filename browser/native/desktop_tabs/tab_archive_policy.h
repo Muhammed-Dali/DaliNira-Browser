@@ -7,6 +7,7 @@
 #include <optional>
 
 #include "desktop_tabs/tab_performance_manager.h"
+#include "desktop_tabs/tab_usage_tracker.h"
 
 namespace dalinira {
 
@@ -61,6 +62,7 @@ struct TabArchiveFacts {
 struct TabArchiveRules {
   qint64 unusedAfterMs = 7LL * 24 * 60 * 60 * 1000;
   QStringList keepSites;  // normalizeKeepSite() entries
+  qint64 settleMs = TabUsageTracker::kSettleMs;
 };
 
 // None: the tab may be archived. Asked before the user is told, and again

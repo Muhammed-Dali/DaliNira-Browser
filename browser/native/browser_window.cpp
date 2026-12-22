@@ -3569,7 +3569,7 @@ void BrowserWindow::requestTabClose(int index, bool closeWindowAfter) {
   });
 }
 
-void BrowserWindow::closeTabNow(int index, bool rememberClosed, bool keepWindowOpen) {
+void BrowserWindow::closeTabNow(int index, bool rememberClosed, bool keepWindowOpen, bool keepShownTab) {
   if (translateBubble_ && translateBubble_->isVisible()) {
     translateBubble_->close();
   }
@@ -3582,6 +3582,9 @@ void BrowserWindow::closeTabNow(int index, bool rememberClosed, bool keepWindowO
   const uint64_t activePlatformId = activePlatform ? activePlatform->id : 0;
   if (activePlatformId == tabs_[index].id && webAppPanel_) webAppPanel_->closePanel();
   const int closedContainer = tabContainerId(index);  // reopened in the same container
+  const int shownIndex = tabStrip_->currentIndex();
+  const uint64_t shownId = keepShownTab && shownIndex >= 0 && shownIndex < tabs_.size() && shownIndex != index
+      ? tabs_[shownIndex].id : 0;
   BrowserTabInfo info = tabs_.takeAt(index);
   if (tiles_) tiles_->tabLeft(info.id);
   // The page that holds element fullscreen is going away: give the window
@@ -3608,6 +3611,7 @@ void BrowserWindow::closeTabNow(int index, bool rememberClosed, bool keepWindowO
   int newIndex = !tabs_.isEmpty()
       ? (previousIndex >= 0 ? previousIndex : std::min(index, static_cast<int>(tabs_.size()) - 1))
       : -1;
+  if (const int shown = shownId ? findIndexByTabId(shownId) : -1; shown >= 0) newIndex = shown;
   // The next tab comes from the active workspace: the one after, else before.
   // Its last tab closed while others remain: a New Tab opens there.
   bool workspaceEmptied = false;
@@ -5565,6 +5569,7 @@ SettingsPage *BrowserWindow::createSettingsPage(SettingsPage::Category category)
     };
   }
   if (!isIncognito() && !isWebAppWindow()) {
+    hooks.tabArchiver = [this] { return services_.tabArchiver; };
     hooks.containerRegistry = [] { return geckoContainerRegistry(); };
     hooks.addContainer = [](const QString &name, const QString &color) {
       if (auto *session = geckoSessionForContainers()) session->createContainer(name, color, QStringLiteral("circle"));

@@ -27,10 +27,12 @@ class RecordingView final : public engine::EngineView {
     emit dialogStateChanged(open);
   }
   void checkUnsavedInput(std::function<void(std::optional<bool>)> callback) override { callback(unsavedInput); }
+  void requestClose(std::function<void(bool)> done) override { done(allowClose); }
   QList<QUrl> navigations;
   bool loading = false;
   bool mediaInUse = false;
   bool leaveWarning = false;
+  bool allowClose = true;
   std::optional<bool> unsavedInput = false;
  private:
   bool dialogOpen_ = false;

@@ -31,6 +31,7 @@
 
 #include "core/gio_proxy_resolver.h"
 #include "browser_window.h"
+#include "desktop_tabs/tab_archiver.h"
 #include "audio/pipewire_audio_bridge.h"
 #include "audio/pipewire_microphone_bridge.h"
 #include "audio/microphone_effects_controller.h"
@@ -798,6 +799,8 @@ int main(int argc, char *argv[]) {
   services.songFinderSettings = songFinderSettings;
   services.songRecognition = songRecognition;
   services.mediaDownload = mediaDownload;
+  dalinira::TabArchiver tabArchiver(&profileService, &tabManager);
+  services.tabArchiver = &tabArchiver;
 
   // TabDragController delegates for tab dragging between windows.
   BrowserWindow::installTabDragDelegates();

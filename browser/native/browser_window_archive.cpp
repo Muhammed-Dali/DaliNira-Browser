@@ -1,9 +1,15 @@
 // The tab archive's view of a window's tabs.
 #include "browser_window.h"
+
+#include <QApplication>
+#include <QBoxLayout>
+
 #include "desktop_tabs/tab_performance_manager.h"
+#include "desktop_tabs/tab_strip_widget.h"
 #include "engine/engine_view.h"
 #include "session/tab_archive_store.h"
 #include "tiling/tile_controller.h"
+#include "tor/tor_ui_widgets.h"
 
 dalinira::KeepOpenReasons BrowserWindow::reasonsToKeepTabOpen(int index, const dalinira::TabArchiveRules &rules) const {
   if (index < 0 || index >= tabs_.size() || !services_.tabManager) return dalinira::KeepOpenReason::NotReopenable;
@@ -34,6 +40,34 @@ dalinira::KeepOpenReasons BrowserWindow::reasonsToKeepTabOpen(int index, const d
   facts.reopenable = !tab.isInternal && dalinira::session::TabArchiveStore::canStore(facts.url) &&
                      !tab.engineView->property("dalinira-trusted-local-media").toBool();
   facts.unusedMs = services_.tabManager->unusedMs(tab.uuid);
-  facts.settled = services_.tabManager->usage().settled();
+  facts.settled = services_.tabManager->usage().settled(rules.settleMs);
   return dalinira::reasonsToKeepOpen(facts, rules);
+}
+
+QList<BrowserWindow *> BrowserWindow::archiveWindows(const BrowserProfileService *profile) {
+  QList<BrowserWindow *> windows;
+  for (QWidget *widget : QApplication::topLevelWidgets()) {
+    auto *window = qobject_cast<BrowserWindow *>(widget);
+    if (window && profile && window->services_.profileService == profile && !window->isIncognito() &&
+        !window->isWebAppWindow() && !window->isCaptureShell_ && !window->property("daliniraTabClosing").toBool())
+      windows.append(window);
+  }
+  return windows;
+}
+
+void BrowserWindow::showArchiveNotice(QWidget *notice) {
+  // Under the toolbars, above the page and the side panel.
+  auto *layout = qobject_cast<QBoxLayout *>(torBanner_->parentWidget()->layout());
+  layout->insertWidget(layout->indexOf(torBanner_) + 1, notice);
+}
+
+void BrowserWindow::closeArchivedTab(uint64_t tabId, std::function<void(bool closed)> done) {
+  const int index = findIndexByTabId(tabId);
+  if (index < 0) return done(true);  // gone already
+  if (index == tabStrip_->currentIndex() || !tabs_[index].engineView) return done(false);
+  tabs_[index].engineView->requestClose([window = QPointer<BrowserWindow>(this), tabId, done](bool allowed) {
+    const int current = window && allowed ? window->findIndexByTabId(tabId) : -1;
+    if (current >= 0) window->closeTabNow(current, false, true, true);
+    done(allowed);
+  });
 }

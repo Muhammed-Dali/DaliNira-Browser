@@ -1,5 +1,6 @@
 #include "settings_page.h"
 #include "settings_ui_helpers.h"
+#include "desktop_tabs/tab_archiver.h"
 #include "browser_profile_service.h"
 #include "core/font_visibility_support.h"
 #include "core/privacy_defaults.h"
@@ -1497,6 +1498,11 @@ QWidget *SettingsPage::createPrivacySection() {
     lay->addWidget(cacheCb);
     lay->addWidget(historyCb);
     lay->addWidget(permsCb);
+    const QPointer<dalinira::TabArchiver> archiver = hooks_.tabArchiver ? hooks_.tabArchiver() : nullptr;
+    auto *archiveCb = new QCheckBox(I18n::text(QStringLiteral("settings.privacy.clear_opt_tab_archive")), &dialog);
+    archiveCb->setObjectName(QStringLiteral("settings-clear-tab-archive"));
+    archiveCb->setVisible(archiver);
+    lay->addWidget(archiveCb);
 
     auto *rangeLimitNote = new QLabel(I18n::text(QStringLiteral("settings.privacy.clear_range_limitation_note")), &dialog);
     rangeLimitNote->setObjectName(QStringLiteral("settings-warning-banner"));
@@ -1527,13 +1533,13 @@ QWidget *SettingsPage::createPrivacySection() {
     bool inFlight = false;
     const auto updateState = [&] {
       const bool any = cookiesCb->isChecked() || siteDataCb->isChecked() || cacheCb->isChecked() ||
-                       historyCb->isChecked() || permsCb->isChecked();
+                       historyCb->isChecked() || permsCb->isChecked() || archiveCb->isChecked();
       const bool partialRange = rangeCombo->currentData().toString() != QLatin1String("all");
       rangeLimitNote->setVisible(partialRange && (cacheCb->isChecked() || permsCb->isChecked()));
       confirmBtn->setEnabled(!inFlight && any);
       cancelBtn->setEnabled(!inFlight);
     };
-    for (auto *cb : {cookiesCb, siteDataCb, cacheCb, historyCb, permsCb}) {
+    for (auto *cb : {cookiesCb, siteDataCb, cacheCb, historyCb, permsCb, archiveCb}) {
       connect(cb, &QCheckBox::toggled, &dialog, updateState);
     }
     connect(rangeCombo, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, updateState);
@@ -1545,7 +1551,8 @@ QWidget *SettingsPage::createPrivacySection() {
       const bool doCache = cacheCb->isChecked();
       const bool doHistory = historyCb->isChecked();
       const bool doPerms = permsCb->isChecked();
-      if (!doCookies && !doSiteData && !doCache && !doHistory && !doPerms) return;
+      const bool doArchive = archiveCb->isChecked();
+      if (!doCookies && !doSiteData && !doCache && !doHistory && !doPerms && !doArchive) return;
 
       QStringList scopes;
       if (doCookies) scopes << I18n::text(QStringLiteral("settings.privacy.clear_opt_cookies"));
@@ -1553,6 +1560,7 @@ QWidget *SettingsPage::createPrivacySection() {
       if (doCache) scopes << I18n::text(QStringLiteral("settings.privacy.clear_opt_cache"));
       if (doHistory) scopes << I18n::text(QStringLiteral("settings.privacy.clear_opt_history"));
       if (doPerms) scopes << I18n::text(QStringLiteral("settings.privacy.clear_opt_permissions"));
+      if (doArchive) scopes << I18n::text(QStringLiteral("settings.privacy.clear_opt_tab_archive"));
 
       const QString rangeKey = rangeCombo->currentData().toString();
       const QString rangeLabel = rangeCombo->currentText();
@@ -1569,28 +1577,31 @@ QWidget *SettingsPage::createPrivacySection() {
       statusLbl->setText(I18n::text(QStringLiteral("settings.privacy.clear_in_progress")));
       statusLbl->show();
 
-      const auto finishLocalAndClose = [&, doHistory, doPerms, rangeKey](bool geckoOk, const QString &geckoErr) {
+      const auto finishLocalAndClose = [&, doHistory, doPerms, doArchive, rangeKey](bool geckoOk, const QString &geckoErr) {
+        const bool all = rangeKey == QLatin1String("all");
+        const qint64 secs = rangeKey == QLatin1String("hour") ? 3600
+                          : rangeKey == QLatin1String("day") ? 86400 : 7 * 86400;
+        const QDateTime since = QDateTime::currentDateTimeUtc().addSecs(-secs);
         if (doHistory) {
-          if (rangeKey == QLatin1String("all")) {
-            profileService_->clearHistory();
-          } else {
-            const qint64 secs = rangeKey == QLatin1String("hour") ? 3600
-                              : rangeKey == QLatin1String("day") ? 86400 : 7 * 86400;
-            profileService_->clearHistorySince(QDateTime::currentDateTimeUtc().addSecs(-secs));
-          }
+          if (all) profileService_->clearHistory();
+          else profileService_->clearHistorySince(since);
         }
+        QStringList errors;
+        if (!geckoOk) errors << geckoErr;
+        if (doArchive && !(archiver && (all ? archiver->store().clear() : archiver->store().removeSince(since))))
+          errors << I18n::text(QStringLiteral("settings.privacy.clear_tab_archive_failed"));
         if (doPerms) {
           profileService_->resetAllSitePermissions();
         }
         inFlight = false;
-        if (geckoOk) {
+        if (errors.isEmpty()) {
           QMessageBox::information(&dialog,
                                    I18n::text(QStringLiteral("settings.privacy.clear_data_title")),
                                    I18n::text(QStringLiteral("settings.privacy.clear_done_ok")));
           dialog.accept();
           runStorageMeasurement();
         } else {
-          statusLbl->setText(I18n::text(QStringLiteral("settings.privacy.clear_done_partial")).arg(geckoErr));
+          statusLbl->setText(I18n::text(QStringLiteral("settings.privacy.clear_done_partial")).arg(errors.join(QStringLiteral(", "))));
           updateState();
         }
       };

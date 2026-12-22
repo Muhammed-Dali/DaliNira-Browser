@@ -46,7 +46,7 @@ class TabUsageTracker final {
   // 0 for an unknown tab.
   qint64 unusedMs(const QUuid &tab);
   SavedTabUsage toSave(const QUuid &tab);
-  bool settled();
+  bool settled(qint64 holdMs = kSettleMs);
 
  private:
   struct Use {

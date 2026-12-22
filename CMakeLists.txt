@@ -279,6 +279,7 @@ set(DESKTOP_TABS_SOURCES
   browser/native/desktop_tabs/tab_resource_model.cpp
   browser/native/desktop_tabs/system_memory_pressure_monitor.cpp
   browser/native/desktop_tabs/tab_archive_policy.cpp
+  browser/native/desktop_tabs/tab_archive_notice.cpp
   browser/native/desktop_tabs/tab_throbber.cpp
   browser/native/desktop_tabs/tab_hover_card.cpp
   browser/native/desktop_tabs/tab_appearance.cpp
@@ -313,6 +314,7 @@ set(SETTINGS_SOURCES
   browser/native/settings/settings_appearance_preview.cpp
   browser/native/settings/settings_content_section.cpp
   browser/native/settings/settings_performance_section.cpp
+  browser/native/settings/settings_tab_archive_card.cpp
   browser/native/settings/settings_privacy_section.cpp
   browser/native/settings/settings_languages_section.cpp
   browser/native/settings/settings_containers_section.cpp
@@ -421,6 +423,7 @@ set(WINDOW_SOURCES
   browser/native/bookmarks/bookmark_visuals.cpp
   browser/native/bookmarks/bookmarks_library.cpp
   browser/native/browser_window_archive.cpp
+  browser/native/desktop_tabs/tab_archiver.cpp
   browser/native/browser_window_menus.cpp
   browser/native/browser_window_page_actions.cpp
   browser/native/browser_window_quick_access.cpp
@@ -2051,6 +2054,11 @@ add_executable(dalinira-browser-tab-archive-policy-test browser/native/tests/tab
 target_link_libraries(dalinira-browser-tab-archive-policy-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
 add_test(NAME browser-tab-archive-policy COMMAND dalinira-browser-tab-archive-policy-test)
 set_tests_properties(browser-tab-archive-policy PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GSETTINGS_BACKEND=memory" TIMEOUT 60)
+# The tab archive's notice, its answers and its settings.
+add_executable(dalinira-browser-tab-archiver-test browser/native/tests/tab_archiver_test.cpp)
+target_link_libraries(dalinira-browser-tab-archiver-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
+add_test(NAME browser-tab-archiver COMMAND dalinira-browser-tab-archiver-test)
+set_tests_properties(browser-tab-archiver PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GSETTINGS_BACKEND=memory" TIMEOUT 90)
 add_executable(dalinira-browser-side-panel-folders-window-test browser/native/tests/side_panel_folders_window_test.cpp)
 target_link_libraries(dalinira-browser-side-panel-folders-window-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
 add_test(NAME browser-side-panel-folders-window COMMAND dalinira-browser-side-panel-folders-window-test)

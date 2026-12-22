@@ -81,9 +81,9 @@ SavedTabUsage TabUsageTracker::toSave(const QUuid &tab) {
   return {unused, uses_.value(tab).date, now_};
 }
 
-bool TabUsageTracker::settled() {
+bool TabUsageTracker::settled(qint64 holdMs) {
   advance();
-  return awakeMs_ - heldSinceMs_ >= kSettleMs;
+  return awakeMs_ - heldSinceMs_ >= holdMs;
 }
 
 }  // namespace dalinira
