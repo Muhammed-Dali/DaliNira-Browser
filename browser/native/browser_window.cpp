@@ -61,6 +61,7 @@
 #include "onboarding/search_privacy_step.h"
 #include "engine/engine_resolver.h"
 #include "layout/browser_layout.h"
+#include "layout/workspace_swipe.h"
 #include "layout/theme_art.h"
 #include "layout/theme_catalog.h"
 #include "desktop_tabs/tab_appearance.h"
@@ -2361,11 +2362,18 @@ QUuid BrowserWindow::groupWorkspace(const QUuid &groupId) const {
   return {};
 }
 
+void BrowserWindow::updateWorkspaceSwipe() {
+  if (!workspaceSwipe_) return;
+  const auto *registry = workspaceRegistry();
+  workspaceSwipe_->setActive(workspacesActive() && registry->swipeSwitch() && registry->workspaces().size() > 1);
+}
+
 void BrowserWindow::refreshWorkspaceUi() {
   const bool active = workspacesActive();
   const auto *registry = workspaceRegistry();
   const QUuid current = activeWorkspace();
   updateWorkspaceShortcuts();
+  updateWorkspaceSwipe();
   if (sidePanel_) {
     QList<dalinira::layout::SidePanelWorkspaceInfo> row;
     if (active)
@@ -2554,6 +2562,10 @@ void BrowserWindow::connectWorkspaceRegistry() {
     connect(sidePanel_, &BrowserSidePanel::workspaceActivated, this, &BrowserWindow::switchWorkspace);
     connect(sidePanel_, &BrowserSidePanel::workspaceContextMenuRequested, this, &BrowserWindow::showWorkspaceMenu);
     connect(sidePanel_, &BrowserSidePanel::newWorkspaceRequested, this, &BrowserWindow::createWorkspaceInteractively);
+    workspaceSwipe_ = new dalinira::layout::WorkspaceSwipe(sidePanel_, [this](int step) {
+      triggerBrowserAction(step > 0 ? QStringLiteral("workspaces.next") : QStringLiteral("workspaces.previous"));
+    }, this);
+    connect(registry, &dalinira::core::WorkspaceRegistry::swipeSwitchChanged, this, &BrowserWindow::updateWorkspaceSwipe);
   }
   if (tabStrip_ && topBar_) {
     if (auto *topLayout = qobject_cast<QHBoxLayout *>(topBar_->layout())) {

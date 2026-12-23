@@ -49,6 +49,20 @@ int main(int argc, char **argv) {
   CHECK(WorkspaceRegistry::displayIcon(registry.first()) == QStringLiteral("G"));
   const QUuid general = registry.first().id;
 
+  // Switching by swiping: off, told once per change, persisted.
+  {
+    int told = 0;
+    const auto link = QObject::connect(&registry, &WorkspaceRegistry::swipeSwitchChanged, [&] { ++told; });
+    CHECK(!registry.swipeSwitch());
+    registry.setSwipeSwitch(true);
+    registry.setSwipeSwitch(true);
+    CHECK(registry.swipeSwitch() && told == 1);
+    CHECK(QSettings(file, QSettings::IniFormat).value(QStringLiteral("workspaces/swipeSwitch")).toBool());
+    registry.setSwipeSwitch(false);
+    CHECK(!registry.swipeSwitch() && told == 2);
+    QObject::disconnect(link);
+  }
+
   // Add: valid, persisted, one change notification.
   int changedCount = 0;
   QObject::connect(&registry, &WorkspaceRegistry::changed, [&] { ++changedCount; });

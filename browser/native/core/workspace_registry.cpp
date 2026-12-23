@@ -13,6 +13,7 @@ namespace {
 
 const QString kListKey = QStringLiteral("workspaces/list");
 const QString kEnabledKey = QStringLiteral("workspaces/enabled");
+const QString kSwipeKey = QStringLiteral("workspaces/swipeSwitch");
 // The default workspace keeps one id, stored or not, so tabs saved before the
 // list was ever written still name it.
 const QUuid kDefaultId = QUuid::fromString(QStringLiteral("{9b8e3f0c-5d1a-4c47-9a2e-67656e656c31}"));
@@ -107,6 +108,17 @@ void WorkspaceRegistry::setEnabled(bool enabled) {
   store_->setValue(kEnabledKey, enabled);
   store_->sync();
   emit enabledChanged(enabled);
+}
+
+bool WorkspaceRegistry::swipeSwitch() const {
+  return store_ && store_->value(kSwipeKey, false).toBool();
+}
+
+void WorkspaceRegistry::setSwipeSwitch(bool on) {
+  if (!store_ || swipeSwitch() == on) return;
+  store_->setValue(kSwipeKey, on);
+  store_->sync();
+  emit swipeSwitchChanged(on);
 }
 
 std::optional<WorkspaceInfo> WorkspaceRegistry::find(const QUuid &id) const {

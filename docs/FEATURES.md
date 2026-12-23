@@ -119,6 +119,9 @@ Show up to four tabs side by side in one window.
   container and keeps its own pinned tabs and folders. Switch with
   **Alt+Page Down** and **Alt+Page Up**, or move a tab with **Move to
   workspace** in its menu.
+- **Switch workspaces by swiping:** a two-finger sideways swipe over the side
+  panel goes to the next or previous workspace. Off by default; turn it on under
+  **Settings → Workspaces and containers**.
 
 ## Tab archive
 

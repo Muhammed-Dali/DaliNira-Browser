@@ -110,6 +110,14 @@ QFrame *buildWorkspacesCard(QWidget *page, WorkspaceRegistry *registry,
                                    I18n::text(QStringLiteral("settings.workspaces.description")), enabled);
   addRow(card, enabledRow);
 
+  auto *swipe = new GlowToggleSwitch(card);
+  swipe->setObjectName(QStringLiteral("workspaces-swipe-switch"));
+  swipe->setChecked(registry->swipeSwitch());
+  swipe->setAccessibleName(I18n::text(QStringLiteral("settings.workspaces.swipe")));
+  QWidget *swipeRow = settingRow(card, I18n::text(QStringLiteral("settings.workspaces.swipe")),
+                                 I18n::text(QStringLiteral("settings.workspaces.swipe_description")), swipe);
+  addRow(card, swipeRow);
+
   auto *body = new QWidget(card);
   body->setObjectName(QStringLiteral("workspaces-card"));
   auto *bodyLayout = new QVBoxLayout(body);
@@ -174,7 +182,7 @@ QFrame *buildWorkspacesCard(QWidget *page, WorkspaceRegistry *registry,
       for (const auto &container : engine->containers())
         containers->addItem(colorDot(ContainerRegistry::colorCode(container.color)), container.name, container.id);
   };
-  const auto syncControls = [guarded, selected, enabled, body, colors, icon, containers, rename, remove,
+  const auto syncControls = [guarded, selected, enabled, swipe, body, colors, icon, containers, rename, remove,
                              containerRegistry] {
     if (!guarded) return;
     const auto workspace = selected();
@@ -183,7 +191,10 @@ QFrame *buildWorkspacesCard(QWidget *page, WorkspaceRegistry *registry,
     {
       const QSignalBlocker block(enabled);
       enabled->setChecked(guarded->enabled());
+      const QSignalBlocker blockSwipe(swipe);
+      swipe->setChecked(guarded->swipeSwitch());
     }
+    swipe->setEnabled(guarded->enabled());
     body->setEnabled(guarded->enabled());
     rename->setEnabled(workspace.has_value());
     remove->setEnabled(workspace.has_value() && guarded->workspaces().size() > 1);
@@ -226,6 +237,7 @@ QFrame *buildWorkspacesCard(QWidget *page, WorkspaceRegistry *registry,
   };
   QObject::connect(registry, &WorkspaceRegistry::changed, card, refresh);
   QObject::connect(registry, &WorkspaceRegistry::enabledChanged, card, syncControls);
+  QObject::connect(registry, &WorkspaceRegistry::swipeSwitchChanged, card, syncControls);
   if (auto *engine = containerRegistry ? containerRegistry() : nullptr)
     QObject::connect(engine, &ContainerRegistry::changed, card, [fillContainers, syncControls] {
       fillContainers();
@@ -235,6 +247,9 @@ QFrame *buildWorkspacesCard(QWidget *page, WorkspaceRegistry *registry,
 
   QObject::connect(enabled, &QCheckBox::toggled, card, [guarded](bool on) {
     if (guarded) guarded->setEnabled(on);
+  });
+  QObject::connect(swipe, &QCheckBox::toggled, card, [guarded](bool on) {
+    if (guarded) guarded->setSwipeSwitch(on);
   });
   // Edits one field of the selected workspace; a refused value (an icon of
   // more than one character) puts the stored one back.
@@ -293,7 +308,7 @@ QFrame *buildWorkspacesCard(QWidget *page, WorkspaceRegistry *registry,
 
   // Live language change: the texts this card set itself.
   QObject::connect(&dalinira::i18n::LanguageManager::instance(), &dalinira::i18n::LanguageManager::languageChanged, card,
-                   [card, enabledRow, enabled, list, colors, icon, containers, add, rename, remove, fillContainers,
+                   [card, enabledRow, enabled, swipeRow, swipe, list, colors, icon, containers, add, rename, remove, fillContainers,
                     syncControls] {
                      if (auto *title = card->findChild<QLabel *>(QStringLiteral("settings-card-title")))
                        title->setText(I18n::text(QStringLiteral("settings.workspaces.card")));
@@ -302,6 +317,11 @@ QFrame *buildWorkspacesCard(QWidget *page, WorkspaceRegistry *registry,
                      if (auto *label = enabledRow->findChild<QLabel *>(QStringLiteral("settings-row-description")))
                        label->setText(I18n::text(QStringLiteral("settings.workspaces.description")));
                      enabled->setAccessibleName(I18n::text(QStringLiteral("settings.workspaces.enabled")));
+                     if (auto *label = swipeRow->findChild<QLabel *>(QStringLiteral("settings-row-title")))
+                       label->setText(I18n::text(QStringLiteral("settings.workspaces.swipe")));
+                     if (auto *label = swipeRow->findChild<QLabel *>(QStringLiteral("settings-row-description")))
+                       label->setText(I18n::text(QStringLiteral("settings.workspaces.swipe_description")));
+                     swipe->setAccessibleName(I18n::text(QStringLiteral("settings.workspaces.swipe")));
                      list->setAccessibleName(I18n::text(QStringLiteral("settings.workspaces.list")));
                      colors->setAccessibleName(I18n::text(QStringLiteral("settings.workspaces.color")));
                      for (int i = 0; i < colors->count(); ++i)

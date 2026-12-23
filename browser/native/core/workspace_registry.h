@@ -38,6 +38,9 @@ class WorkspaceRegistry final : public QObject {
 
   bool enabled() const;
   void setEnabled(bool enabled);
+  // Sideways swipes over the side panel switch workspaces (off by default).
+  bool swipeSwitch() const;
+  void setSwipeSwitch(bool on);
 
   // Never empty: with nothing (valid) stored, one default workspace.
   QList<WorkspaceInfo> workspaces() const { return workspaces_; }
@@ -63,6 +66,7 @@ class WorkspaceRegistry final : public QObject {
   void changed();
   void removed(const QUuid &id, const QUuid &fallback);
   void enabledChanged(bool enabled);
+  void swipeSwitchChanged(bool on);
 
  private:
   void load();

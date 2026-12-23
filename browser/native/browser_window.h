@@ -84,6 +84,7 @@ class BrowserLayoutController;
 class BrowserSidePanel;
 class BrowserSidePanelController;
 class SidePanelIconStrip;
+class WorkspaceSwipe;
 class ExtensionsToolbar;
 class NavigationControlsController;
 struct SidePanelQuickAccessItem;
@@ -853,6 +854,7 @@ private:
   void setupBrowserShortcuts();
   void applyShortcutBindings();
   void updateWorkspaceShortcuts();
+  void updateWorkspaceSwipe();
   void refreshShortcutHints();
   QString shortcutTooltip(const QString &labelKey, const QString &actionId) const;
   void setupStyle();
@@ -1035,6 +1037,7 @@ private:
   QWidget *bodyContainer_ = nullptr;
   QBoxLayout *bodyLayout_ = nullptr;
   dalinira::layout::BrowserSidePanel *sidePanel_ = nullptr;
+  dalinira::layout::WorkspaceSwipe *workspaceSwipe_ = nullptr;
   dalinira::layout::SidePanelIconStrip *iconStrip_ = nullptr;
   dalinira::layout::BrowserSidePanelController *sidePanelController_ = nullptr;
   dalinira::layout::NavigationControlsController *navigationControls_ = nullptr;

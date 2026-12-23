@@ -3762,6 +3762,23 @@ QWidget *SettingsPage::createResetSection() {
       BrowserIcon::Performance,
       true));
   section.layout->addWidget(perfCard);
+
+  if (auto *workspaces = hooks_.workspaceRegistry ? hooks_.workspaceRegistry() : nullptr) {
+    auto *workspacesCard = makeCard(section.page, I18n::text(QStringLiteral("settings.workspaces.card")));
+    auto *resetWorkspaces = new QPushButton(I18n::text(QStringLiteral("common.reset")), workspacesCard);
+    resetWorkspaces->setObjectName(QStringLiteral("settings-reset-workspaces"));
+    resetWorkspaces->setAccessibleName(I18n::text(QStringLiteral("settings.reset.workspaces_title")));
+    resetWorkspaces->setProperty("danger", true);
+    addRow(workspacesCard, settingRow(
+        workspacesCard,
+        I18n::text(QStringLiteral("settings.reset.workspaces_title")),
+        I18n::text(QStringLiteral("settings.reset.workspaces_desc")),
+        resetWorkspaces,
+        BrowserIcon::Folder,
+        true));
+    section.layout->addWidget(workspacesCard);
+    connect(resetWorkspaces, &QPushButton::clicked, workspaces, [workspaces] { workspaces->setSwipeSwitch(false); });
+  }
   section.layout->addStretch();
 
   connect(reset, &QPushButton::clicked, this, &SettingsPage::appearanceResetRequested);

@@ -440,6 +440,7 @@ set(WINDOW_SOURCES
   browser/native/layout/theme_art.cpp
   browser/native/layout/browser_layout_controller.cpp
   browser/native/layout/browser_side_panel.cpp
+  browser/native/layout/workspace_swipe.cpp
   browser/native/layout/live_glass.cpp
   browser/native/layout/side_panel_quick_access_widget.cpp
   browser/native/layout/side_panel_bookmarks_widget.cpp
@@ -1640,6 +1641,15 @@ target_include_directories(dalinira-browser-workspace-registry-test PRIVATE brow
 target_link_libraries(dalinira-browser-workspace-registry-test PRIVATE Qt6::Core Qt6::Gui)
 add_test(NAME browser-workspace-registry COMMAND dalinira-browser-workspace-registry-test)
 set_tests_properties(browser-workspace-registry PROPERTIES TIMEOUT 30)
+
+add_executable(dalinira-browser-workspace-swipe-test
+  browser/native/tests/workspace_swipe_test.cpp
+  browser/native/layout/workspace_swipe.cpp
+  browser/native/layout/workspace_swipe.h)
+target_include_directories(dalinira-browser-workspace-swipe-test PRIVATE browser/native)
+target_link_libraries(dalinira-browser-workspace-swipe-test PRIVATE Qt6::Widgets)
+add_test(NAME browser-workspace-swipe COMMAND dalinira-browser-workspace-swipe-test)
+set_tests_properties(browser-workspace-swipe PROPERTIES TIMEOUT 30)
 
 # The tab archive's file and its failure handling, without any window.
 add_executable(dalinira-browser-tab-archive-store-test

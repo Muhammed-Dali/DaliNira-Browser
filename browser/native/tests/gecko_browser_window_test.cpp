@@ -46,6 +46,7 @@
 #include <QNetworkCookie>
 #include <QNetworkDatagram>
 #include <QRegularExpression>
+#include <QScrollBar>
 #include <QScreen>
 #include <QSet>
 #include <QSettings>
@@ -57,6 +58,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QToolButton>
+#include <QWheelEvent>
 #include <QWindow>
 #include <QToolBar>
 #include <QStackedWidget>
@@ -6206,6 +6208,134 @@ int runWorkspaces(BrowserProfileService &profile, GeckoSession *session, const Q
     workspaceList->setCurrentRow(0);
     CHECK(!remove->isEnabled());
     std::cout << "PASS the last workspace cannot be deleted" << std::endl;
+  }
+
+  // Sideways swipes over the side panel (Settings: off by default). Events go
+  // to the native window, as from the system.
+  {
+    browser.resize(900, 480);
+    browser.switchWorkspace(general);
+    for (int i = 0; i < 25; ++i)
+      browser.addNewTab(QUrl(QStringLiteral("https://row%1.fake.test/").arg(i)), -1, false, {}, false);
+    drain();
+    auto *panel = browser.findChild<dalinira::layout::BrowserSidePanel *>();
+    auto *list = browser.findChild<QListWidget *>(QStringLiteral("sidePanelTabList"));
+    CHECK(panel && list && panel->isVisible() && browser.windowHandle());
+    ulong stamp = 1000;
+    const auto swipe = [&](QWidget *over, QPoint each, bool phases = true) {
+      const QPointF global = over->mapToGlobal(QPointF(over->rect().center()));
+      const auto send = [&](Qt::ScrollPhase phase, QPoint delta) {
+        QWheelEvent wheel(browser.windowHandle()->mapFromGlobal(global), global, delta, delta * 12, Qt::NoButton,
+                          Qt::NoModifier, phases ? phase : Qt::NoScrollPhase, false);
+        wheel.setTimestamp(stamp += 8);
+        QCoreApplication::sendEvent(browser.windowHandle(), &wheel);
+      };
+      stamp += 2000;
+      if (phases) send(Qt::ScrollBegin, {});
+      for (int i = 0; i < 30; ++i) send(Qt::ScrollUpdate, each);
+      if (phases) {
+        send(Qt::ScrollEnd, {});
+        for (int i = 0; i < 30; ++i) send(Qt::ScrollMomentum, each);
+      }
+      drain();
+    };
+    const QPoint left(-15, 1), right(15, 1), up(3, -15);
+    registry->setSwipeSwitch(true);
+    swipe(list->viewport(), left);
+    CHECK(browser.activeWorkspace() == general && browser.tabCount() > 25);  // the only workspace
+    registry->setSwipeSwitch(false);
+
+    const auto second = registry->add(QStringLiteral("Sağdaki"), QString(), QStringLiteral("green"), 0);
+    const auto third = registry->add(QStringLiteral("Üçüncü"), QString(), QStringLiteral("red"), 0);
+    CHECK(second && third);
+    swipe(list->viewport(), left);
+    CHECK(browser.activeWorkspace() == general);  // off
+    std::cout << "PASS swiping does nothing while off or with one workspace" << std::endl;
+
+    // The settings switch works at once, and is dimmed with workspaces off.
+    SettingsPage::Hooks hooks;
+    hooks.workspaceRegistry = [&] { return registry; };
+    SettingsPage page(&profile, hooks);
+    page.setCategory(SettingsPage::Category::Containers);
+    auto *toggle = page.findChild<QCheckBox *>(QStringLiteral("workspaces-swipe-switch"));
+    CHECK(toggle && toggle->isEnabled() && !toggle->isChecked());
+    registry->setEnabled(false);
+    CHECK(!toggle->isEnabled());
+    registry->setEnabled(true);
+    CHECK(toggle->isEnabled());
+    toggle->click();
+    CHECK(registry->swipeSwitch());
+
+    swipe(list->viewport(), left);
+    CHECK(browser.activeWorkspace() == second->id);  // one swipe, one workspace
+    swipe(list->viewport(), left);
+    CHECK(browser.activeWorkspace() == third->id);
+    swipe(list->viewport(), right);
+    CHECK(browser.activeWorkspace() == second->id);
+    swipe(list->viewport(), right, false);  // a device without phases
+    CHECK(browser.activeWorkspace() == general);
+    swipe(panel, right);  // round the end, as Alt+Page Up
+    CHECK(browser.activeWorkspace() == third->id);
+    browser.switchWorkspace(general);
+    drain();
+    std::cout << "PASS a sideways swipe over the side panel switches one workspace" << std::endl;
+
+    list->verticalScrollBar()->setValue(0);
+    CHECK(list->verticalScrollBar()->maximum() > 0);
+    // Every event of an up-and-down scroll still reaches the row under the
+    // pointer (made-up events stop there; system ones go on to the list).
+    struct WheelLog final : QObject {
+      int events = 0;
+      bool eventFilter(QObject *, QEvent *event) override {
+        events += event->type() == QEvent::Wheel;
+        return false;
+      }
+    } reached;
+    QWidget *row = browser.childAt(list->viewport()->mapTo(&browser, list->viewport()->rect().center()));
+    CHECK(row && list->isAncestorOf(row));
+    row->installEventFilter(&reached);
+    swipe(list->viewport(), up, false);
+    CHECK(browser.activeWorkspace() == general && reached.events == 30);
+    swipe(list->viewport(), up);
+    CHECK(browser.activeWorkspace() == general && reached.events >= 60);
+    row->removeEventFilter(&reached);
+    QWheelEvent down(QPointF(5, 5), list->viewport()->mapToGlobal(QPointF(5, 5)), up, up * 12, Qt::NoButton,
+                     Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(list->viewport(), &down);
+    CHECK(list->verticalScrollBar()->value() > 0);
+    auto *pages = browser.findChild<QWidget *>(QStringLiteral("pageStack"));
+    CHECK(pages);
+    swipe(pages, left);
+    CHECK(browser.activeWorkspace() == general);
+    std::cout << "PASS up and down still scrolls the tabs; the page is left alone" << std::endl;
+
+    browser.applyLayoutMode(dalinira::layout::BrowserLayoutMode::Classic);
+    drain();
+    CHECK(browser.tabStrip()->isVisible() && !panel->isVisible());
+    swipe(browser.tabStrip(), left);
+    CHECK(browser.activeWorkspace() == general);
+    browser.applyLayoutMode(dalinira::layout::BrowserLayoutMode::VerticalTabsLeft);
+    drain();
+    std::cout << "PASS the classic tab bar is left alone" << std::endl;
+
+    // Found by the settings search; the reset page turns it off again.
+    auto *search = page.findChild<QLineEdit *>(QStringLiteral("settings-search"));
+    auto *sidebar = page.findChild<QListWidget *>(QStringLiteral("settings-sidebar"));
+    CHECK(search && sidebar);
+    search->setText(I18n::text(QStringLiteral("settings.workspaces.swipe")));
+    bool found = false;
+    for (int r = 0; r < sidebar->count(); ++r)
+      if (!sidebar->item(r)->isHidden() &&
+          sidebar->item(r)->text() == I18n::text(QStringLiteral("settings.category.containers"))) found = true;
+    CHECK(found);
+    page.setCategory(SettingsPage::Category::Reset);
+    auto *reset = page.findChild<QPushButton *>(QStringLiteral("settings-reset-workspaces"));
+    CHECK(reset);
+    reset->click();
+    CHECK(!registry->swipeSwitch() && !toggle->isChecked() && registry->workspaces().size() == 3);
+    swipe(list->viewport(), left);
+    CHECK(browser.activeWorkspace() == general);
+    std::cout << "PASS the setting is found by search and turned off by reset" << std::endl;
   }
 
   browser.close();
