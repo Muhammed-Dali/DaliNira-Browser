@@ -6990,6 +6990,39 @@ int runWorkspacesGrid(BrowserProfileService &profile, GeckoSession *session, con
   }
   std::cout << "PASS a stored container the engine has not listed keeps its number" << std::endl;
 
+  // The same page anew, asked for before the host reported the address of a
+  // tab that is still loading: it opens that page, not an empty tab. Nothing
+  // is processed between opening the tab and copying it.
+  {
+    const QUrl page(QStringLiteral("https://still-loading.fake.test/page"));
+    const auto loading = [&] {
+      const uint64_t id = browser.tabInfo(browser.addNewTab(page)).id;
+      CHECK(browser.tabActionUrl(indexOf(id)).isEmpty());  // no document yet
+      return id;
+    };
+    const auto lastTab = [&] { return browser.tabInfo(browser.tabCount() - 1).id; };
+    const auto opensPage = [&](uint64_t id, const QUuid &workspace) {
+      CHECK(waitUntil([&] { return browser.tabActionUrl(indexOf(id)) == page; }));
+      CHECK(browser.tabWorkspace(indexOf(id)) == workspace);
+    };
+    browser.switchWorkspace(general);
+    CHECK(browser.moveTabToWorkspace(loading(), work->id, true));
+    const uint64_t moved = lastTab();
+    opensPage(moved, work->id);
+    CHECK(browser.tabContainerId(indexOf(moved)) == 2);
+
+    const uint64_t copied = browser.tabInfo(browser.duplicateTab(indexOf(loading()))).id;
+    opensPage(copied, general);
+
+    const uint64_t member = loading();
+    const auto folder = browser.groupModel()->createGroup(QStringLiteral("Yükleniyor"), Qt::blue);
+    browser.assignTabToGroup(member, folder);
+    CHECK(browser.tabActionUrl(indexOf(member)).isEmpty());
+    CHECK(browser.moveGroupToWorkspace(folder, work->id, true));
+    opensPage(lastTab(), work->id);
+  }
+  std::cout << "PASS a page that is still loading is opened anew with its address" << std::endl;
+
   browser.close();
   CHECK(waitUntil([&] { return !session->hostIsRunning(); }));
   EngineBackend::shutdown();

@@ -772,6 +772,9 @@ public:
   void updateBookmarkButtonState();
   // Gecko actions use the authoritative document, never an uncommitted URL intent.
   QUrl tabActionUrl(int index) const;
+  // The page to open anew (copy, other container, other workspace): the
+  // document, or the address the tab was sent to while none is there yet.
+  QUrl tabReopenUrl(int index) const;
   void updateExtensionAction();
   void connectExtensionUpdateNotices();
   void connectContainerRegistry();

@@ -2168,7 +2168,7 @@ bool BrowserWindow::moveTabToWorkspace(uint64_t tabId, const QUuid &target, bool
   if (index < 0 || !workspacesActive() || !registry->find(target) || tabWorkspace(index) == target) return false;
   if (reopenInTargetContainer) {
     // Spec rule 1: the same page anew in the target's container; this tab stays.
-    const int opened = addNewTab(tabActionUrl(index), -1, false, QString{}, false, workspaceDefaultContainer(target));
+    const int opened = addNewTab(tabReopenUrl(index), -1, false, QString{}, false, workspaceDefaultContainer(target));
     if (opened < 0 || opened >= tabs_.size()) return false;
     tabs_[opened].workspaceId = target;
     applyWorkspaceVisibility();
@@ -2228,7 +2228,7 @@ bool BrowserWindow::moveGroupToWorkspace(const QUuid &groupId, const QUuid &targ
     for (const uint64_t id : members) {
       const int index = findIndexByTabId(id);
       if (index < 0) continue;
-      const int opened = addNewTab(tabActionUrl(index), -1, false, QString{}, false, container);
+      const int opened = addNewTab(tabReopenUrl(index), -1, false, QString{}, false, container);
       if (opened < 0 || opened >= tabs_.size()) continue;
       tabs_[opened].workspaceId = target;
       assignTabToGroup(tabs_[opened].id, copy);
@@ -2779,7 +2779,7 @@ void BrowserWindow::connectContainerRegistry() {
 
 int BrowserWindow::duplicateTab(int index) {
   if (index < 0 || index >= tabs_.size()) return -1;
-  return addNewTab(tabActionUrl(index), index + 1, false, QString{}, true, tabContainerId(index));
+  return addNewTab(tabReopenUrl(index), index + 1, false, QString{}, true, tabContainerId(index));
 }
 
 int BrowserWindow::addPageTab(const QUrl &url, int insertIndex, bool initiallyPinned,
@@ -7958,6 +7958,13 @@ QUrl BrowserWindow::tabActionUrl(int index) const {
   if (auto *gecko = qobject_cast<dalinira::engine::GeckoEngineView *>(tabs_[index].engineView.data()))
     return gecko->documentUrl();
   return tabs_[index].url;
+}
+
+QUrl BrowserWindow::tabReopenUrl(int index) const {
+  const QUrl document = tabActionUrl(index);
+  if (!document.isEmpty() || index < 0 || index >= tabs_.size()) return document;
+  const auto *view = tabs_[index].engineView.data();
+  return view ? view->url() : document;
 }
 
 void BrowserWindow::updateBookmarkButtonState() {

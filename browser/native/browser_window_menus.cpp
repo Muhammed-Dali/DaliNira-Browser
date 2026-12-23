@@ -583,7 +583,7 @@ void BrowserWindow::onTabContextMenuRequested(int index, const QPoint &globalPos
     containerSub->setStyleSheet(menu.styleSheet());
     addContainerChoices(containerSub, tabContainerId(index), [this, tabId](int containerId) {
       const int idx = findIndexByTabId(tabId);
-      if (idx >= 0) addNewTab(tabActionUrl(idx), idx + 1, false, QString{}, true, containerId);
+      if (idx >= 0) addNewTab(tabReopenUrl(idx), idx + 1, false, QString{}, true, containerId);
     });
   }
 
