@@ -141,3 +141,64 @@ assert.match(newTabHtml, /@media\(max-height:640px\)[\s\S]*\.customization-modal
 assert.match(newTabPres, /cards-side-left/, 'newtab-presentation syncs cards-side-left body class');
 assert.match(newTabPres, /--cards-side-reserve/, 'newtab-presentation sets --cards-side-reserve');
 console.log('PASS: New Tab cards and customization drawer adapt to split viewports');
+
+// A fully slept tab's <browser> has no frame loader, and the engine's
+// preserveLayers() reads frameLoader.remoteTab unguarded: run the real
+// activation and tiling functions of tabs.js on such browsers.
+{
+  const source = tabs.slice(tabs.indexOf('  function tiledIn('), tabs.indexOf('  function create(url'));
+  assert.ok(source.length > 0, 'activation and tiling functions found');
+  const element = () => ({style: {removeProperty(p) { delete this[p]; }}, append() {}, appendChild() {}, remove() {},
+    addEventListener() {}, firstChild: {}, lastChild: {}});
+  const browser = () => ({...element(), attributes: new Set(), frameLoader: {remoteTab: {preserved: false,
+    preserveLayers(v) { this.preserved = v; }}},
+    preserveLayers(v) { const {frameLoader} = this; if (frameLoader.remoteTab) frameLoader.remoteTab.preserveLayers(v); },
+    docShellIsActive: false, setAttribute(n) { this.attributes.add(n); }, removeAttribute(n) { this.attributes.delete(n); }, focus() {}});
+  const setup = () => {
+    const all = new Map(), wakes = new Map();
+    const display = {windowId: 'w', activeTabId: null, tiling: null, stack: element(),
+      window: {innerWidth: 1006, innerHeight: 606, addEventListener() {}, document: {createElementNS: element}}};
+    const add = id => { const t = {id, display, browser: browser(), lastUrl: ''}; all.set(id, t); return t; };
+    const DngLifecycle = {enabled: true, resume: t => t.lifecycleDiscarded
+      ? new Promise(done => wakes.set(t.id, done)) : Promise.resolve()};
+    const api = new Function('tabs', 'DngLifecycle', 'Tiling', 'DngDisplays', `let activeId, gBrowser, gLastUrl, gLastState;
+      const DngFullscreen = {activation() {}}, DngNewTab = {activation() {}};
+      const windowOf = () => ({}), pageState = () => ({}), notify = () => {}, ipcTabSend = () => {}, ipcReportState = () => {},
+        ipcReportGeometry = () => {}, dump = () => {};
+      ${source}; return {activate, clearTiling, setTiling, untile};`)(all, DngLifecycle,
+      {validateTiling, sleepLabelOf, SLEEP_LABEL_FALLBACK: ''}, {byId: () => display});
+    const sleep = t => { t.lifecycleDiscarded = true; t.browser.frameLoader = null; t.browser.docShellIsActive = false; };
+    // As lifecycle.js wake(): the new browser exists before the tab counts as awake.
+    const startWake = t => { t.browser = browser(); };
+    const endWake = async t => { t.lifecycleDiscarded = false; wakes.get(t.id)(); await new Promise(r => setTimeout(r, 0)); };
+    const shown = () => [...all.values()].filter(t => t.browser.frameLoader && t.browser.docShellIsActive &&
+      t.browser.frameLoader.remoteTab.preserved && t.browser.style.visibility === 'visible').map(t => t.id).join();
+    return {display, add, sleep, startWake, endWake, shown, ...api};
+  };
+  const split = [tile('a', 0, 0, 500, 606), tile('b', 506, 0, 500, 606)];
+  {
+    const h = setup(), [a, b] = ['a', 'b', 'c'].map(h.add);
+    h.activate('b'); h.sleep(a); h.activate('c');
+    assert.equal(h.shown(), 'c', 'a tab after a slept one is shown');
+    h.activate('a'); h.startWake(a); a.browser.docShellIsActive = true; h.activate('b');
+    assert.equal(h.shown(), 'b', 'a waking tab left by the user is hidden');
+    await h.endWake(a);
+    assert.equal(h.shown(), 'b', 'and does not come back once awake');
+  }
+  {
+    const h = setup(), [a, b] = ['a', 'b', 'c'].map(h.add);
+    h.setTiling({tiles: split, activeTabId: 'b'});
+    assert.equal(h.shown(), 'a,b');
+    h.sleep(a); h.activate('b');
+    assert.equal(h.shown(), 'b', 'the other pane stays shown beside a slept one');
+    h.activate('a'); h.startWake(a); h.activate('b'); await h.endWake(a);
+    assert.equal(h.shown(), 'a,b', 'a pane left while it wakes is still shown');
+    h.sleep(a); h.activate('c');
+    assert.equal(h.shown(), 'c', 'a tab outside the split ends it, slept pane or not');
+    h.setTiling({tiles: split, activeTabId: 'b'}); h.setTiling({tiles: [], activeTabId: 'b'});
+    assert.equal(h.shown(), 'b', 'the split closes with a slept pane');
+    h.setTiling({tiles: split, activeTabId: 'b'}); h.untile(a);
+    assert.equal(h.display.tiling, null, 'closing a slept pane ends the split');
+  }
+  console.log('PASS: slept tabs do not stop activation, waking or the split view');
+}

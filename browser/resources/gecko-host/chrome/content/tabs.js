@@ -122,12 +122,19 @@ const DngTabs = (() => {
       for (const p of ["position", "left", "top", "width", "height"]) s.removeProperty(p);
     }
   }
+  // Shows or hides a tab's page. A fully slept tab's <browser> has no frame
+  // loader, and the engine's preserveLayers() throws on it; one that is
+  // waking already has a new browser, which must follow.
+  function present(t, shown) {
+    t.presented = shown;
+    t.browser.style.visibility = shown ? "visible" : "hidden";
+    if (!t.browser.frameLoader) return;
+    t.browser.preserveLayers(shown);
+    t.browser.docShellIsActive = shown;
+  }
   function showTiled(t) {
     placeBrowser(t);
-    t.presented = true;
-    t.browser.style.visibility = "visible";
-    t.browser.preserveLayers(true);
-    t.browser.docShellIsActive = true;
+    present(t, true);
   }
   // Back to one page: every browser at full size, only the active one shown.
   function clearTiling(display) {
@@ -139,10 +146,7 @@ const DngTabs = (() => {
       if (item.display !== display || !item.browser) continue;
       placeBrowser(item);
       if (item.id === display.activeTabId) continue;
-      item.presented = false;
-      item.browser.style.visibility = "hidden";
-      item.browser.preserveLayers(false);
-      item.browser.docShellIsActive = false;
+      present(item, false);
     }
   }
   // A tab leaving its display (closed or moved) leaves its tiling; fewer
@@ -255,16 +259,15 @@ const DngTabs = (() => {
       t.display.activeTabId = id;
       t.presented = true;
       for (const item of tabs.values()) {
-        if (item === t || item.display !== t.display || item.lifecycleDiscarded || tiledIn(t.display, item)) continue;
-        item.presented = false;
-        item.browser.style.visibility = "hidden";
-        item.browser.preserveLayers(false);
-        item.browser.docShellIsActive = false;
+        if (item === t || item.display !== t.display || tiledIn(t.display, item)) continue;
+        present(item, false);
         item.browser.removeAttribute("primary");
       }
       syncSleepingTiles(t.display);
       DngLifecycle.resume(t).then(() => {
-        if (tabs.get(id) === t && t.display.activeTabId === id) activate(id);
+        if (tabs.get(id) !== t) return;
+        if (t.display.activeTabId === id) activate(id);
+        else if (tiledIn(t.display, t)) showTiled(t);  // another pane was selected meanwhile
       }).catch(e => ipcTabSend(t, "load-error", { error: "restore-failed", url: t.lastUrl }));
       return true;
     }
@@ -278,10 +281,7 @@ const DngTabs = (() => {
       // A sleeping tile is shown once it woke (setTiling).
       const shown = selected || (tiledIn(t.display, item) && !item.lifecycleDiscarded);
       placeBrowser(item);
-      item.presented = shown;
-      item.browser.style.visibility = shown ? "visible" : "hidden";
-      item.browser.preserveLayers(shown);
-      item.browser.docShellIsActive = shown;
+      present(item, shown);
       if (selected) item.browser.setAttribute("primary", "true");
       else item.browser.removeAttribute("primary");
     }
@@ -997,12 +997,10 @@ const DngTabs = (() => {
         case "set_view_active": {
           if (typeof msg.active !== "boolean" || msg.documentId !== documentId(t)) throw Error("stale-document");
           if (msg.active && !isActive(t)) throw Error("tab-busy");
-          // A tiled tab is visible on screen even when it is not the active tile.
-          const visible = msg.active || tiledIn(t.display, t);
-          t.presented = visible;
-          t.browser.style.visibility = visible ? "visible" : "hidden";
-          t.browser.preserveLayers(visible);
-          t.browser.docShellIsActive = visible;
+          // A tiled tab is visible on screen even when it is not the active
+          // tile; a fully slept one stays asleep behind its surface.
+          const visible = msg.active || (tiledIn(t.display, t) && !t.lifecycleDiscarded);
+          present(t, visible);
           if (visible) await DngLifecycle.resume(t);
           ipcReportState(pageState(t.browser), t);
           break;

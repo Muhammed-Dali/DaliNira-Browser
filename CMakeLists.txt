@@ -656,6 +656,10 @@ if(DALINIRA_BUILD_TESTS)
            "${CMAKE_CURRENT_SOURCE_DIR}/browser/resources/gecko-host/distribution/extensions/uBlock0@raymondhill.net.xpi")
   set_tests_properties(browser-gecko-extension-install-file PROPERTIES
     LABELS "gecko" SKIP_RETURN_CODE 77 TIMEOUT 300 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  # Switching, closing and waking tabs around a fully slept one.
+  add_test(NAME browser-gecko-sleeping-tab-switch COMMAND dalinira-browser-gecko-host-test --sleeping-tab-switch)
+  set_tests_properties(browser-gecko-sleeping-tab-switch PROPERTIES
+    LABELS "gecko" SKIP_RETURN_CODE 77 TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   # M3-B8 Phase 1c: move_tab between display windows on the real host.
   add_test(NAME browser-gecko-tabmove-headless COMMAND dalinira-browser-gecko-host-test --tab-move)
   set_tests_properties(browser-gecko-tabmove-headless PROPERTIES
@@ -3711,7 +3715,7 @@ if(NOT DALINIRA_GECKO_TEST_HOOKS)
     browser-gecko-focus-handoff browser-gecko-startup-cancellation-sealed browser-gecko-startup-x11-fixture-sealed
     browser-gecko-navigation-confirmation-unit browser-gecko-audio-boundary-unit browser-gecko-host-package-no-test-hooks
     browser-gecko-password-policy-unit browser-gecko-password-boundary-unit browser-gecko-login-capture-unit
-    browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-media-rules-unit browser-gecko-tab-use-unit browser-gecko-letterbox-unit browser-gecko-tab-url-unit browser-gecko-containers-unit browser-gecko-tiling-unit browser-gecko-tiling-protocol browser-gecko-late-shutdown browser-gecko-print-request-protocol browser-gecko-window-print-request browser-gecko-window-tiling browser-gecko-window-tiling-ui browser-gecko-host-prefs-unit browser-gecko-pdf-viewer-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
+    browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-media-rules-unit browser-gecko-tab-use-unit browser-gecko-letterbox-unit browser-gecko-tab-url-unit browser-gecko-containers-unit browser-gecko-tiling-unit browser-gecko-tiling-protocol browser-gecko-late-shutdown browser-gecko-sleeping-tab-switch browser-gecko-print-request-protocol browser-gecko-window-print-request browser-gecko-window-tiling browser-gecko-window-tiling-ui browser-gecko-host-prefs-unit browser-gecko-pdf-viewer-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
     browser-gecko-runtime-extraction-unit browser-gecko-low-memory-unit browser-gecko-page-thumbnail-unit
     browser-gecko-window browser-gecko-web-app-management browser-gecko-web-app-prompt browser-gecko-web-app-identity-protocol
     browser-gecko-web-app-navigation browser-gecko-web-app-navigation-protocol browser-gecko-containers-protocol browser-gecko-window-containers browser-gecko-window-workspaces browser-gecko-window-workspaces-grid browser-gecko-window-workspaces-screenshots

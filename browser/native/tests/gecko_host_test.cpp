@@ -184,6 +184,16 @@ class PageServer : public QTcpServer {
             socket->disconnectFromHost();
             return;
           }
+          // /shown: the title says whether the page is on screen ("NAME:visible").
+          if (url.path() == QLatin1String("/shown")) {
+            const QByteArray page = "<!doctype html><meta charset=utf-8><title>shown</title><h1>shown</h1><script>"
+                "const show=()=>document.title='" + name.toUtf8() + ":'+document.visibilityState;"
+                "addEventListener('visibilitychange',show,true);show()</script>";
+            socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: " +
+                          QByteArray::number(page.size()) + "\r\n\r\n" + page);
+            socket->disconnectFromHost();
+            return;
+          }
           const QByteArray body = url.path() == QLatin1String("/keys") ? QByteArray(
               "<!doctype html><meta charset=utf-8><title>keys:|</title><input id=f>"
               "<script>const seen=[];const show=()=>{document.title='keys:'+seen.join(',')+'|'+f.value};"
@@ -221,6 +231,79 @@ void loaded(View *view, const QString &name) {
 // history, zoom, cookies, permanent key and sandbox; the tab's listeners follow
 // it and nothing is left behind. Unsafe moves are refused and change nothing;
 // a failed swap leaves the tab where it was; racing commands stay consistent.
+// A fully slept tab has no page: its <browser> has no frame loader, and the
+// engine's preserveLayers() throws on it. Selecting, closing and waking tabs
+// must work whatever the slept tab's place in the tab order, and exactly the
+// selected tab is shown.
+int runSleepingTabSwitch(GeckoSession &session, PageServer &pages) {
+  CHECK(session.supportsLifecycleFreeze());
+  const auto open = [&](const char *name, bool first) {
+    const QUrl url = pages.url(QStringLiteral("127.0.0.1"), QStringLiteral("/shown"), QString::fromLatin1(name));
+    View *view = first ? session.view(session.activeTabId())
+                       : session.view(result(session.createView(url, false)).value("tabId").toString());
+    CHECK(view);
+    if (first) result(view->load(url));
+    return view;
+  };
+  const auto titled = [](View *view, const char *title) {
+    const bool ok = waitUntil([&] { return view->title() == QLatin1String(title); }, 10000);
+    if (!ok) std::cout << "title: " << view->title().toStdString() << ", wanted " << title << std::endl;
+    return ok;
+  };
+  const auto activate = [&](View *view) { result(session.submit(QStringLiteral("activate_tab"), {{"tabId", view->tabId()}})); };
+  int serial = 0;
+  const auto sleep = [&](View *view) {
+    CHECK(waitUntil([&] { return !view->isLoading(); }));
+    result(session.submit(QStringLiteral("set_lifecycle"),
+                          {{"tabId", view->tabId()}, {"documentId", view->documentId()}, {"serial", ++serial},
+                           {"state", "discarded"}, {"manual", true}, {"discard", false}}));
+  };
+  const auto viewActive = [&](View *view, bool active) {
+    result(session.submit(QStringLiteral("set_view_active"),
+                          {{"tabId", view->tabId()}, {"documentId", view->documentId()}, {"active", active}}));
+  };
+  const auto repaint = [&](View *view) {
+    result(session.submit(QStringLiteral("repaint"), {{"tabId", view->tabId()}, {"documentId", view->documentId()}}));
+  };
+  // Tab order: a, b, c, d.
+  View *a = open("a", true), *b = open("b", false), *c = open("c", false), *d = open("d", false);
+  CHECK(titled(a, "a:visible") && titled(b, "b:hidden") && titled(c, "c:hidden") && titled(d, "d:hidden"));
+  activate(b);
+  CHECK(titled(b, "b:visible") && titled(a, "a:hidden"));
+
+  sleep(a);
+  activate(c);
+  CHECK(titled(c, "c:visible") && titled(b, "b:hidden"));
+  repaint(c);  // refused ("tab-busy") for a tab that is not presented
+  std::cout << "PASS a tab after a slept one is selected and shown" << std::endl;
+
+  viewActive(a, false);
+  View *e = open("e", false);
+  CHECK(titled(e, "e:hidden") && titled(c, "c:visible"));
+  std::cout << "PASS a slept tab is told it is inactive and stays asleep" << std::endl;
+
+  sleep(b);
+  activate(b);  // wakes it, with another slept tab before it
+  CHECK(titled(b, "b:visible") && titled(c, "c:hidden"));
+  repaint(b);
+  std::cout << "PASS a slept tab wakes and is shown while another one sleeps" << std::endl;
+
+  activate(a);
+  activate(d);  // before the first one is awake
+  CHECK(titled(d, "d:visible") && titled(a, "a:hidden") && titled(b, "b:hidden"));
+  repaint(d);
+  std::cout << "PASS a tab left while it wakes does not stay on screen" << std::endl;
+
+  sleep(a);
+  result(d->close());
+  CHECK(titled(e, "e:visible"));
+  repaint(e);
+  std::cout << "PASS closing the selected tab shows the next one while a tab sleeps" << std::endl;
+  result(session.shutdown());
+  session.stopHost(10000);
+  return 0;
+}
+
 int runTabMove(GeckoSession &session, PageServer &pages, const QString &hostLog) {
   CHECK(session.supportsMultiWindow() && session.supportsTabMove());
   const QString w1 = session.primaryWindowId();
@@ -1730,7 +1813,8 @@ int main(int argc, char *argv[]) {
   config.logFile = base + QStringLiteral("/host-output.log");
   // --tab-move: several windows and move_tab (M3-B8 Phase 1c).
   const bool tabMove = app.arguments().contains(QStringLiteral("--tab-move"));
-  config.multiWindow = tabMove;
+  const bool sleepingTabs = app.arguments().contains(QStringLiteral("--sleeping-tab-switch"));
+  config.multiWindow = tabMove || sleepingTabs;
   config.tabMove = tabMove;
   QString error;
   if (!session.start(config, &error)) std::cout << error.toStdString() << std::endl;
@@ -1755,6 +1839,7 @@ int main(int argc, char *argv[]) {
   CHECK(architecture.value("displays").toArray() == QJsonArray{display});
   CHECK(architecture.value("firstBrowserDocument").toString() == display);
   std::cout << "PASS windowless session controller; browsers in the one display window" << std::endl;
+  if (sleepingTabs) return runSleepingTabSwitch(session, pages);
   if (tabMove) {
     const int status = runTabMove(session, pages, config.logFile);
     CHECK(metadata(runtime.greDirectory) == runtimeBefore);
