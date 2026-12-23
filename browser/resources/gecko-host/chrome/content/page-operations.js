@@ -19,6 +19,24 @@ const DngPageOperations = (() => {
       child: { esModuleURI: "chrome://dng/content/DaliNiraPageChild.sys.mjs",
         events: { DOMDocElementInserted: {}, resize: { capture: true, mozSystemGroup: true } } },
     });
+    // Every document, whatever its address: text can be typed in any frame.
+    const capture = { capture: true };
+    ChromeUtils.registerWindowActor("DaliNiraTypedText", {
+      safeForUntrustedWebProcess: true, allFrames: true, includeChrome: false, messageManagerGroups: ["browsers"],
+      child: { esModuleURI: "chrome://dng/content/DaliNiraTypedTextChild.sys.mjs",
+        events: { keydown: capture, beforeinput: capture, input: capture, paste: capture, drop: capture } },
+    });
+  }
+  // Whether text the user typed is still in the page or one of its frames.
+  // A frame that cannot answer fails the whole question: not known.
+  async function typedTextLeft(top) {
+    const frames = top.browsingContext.getAllBrowsingContextsInSubtree().map(bc => bc.currentWindowGlobal);
+    const answers = await Promise.all(frames.filter(Boolean).map(frame =>
+      frame.getActor("DaliNiraTypedText").sendQuery("TypedText:Left").catch(error => {
+        if (frame.isCurrentGlobal) throw error;
+        return false;  // that document is gone, and its text with it
+      })));
+    return answers.includes(true);
   }
   function configureAudio(t, bootstrap) {
     const { configuration } = ChromeUtils.importESModule("chrome://dng/content/DaliNiraAudio.sys.mjs");
@@ -103,6 +121,7 @@ const DngPageOperations = (() => {
       test ? { documentId: msg.documentId, case: msg.case } : { documentId: msg.documentId, operation: msg.operation,
         ...(translation || audio || reader ? { arguments: msg.arguments } : {}),
         ...(localMediaUrl ? { localMediaUrl } : {}) });
+    if (msg.operation === "unsaved-input" && result?.value === false) result.value = await typedTextLeft(wg);
     if (!current()) throw new Error("stale-document");
     if (test) return { ready: result?.ready === true, opaqueDirty: result?.opaqueDirty === true,
       ...(result?.facts ? { facts: result.facts } : {}) };

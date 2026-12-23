@@ -17,6 +17,9 @@ All notable release-facing changes to DaliNira Browser are documented here.
 
 ### Fixed
 
+- Large sites such as YouTube, GitHub, Reddit and Facebook now go to full sleep. A page that listens for closing is asked quietly, without a window; it stays awake if it objects or does not answer. Tabs with unsaved text, media, an open prompt and pinned tabs stay protected.
+- A tab that cannot sleep is no longer asked every second: the wait grows, and starts over when you use the tab.
+- Full sleep and the tab archive no longer miss unsent text in rich text editors, page components, code editors, embedded frames and forms that track their own changes.
 - DaliNira no longer sometimes crashes at the very end of closing.
 - The engine no longer crashes while DaliNira closes when it needs more than a few seconds to finish.
 - Tabs opened after a fully slept tab no longer stay black.

@@ -184,6 +184,63 @@ class PageServer : public QTcpServer {
             socket->disconnectFromHost();
             return;
           }
+          // Automatic sleep: /listens hears beforeunload and does not object,
+          // /hangs does not come back from it for a while, /captcha has a
+          // hidden field that only its own script filled.
+          if (url.path() == QLatin1String("/listens") || url.path() == QLatin1String("/hangs") ||
+              url.path() == QLatin1String("/captcha")) {
+            const QByteArray page = "<!doctype html><meta charset=utf-8><title>" + name.toUtf8() + "</title><input id=f>" +
+                (url.path() == QLatin1String("/captcha")
+                     ? QByteArray("<div style='display:none'><textarea name=g-recaptcha-response id=g-recaptcha-response></textarea></div>"
+                                  "<textarea id=note></textarea><script>"
+                                  "document.getElementById('g-recaptcha-response').value='x'.repeat(2000);"
+                                  "if(document.title==='Written')note.value='text';</script>")
+                     : QByteArray("<script>addEventListener('beforeunload',()=>{") +
+                           (url.path() == QLatin1String("/hangs") ? "const end=Date.now()+4000;while(Date.now()<end);" : "") +
+                           "});const name=document.title;f.addEventListener('input',()=>{document.title=name+':'+f.value});f.focus()</script>");
+            socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: " +
+                          QByteArray::number(page.size()) + "\r\n\r\n" + page);
+            socket->disconnectFromHost();
+            return;
+          }
+          // Editors that keep no draft; the title says what they hold.
+          if (url.path() == QLatin1String("/editor")) {
+            // Takes the key itself, as large editors do: no input event.
+            const QByteArray rich = "ed.contentEditable=true;ed.addEventListener('beforeinput',e=>{e.preventDefault();"
+                                    "ed.textContent+=e.data;show(ed.textContent);after()});ed.focus();getSelection().collapse(ed,0);";
+            const QByteArray shadow = "const host=document.body.appendChild(document.createElement('div'));"
+                                      "const root=host.attachShadow({mode:'closed'});let ed=root.appendChild(document.createElement('div'));";
+            QByteArray script;
+            if (name == QLatin1String("Rich")) script = shadow + "const after=()=>{};" + rich;
+            if (name == QLatin1String("Sent")) script = shadow + "const after=()=>setTimeout(()=>{ed.textContent='';show('sent')},50);" + rich;
+            if (name == QLatin1String("Moved"))
+              script = shadow + "const after=()=>{const next=ed.cloneNode(true);ed.replaceWith(next)};" + rich;
+            if (name == QLatin1String("Shadow"))
+              script = shadow + "const f=ed.appendChild(document.createElement('textarea'));f.addEventListener('input',()=>show(f.value));f.focus();";
+            if (name == QLatin1String("Synced"))  // the page keeps the default value equal to the text
+              script = "const f=document.body.appendChild(document.createElement('textarea'));"
+                       "f.addEventListener('input',()=>{f.defaultValue=f.value;show(f.value)});f.focus();";
+            if (name == QLatin1String("Code"))  // the text is taken out of the field and drawn elsewhere
+              script = "document.body.innerHTML='<div class=CodeMirror><textarea></textarea><pre></pre></div>';"
+                       "const f=document.querySelector('textarea'),t=document.querySelector('pre');"
+                       "f.addEventListener('input',()=>{t.textContent+=f.value;f.value='';show(t.textContent)});f.focus();";
+            if (name == QLatin1String("Frame"))  // a comment form of its own origin, closed to the page around it
+              script = "const i=document.createElement('iframe');i.sandbox='allow-scripts';i.src='/editor?name=Inner';"
+                       "addEventListener('message',e=>{if(e.data==='ready')i.focus();else show(e.data)});document.body.append(i);";
+            if (name == QLatin1String("Inner"))
+              script = "const f=document.body.appendChild(document.createElement('input'));"
+                       "f.addEventListener('input',()=>parent.postMessage(f.value,'*'));f.focus();parent.postMessage('ready','*');";
+            if (name == QLatin1String("Site"))  // nobody typed any of this
+              script = shadow + "ed.contentEditable=true;ed.textContent='sample';"
+                       "root.appendChild(document.createElement('textarea')).value='sample';"
+                       "const i=document.createElement('iframe');i.src='data:text/html,<input value=a>';document.body.append(i);";
+            const QByteArray page = "<!doctype html><meta charset=utf-8><title>" + name.toUtf8() + "</title><body><script>"
+                "const name=document.title,show=text=>{document.title=name+':'+text};" + script + "</script>";
+            socket->write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: " +
+                          QByteArray::number(page.size()) + "\r\n\r\n" + page);
+            socket->disconnectFromHost();
+            return;
+          }
           // /shown: the title says whether the page is on screen ("NAME:visible").
           if (url.path() == QLatin1String("/shown")) {
             const QByteArray page = "<!doctype html><meta charset=utf-8><title>shown</title><h1>shown</h1><script>"
@@ -300,6 +357,126 @@ int runSleepingTabSwitch(GeckoSession &session, PageServer &pages) {
   repaint(e);
   std::cout << "PASS closing the selected tab shows the next one while a tab sleeps" << std::endl;
   result(session.shutdown());
+  session.stopHost(10000);
+  return 0;
+}
+
+// Automatic full sleep of pages that listen for beforeunload: the page is
+// asked as Firefox asks before it unloads a tab, without a window. Only a page
+// that objects, or does not answer, stays; typed text is never lost.
+int runAutomaticSleep(GeckoSession &session, PageServer &pages) {
+  View *front = session.view(session.activeTabId());
+  int dialogs = 0, serial = 0;
+  const auto open = [&](const char *path, const char *name, bool inFront = false) {
+    View *view = session.view(result(session.createView(pages.url(QStringLiteral("127.0.0.1"), QString::fromLatin1(path),
+                                                                  QString::fromLatin1(name)), inFront)).value("tabId").toString());
+    CHECK(view);
+    QObject::connect(view, &View::dialogStateChanged, view, [&dialogs](bool shown) { dialogs += shown; });
+    loaded(view, QString::fromLatin1(name));
+    return view;
+  };
+  const auto activate = [&](View *view) { result(session.submit(QStringLiteral("activate_tab"), {{"tabId", view->tabId()}})); };
+  // Real input in the page: the user has used it. False when the host has no
+  // test hooks (a release build's package) and cannot type.
+  const auto typeInto = [&](const auto &self, View *view, const char *title, int attempts) -> bool {
+    activate(view);
+    auto *key = session.submit(QStringLiteral("test_key"), {{"tabId", view->tabId()}, {"key", "x"}, {"code", "KeyX"}, {"modifiers", QJsonArray{}}});
+    CHECK(key && waitUntil([&] { return key->isFinished(); }));
+    const bool typed = key->status() == QLatin1String("completed");
+    const bool arrived = !typed || waitUntil([&] { return view->title() == QLatin1String(title); }, attempts > 1 ? 1000 : 5000);
+    if (!arrived && attempts > 1) return self(self, view, title, attempts - 1);
+    if (!arrived) {
+      std::cout << "expected " << title << ", the page says " << view->title().toStdString() << std::endl;
+      CHECK(!"the key did not reach the page");
+    }
+    activate(front);
+    return typed;
+  };
+  const auto type = [&](View *view, const char *title) {
+    // The frame gets the focus a moment after its tab.
+    return typeInto(typeInto, view, title, QByteArray(title).startsWith("Frame") ? 5 : 1);
+  };
+  const auto sleep = [&](View *view, const char *status) {
+    CHECK(waitUntil([&] { return !view->isLoading(); }));
+    return result(session.submit(QStringLiteral("set_lifecycle"),
+                                 {{"tabId", view->tabId()}, {"documentId", view->documentId()}, {"serial", ++serial},
+                                  {"state", "discarded"}, {"manual", false}, {"discard", false}}, 8000),
+                  QString::fromLatin1(status)).value("code").toString();
+  };
+  const auto asleep = [](View *view) { return view->snapshot().value("tabLifecycle") == QLatin1String("discarded"); };
+  result(front->load(pages.url(QStringLiteral("127.0.0.1"), QStringLiteral("/page"), QStringLiteral("Front"))));
+  loaded(front, QStringLiteral("Front"));
+
+  View *listens = open("/listens", "Listens");
+  CHECK(waitUntil([&] { return listens->hasBeforeUnload(); }));
+  sleep(listens, "completed");
+  CHECK(waitUntil([&] { return asleep(listens); }));
+  View *unused = open("/dirty", "Unused");  // objects, but nobody used it: Gecko's own rule
+  CHECK(waitUntil([&] { return unused->hasBeforeUnload(); }));
+  sleep(unused, "completed");
+  std::cout << "PASS a page that does not object sleeps" << std::endl;
+
+  const auto unsaved = [&](View *view) {
+    return result(session.submit(QStringLiteral("page_operation"), {{"tabId", view->tabId()}, {"documentId", view->documentId()},
+                                                                   {"operation", "unsaved-input"}}))
+        .value("data").toObject().value("value");
+  };
+  View *captcha = open("/captcha", "Captcha"), *written = open("/captcha", "Written");
+  CHECK(unsaved(captcha) == QJsonValue(false) && unsaved(written) == QJsonValue(true));
+  sleep(captcha, "completed");
+  CHECK(sleep(written, "rejected") == QLatin1String("tab-busy"));
+  std::cout << "PASS a hidden CAPTCHA answer is not the user's text; other fields still count" << std::endl;
+
+  View *hangs = open("/hangs", "Hangs");
+  CHECK(sleep(hangs, "rejected") == QLatin1String("unload-no-answer"));
+  CHECK(!asleep(hangs) && hangs->title() == QStringLiteral("Hangs"));
+  std::cout << "PASS a page that does not answer stays" << std::endl;
+
+  sleep(open("/editor", "Site"), "completed");
+  std::cout << "PASS text that only the site wrote does not keep a page" << std::endl;
+
+  View *objects = open("/dirty", "Objects");
+  if (!type(objects, "Objects:activated")) {
+    std::cout << "UNTESTED a page that objects after use: this host package has no test hooks" << std::endl;
+    CHECK(dialogs == 0);
+    session.stopHost(10000);
+    return 0;
+  }
+  const QString document = objects->documentId();
+  CHECK(sleep(objects, "rejected") == QLatin1String("unload-refused"));
+  CHECK(!asleep(objects) && objects->documentId() == document && objects->title() == QStringLiteral("Objects:activated"));
+  std::cout << "PASS a page that objects stays, with its text" << std::endl;
+
+  View *typed = open("/listens", "Typed", true);
+  CHECK(type(typed, "Typed:x"));
+  CHECK(sleep(typed, "rejected") == QLatin1String("tab-busy"));
+  CHECK(!asleep(typed) && typed->title() == QStringLiteral("Typed:x"));
+  std::cout << "PASS typed text keeps a page that does not object" << std::endl;
+
+  // The same in every kind of editor; none of these pages keeps a draft.
+  int lost = 0;
+  for (const char *kind : {"Rich", "Moved", "Shadow", "Synced", "Code", "Frame"}) {
+    View *editor = open("/editor", kind, true);
+    const QByteArray title = QByteArray(kind) + ":x";
+    CHECK(type(editor, title.constData()));
+    const QString document = editor->documentId();
+    CHECK(waitUntil([&] { return !editor->isLoading(); }));
+    auto *request = session.submit(QStringLiteral("set_lifecycle"),
+                                   {{"tabId", editor->tabId()}, {"documentId", document}, {"serial", ++serial},
+                                    {"state", "discarded"}, {"manual", false}, {"discard", false}}, 8000);
+    CHECK(request && waitUntil([&] { return request->isFinished(); }, 10000));
+    const bool kept = request->status() == QLatin1String("rejected") && !asleep(editor) && editor->documentId() == document;
+    lost += !kept;
+    std::cout << (kept ? "PASS" : "LOST") << " typed text, " << kind << std::endl;
+  }
+  CHECK(lost == 0);
+  View *sent = open("/editor", "Sent", true);
+  CHECK(type(sent, "Sent:sent"));
+  sleep(sent, "completed");
+  std::cout << "PASS an editor that was sent and is empty again does not keep a page" << std::endl;
+
+  CHECK(dialogs == 0 && session.activeTabId() == front->tabId());
+  std::cout << "PASS no window was shown" << std::endl;
   session.stopHost(10000);
   return 0;
 }
@@ -1814,7 +1991,8 @@ int main(int argc, char *argv[]) {
   // --tab-move: several windows and move_tab (M3-B8 Phase 1c).
   const bool tabMove = app.arguments().contains(QStringLiteral("--tab-move"));
   const bool sleepingTabs = app.arguments().contains(QStringLiteral("--sleeping-tab-switch"));
-  config.multiWindow = tabMove || sleepingTabs;
+  const bool automaticSleep = app.arguments().contains(QStringLiteral("--automatic-sleep"));
+  config.multiWindow = tabMove || sleepingTabs || automaticSleep;
   config.tabMove = tabMove;
   QString error;
   if (!session.start(config, &error)) std::cout << error.toStdString() << std::endl;
@@ -1840,6 +2018,7 @@ int main(int argc, char *argv[]) {
   CHECK(architecture.value("firstBrowserDocument").toString() == display);
   std::cout << "PASS windowless session controller; browsers in the one display window" << std::endl;
   if (sleepingTabs) return runSleepingTabSwitch(session, pages);
+  if (automaticSleep) return runAutomaticSleep(session, pages);
   if (tabMove) {
     const int status = runTabMove(session, pages, config.logFile);
     CHECK(metadata(runtime.greDirectory) == runtimeBefore);

@@ -1043,7 +1043,7 @@ const DngTabs = (() => {
       if (DngKeys.testInput && msg.type === "set_lifecycle") dump("DNG-LIFECYCLE-REFUSED " + e + " " + e.stack + "\n");
       DngIpc.send("error", { ...response, code: ["invalid-protocol", "invalid-argument", "unknown-command",
         "invalid-tab-id", "unknown-tab", "url-rejected", "tab-limit", "no-history", "beforeunload-confirmation-required",
-        "beforeunload-navigation-blocked", "stale-document", "recovery-required", "not-crashed", "unload-refused",
+        "beforeunload-navigation-blocked", "stale-document", "recovery-required", "not-crashed", "unload-refused", "unload-no-answer",
         "unknown-permission", "unknown-network-request", 
         "unknown-window", "duplicate-window", "window-limit", "last-window", "window-open-failed", "window-close-failed",
         "same-window", "tab-busy", "permission-pending", "move-unsupported", "move-failed",

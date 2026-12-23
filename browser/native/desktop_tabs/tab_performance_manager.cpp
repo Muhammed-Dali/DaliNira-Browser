@@ -1,5 +1,6 @@
 #include "tab_performance_manager.h"
 
+#include <QLoggingCategory>
 #include <QPointer>
 #include <QSettings>
 #include <QTimer>
@@ -9,7 +10,18 @@
 #include <limits>
 #include <optional>
 
+// Why a tab does not sleep, without addresses or page contents. Off unless
+// QT_LOGGING_RULES="dalinira.tabsleep.info=true".
+Q_LOGGING_CATEGORY(lcTabSleep, "dalinira.tabsleep", QtWarningMsg)
+
 namespace dalinira {
+
+namespace {
+QString shortId(const TabManager::TabId &id) { return id.toString(QUuid::Id128).left(8); }
+const char *stateName(TabLifecycleState state) {
+  return state == TabLifecycleState::Discarded ? "full" : state == TabLifecycleState::Frozen ? "light" : "awake";
+}
+}  // namespace
 
 TabPerformanceManager::TabPerformanceManager(TabManager *tabManager, QObject *parent)
     : QObject(parent),
@@ -340,7 +352,7 @@ bool TabPerformanceManager::canFreeze(TabManager::TabId id) const {
   if (!isLifecycleEligible(record) || record->lifecycle->isLoading()) {
     return false;
   }
-  if (!engineSupportsState(id, TabLifecycleState::Frozen) || refusalBackoffRemainingMs(id, now) > 0) {
+  if (!engineSupportsState(id, TabLifecycleState::Frozen) || refusalBackoffRemainingMs(lightSleepRefusals_, id, now) > 0) {
     return false;
   }
 
@@ -397,7 +409,7 @@ bool TabPerformanceManager::canDiscard(TabManager::TabId id) const {
     return false;
   }
   if (!engineSupportsState(id, TabLifecycleState::Discarded) ||
-      refusalBackoffRemainingMs(id, currentMonotonicMs()) > 0) {
+      refusalBackoffRemainingMs(fullSleepRefusals_, id, currentMonotonicMs()) > 0) {
     return false;
   }
 
@@ -518,7 +530,8 @@ void TabPerformanceManager::armTransitionTimeout(TabManager::TabId id, quint64 s
       if (!self) return;
       if (target == TabLifecycleState::Discarded && page && page->requiresKnownUnsavedInputForDiscard())
         self->unsavedInputChecks_.insert(id, UnsavedInputCheck::Unknown);
-      self->noteEngineRefusal(id);
+      qCInfo(lcTabSleep) << shortId(id) << "no answer" << stateName(target);
+      self->noteRefusal(id, target);
       emit self->tabLifecycleTransitionFailed(id, target);
       if (self) self->scheduleNextDeadlineCheck();
   });
@@ -542,12 +555,14 @@ void TabPerformanceManager::finishTransition(TabManager::TabId id, quint64 seria
   if (!record || !transition.page || record->lifecycle != transition.page || it == metadataMap_.end()) return;
   if (!reached || transition.page->lifecycleState() != transition.target) {
     QPointer<TabPerformanceManager> guard(this);
-    noteEngineRefusal(id);
+    noteRefusal(id, transition.target, transition.page->lifecycleRefusal());
     emit tabLifecycleTransitionFailed(id, transition.target);
     if (guard) guard->scheduleNextDeadlineCheck();
     return;
   }
-  lifecycleRetryAfterMs_.remove(id);
+  // Light sleep says nothing about full sleep: that one keeps its own wait.
+  if (transition.target == TabLifecycleState::Frozen) lightSleepRefusals_.remove(id);
+  else forgetRefusals(id);
   const int64_t now = currentMonotonicMs();
   it->lifecycleState = transition.target;
   it->frozenByDaliNira = transition.target == TabLifecycleState::Frozen;
@@ -575,6 +590,7 @@ void TabPerformanceManager::finishTransition(TabManager::TabId id, quint64 seria
       break;
   }
   if (!guard || !metadataMap_.contains(id)) return;
+  qCInfo(lcTabSleep) << shortId(id) << "now" << stateName(transition.target);
   emit tabLifecycleStateChanged(id, transition.target);
   if (!guard) return;
   // A completion signal may close the tab; do not retain a QHash iterator
@@ -647,6 +663,8 @@ void TabPerformanceManager::requestUnsavedInputCheck(TabManager::TabId id, std::
     self->unsavedInputChecks_.insert(id, !dirty.has_value() && requireKnown ? UnsavedInputCheck::Unknown : UnsavedInputCheck::Checked);
     if (dirty.has_value()) self->unsavedInputAnswers_.insert(id, *dirty);
     else self->unsavedInputAnswers_.remove(id);
+    if (!dirty.has_value() && requireKnown) self->noteRefusal(id, TabLifecycleState::Discarded);
+    qCInfo(lcTabSleep) << shortId(id) << "typed text:" << (dirty.has_value() ? (*dirty ? "yes" : "no") : "unknown");
     // No answer (engine could not run the check): nothing detected, and
     // nothing is invented either.
     self->setTabFormDirty(id, dirty.value_or(false));
@@ -708,6 +726,36 @@ QList<TabManager::TabId> TabPerformanceManager::sleepingTabs() const {
     if (it->lifecycleState == TabLifecycleState::Discarded) result.append(it.key());
   }
   return result;
+}
+
+SleepSummary TabPerformanceManager::sleepSummary() const {
+  SleepSummary summary;
+  for (auto it = metadataMap_.cbegin(); it != metadataMap_.cend(); ++it) {
+    const TabManager::TabId id = it.key();
+    if (it->lifecycleState == TabLifecycleState::Discarded) {
+      ++summary.full;
+      continue;
+    }
+    if (it->lifecycleState == TabLifecycleState::Frozen) ++summary.light;
+    const TabManager::TabRecord *record = tabManager_ ? tabManager_->record(id) : nullptr;
+    if (!automaticLifecycleEnabled() || it->visible || !isLifecycleEligible(record)) continue;
+    const ProtectedReasons reasons = protectedReasons(id);
+    const auto protectedBy = [&reasons](ProtectedReasons some) { return (reasons & some) != ProtectedReason::None; };
+    std::optional<SleepObstacle> obstacle;
+    if (protectedBy(ProtectedReason::RecentlyAudible | ProtectedReason::MediaPlayback | ProtectedReason::WebRTC |
+                    ProtectedReason::Camera | ProtectedReason::Microphone | ProtectedReason::ScreenCapture) ||
+        record->lifecycle->isMediaPlaying())
+      obstacle = SleepObstacle::Media;
+    else if (protectedBy(ProtectedReason::FormOrEditState)) obstacle = SleepObstacle::UnsavedInput;
+    else if (protectedBy(ProtectedReason::PageDialog)) obstacle = SleepObstacle::Prompt;
+    else if (protectedBy(ProtectedReason::BrowserDownload)) obstacle = SleepObstacle::Download;
+    else if (protectedBy(ProtectedReason::UserPinned)) obstacle = SleepObstacle::Pinned;
+    else if (protectedBy(ProtectedReason::UserAllowlisted)) obstacle = SleepObstacle::NeverSleepSite;
+    else if (const auto refusal = fullSleepRefusals_.constFind(id); refusal != fullSleepRefusals_.cend())
+      obstacle = refusal->code == QLatin1String("unload-refused") ? SleepObstacle::PageAsks : SleepObstacle::PageBusy;
+    if (obstacle) ++summary.obstacles[*obstacle];
+  }
+  return summary;
 }
 
 void TabPerformanceManager::setPermissionPromptActive(TabManager::TabId id, bool active) {
@@ -875,7 +923,10 @@ void TabPerformanceManager::setTabVisible(TabManager::TabId id, bool visible) {
     it->visible = visible;
     it->lastVisibleMonotonicMs = now;
     // On screen the user may type or submit: check again before the next sleep.
-    if (visible) resetUnsavedInputCheck(id);
+    if (visible) {
+      resetUnsavedInputCheck(id);
+      forgetRefusals(id);
+    }
     const TabManager::TabRecord *record = tabManager_ ? tabManager_->record(id) : nullptr;
     recomputeProtectedReasons(it.value(), record);
 
@@ -989,6 +1040,7 @@ void TabPerformanceManager::onTabActivated(TabManager::TabId id) {
 
   // Update target tab
   resetUnsavedInputCheck(id);
+  forgetRefusals(id);
   auto it = metadataMap_.find(id);
   if (it != metadataMap_.end()) {
     it->visible = true;
@@ -1053,7 +1105,7 @@ void TabPerformanceManager::onTabRemoved(TabManager::TabId id) {
   unsavedInputChecks_.remove(id);
   unsavedInputAnswers_.remove(id);
   unsavedInputRequestSerial_.remove(id);
-  lifecycleRetryAfterMs_.remove(id);
+  forgetRefusals(id);
 
   for (auto it = pageToIdMap_.begin(); it != pageToIdMap_.end();) {
     if (it.value() == id) {
@@ -1063,6 +1115,7 @@ void TabPerformanceManager::onTabRemoved(TabManager::TabId id) {
     }
   }
 
+  emit sleepSummaryChanged();
   scheduleNextDeadlineCheck();
 }
 
@@ -1205,6 +1258,7 @@ void TabPerformanceManager::onPageLoadStarted() {
   if (id.isNull()) return;
   cancelTransition(id, true);
   resetUnsavedInputCheck(id);
+  forgetRefusals(id);
 
   // Trusted native lifecycle reset: on new document navigation/reload, form dirty state is reset
   if (explicitFormDirty_.value(id, false)) {
@@ -1273,6 +1327,7 @@ void TabPerformanceManager::recomputeProtectedReasons(
   }
 
   if (oldReasons != reasons) {
+    qCInfo(lcTabSleep) << shortId(meta.tabId) << "protected" << Qt::hex << reasons.toInt();
     emit tabProtectionChanged(meta.tabId, reasons != ProtectedReason::None, reasons);
     emit tabMetadataChanged(meta.tabId, meta);
   }
@@ -1315,13 +1370,27 @@ bool TabPerformanceManager::engineSupportsState(TabManager::TabId id, TabLifecyc
   return record && record->lifecycle && record->lifecycle->supportsLifecycleState(state);
 }
 
-int64_t TabPerformanceManager::refusalBackoffRemainingMs(TabManager::TabId id, int64_t now) const {
-  const auto it = lifecycleRetryAfterMs_.constFind(id);
-  return it == lifecycleRetryAfterMs_.cend() ? 0 : std::max<int64_t>(0, it.value() - now);
+int64_t TabPerformanceManager::refusalBackoffRemainingMs(const Refusals &refusals, TabManager::TabId id, int64_t now) {
+  const auto it = refusals.constFind(id);
+  return it == refusals.cend() ? 0 : std::max<int64_t>(0, it->retryAtMs - now);
 }
 
-void TabPerformanceManager::noteEngineRefusal(TabManager::TabId id) {
-  lifecycleRetryAfterMs_.insert(id, currentMonotonicMs() + kMinimumDeadlineRetryMs);
+void TabPerformanceManager::noteRefusal(TabManager::TabId id, TabLifecycleState target, const QString &code) {
+  // A tab that did not wake keeps its state; only sleeping waits.
+  if (target == TabLifecycleState::Active) return;
+  Refusal &refusal = (target == TabLifecycleState::Frozen ? lightSleepRefusals_ : fullSleepRefusals_)[id];
+  int64_t waitMs = kMinimumDeadlineRetryMs;
+  for (int i = 0; i < refusal.count && waitMs < kMaximumRefusalRetryMs; ++i) waitMs *= kRefusalBackoffFactor;
+  waitMs = std::min<int64_t>(waitMs, kMaximumRefusalRetryMs);
+  ++refusal.count;
+  refusal.retryAtMs = currentMonotonicMs() + waitMs;
+  refusal.code = code;
+  qCInfo(lcTabSleep) << shortId(id) << "refused" << stateName(target) << code << "- again in" << waitMs << "ms";
+}
+
+void TabPerformanceManager::forgetRefusals(TabManager::TabId id) {
+  lightSleepRefusals_.remove(id);
+  fullSleepRefusals_.remove(id);
 }
 
 int TabPerformanceManager::scheduledDeadlineDelayMs() const {
@@ -1358,25 +1427,20 @@ void TabPerformanceManager::scheduleNextDeadlineCheck() {
     // reschedules); a loading page is retried at a bounded interval instead
     // of spinning the event loop; otherwise it is dispatched at once, to
     // check the page or to act.
-    const auto stage = [&](int64_t remainingMs, bool ready) {
+    const auto stage = [&](int64_t remainingMs, const Refusals &refusals, bool ready) {
+      remainingMs = std::max(remainingMs, refusalBackoffRemainingMs(refusals, id, now));
       if (remainingMs > 0) consider(remainingMs);
       else if (check == UnsavedInputCheck::Pending) return;
       else if (loading) consider(kMinimumDeadlineRetryMs);
       else if (check == UnsavedInputCheck::NotChecked || ready) consider(kReadyDeadlineDispatchMs);
     };
 
-    // A refused transition is retried once its backoff has passed.
-    if (const int64_t retryMs = refusalBackoffRemainingMs(id, now); retryMs > 0) {
-      consider(retryMs);
-      continue;
-    }
-
     // 1. Light sleep (Frozen)
     if (meta.lifecycleState == TabLifecycleState::Active && !meta.recentlyAudible &&
         lightSleepBlockingReasons(id) == ProtectedReason::None &&
         engineSupportsState(id, TabLifecycleState::Frozen) &&
         isAggressiveStatePermitted(id, TabLifecycleState::Frozen)) {
-      stage(lightSleepDelayMs - elapsed, canFreeze(id));
+      stage(lightSleepDelayMs - elapsed, lightSleepRefusals_, canFreeze(id));
     }
 
     // 2. Full sleep (Discarded)
@@ -1385,7 +1449,7 @@ void TabPerformanceManager::scheduleNextDeadlineCheck() {
         isAggressiveStatePermitted(id, TabLifecycleState::Discarded) &&
         (discardRequirement_ != DiscardPolicyRequirement::IdleAndMemoryPressure ||
          pressure != MemoryPressureLevel::Normal)) {
-      stage(fullDelayMs - elapsed, canDiscard(id));
+      stage(fullDelayMs - elapsed, fullSleepRefusals_, check == UnsavedInputCheck::Unknown || canDiscard(id));
     }
   }
 
@@ -1447,8 +1511,10 @@ void TabPerformanceManager::onDeadlineTimeout() {
       if (it == metadataMap_.cend() || it->tabKind != TabManager::TabKind::Web || it->visible ||
           it->lifecycleState == TabLifecycleState::Discarded || it->elapsedSinceLastUseMs(now) < fullDelayMs ||
           !engineSupportsState(id, TabLifecycleState::Discarded) ||
-          !isAggressiveStatePermitted(id, TabLifecycleState::Discarded))
+          !isAggressiveStatePermitted(id, TabLifecycleState::Discarded) ||
+          refusalBackoffRemainingMs(fullSleepRefusals_, id, now) > 0)
         continue;
+      if (unsavedInputChecks_.value(id) == UnsavedInputCheck::Unknown) requestUnsavedInputCheck(id);
       if (checkFirst(id)) continue;
       if (canDiscard(id)) discardCandidates.append(id);
     }

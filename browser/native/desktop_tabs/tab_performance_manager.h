@@ -5,6 +5,7 @@
 #include <QFlags>
 #include <QHash>
 #include <QList>
+#include <QMap>
 #include <QObject>
 #include <QPointer>
 #include <QStringList>
@@ -69,6 +70,15 @@ enum class PerformancePolicyMode {
   MemorySaver,        ///< Aggressive: shorter timeout, full sleep at the timeout; at once under memory pressure
   MaximumPerformance, ///< Legacy (not offered in Settings): like Balanced with a longer timeout
   Off                 ///< No automatic light or full sleep; manual sleep still works
+};
+
+/// What keeps a background tab from sleeping by itself (Settings shows it).
+enum class SleepObstacle { Media, UnsavedInput, PageAsks, Prompt, Download, Pinned, NeverSleepSite, PageBusy };
+
+struct SleepSummary {
+  int light = 0;  ///< Frozen
+  int full = 0;   ///< Discarded
+  QMap<SleepObstacle, int> obstacles;  ///< Tabs per reason; empty with sleeping off
 };
 
 /**
@@ -141,6 +151,10 @@ class TabPerformanceManager : public QObject {
   static constexpr int kMaxDiscardPerEvaluation = 2;                           // Rate limiting burst max
   static constexpr int kReadyDeadlineDispatchMs = 1;
   static constexpr int kMinimumDeadlineRetryMs = 1000;
+  // A refused tab is asked again after 1 s, then four times longer after each
+  // further refusal, up to 10 minutes. Using the tab starts over.
+  static constexpr int kRefusalBackoffFactor = 4;
+  static constexpr int kMaximumRefusalRetryMs = 10 * 60 * 1000;
 
   explicit TabPerformanceManager(TabManager *tabManager, QObject *parent = nullptr);
   ~TabPerformanceManager() override;
@@ -223,6 +237,7 @@ class TabPerformanceManager : public QObject {
   // unsaved forms) are left awake. Returns how many requests were accepted.
   int sleepOtherTabs(QObject *ownerWindow, TabManager::TabId keep);
   QList<TabManager::TabId> sleepingTabs() const;
+  SleepSummary sleepSummary() const;
 
   bool isTabFrozen(TabManager::TabId id) const;
   bool isTabDiscarded(TabManager::TabId id) const;
@@ -276,6 +291,8 @@ class TabPerformanceManager : public QObject {
   void policyModeChanged(dalinira::PerformancePolicyMode mode);
   void discardEnabledChanged(bool enabled);
   void sleepSettingsChanged();
+  // sleepSummary() may answer differently now.
+  void sleepSummaryChanged();
 
  public slots:
   void onTabRegistered(TabManager::TabId id, TabManager::TabKind kind);
@@ -334,10 +351,17 @@ class TabPerformanceManager : public QObject {
   // The tab's engine has a mechanism for `state`; the policy neither offers
   // nor attempts a state it lacks (Gecko has none today).
   bool engineSupportsState(TabManager::TabId id, TabLifecycleState state) const;
-  // A transition the engine refused is retried after kMinimumDeadlineRetryMs,
-  // not on every 1 ms dispatch while the tab stays due.
-  int64_t refusalBackoffRemainingMs(TabManager::TabId id, int64_t now) const;
-  void noteEngineRefusal(TabManager::TabId id);
+  // A refused stage waits (kRefusalBackoffFactor); each stage on its own, so
+  // that a tab that refuses full sleep still sleeps lightly.
+  struct Refusal {
+    int count = 0;
+    int64_t retryAtMs = 0;
+    QString code;
+  };
+  using Refusals = QHash<TabManager::TabId, Refusal>;
+  static int64_t refusalBackoffRemainingMs(const Refusals &refusals, TabManager::TabId id, int64_t now);
+  void noteRefusal(TabManager::TabId id, TabLifecycleState target, const QString &code = {});
+  void forgetRefusals(TabManager::TabId id);
   void scheduleNextDeadlineCheck();
 
   TabManager *tabManager_ = nullptr;
@@ -365,7 +389,8 @@ class TabPerformanceManager : public QObject {
   QHash<TabManager::TabId, bool> explicitFormDirty_;
   QHash<TabManager::TabId, bool> explicitPermissionPrompt_;
   QHash<TabManager::TabId, bool> explicitPageDialog_;
-  QHash<TabManager::TabId, int64_t> lifecycleRetryAfterMs_;
+  Refusals lightSleepRefusals_;
+  Refusals fullSleepRefusals_;
 };
 
 } // namespace dalinira

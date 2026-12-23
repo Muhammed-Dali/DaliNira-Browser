@@ -9,6 +9,7 @@
 #include <QTemporaryDir>
 #include <QProcess>
 #include <QThread>
+#include <QTimer>
 #include <QWidget>
 #include <cassert>
 #include <iostream>
@@ -56,6 +57,15 @@ class FakeEngineView final : public dalinira::engine::EngineView {
       ++frozenRefusals;
       return false;
     }
+    if (state == TabLifecycleState::Discarded && refuseDiscarded) {
+      // A frozen page wakes to be asked, as in the real engine.
+      ++discardRequests;
+      if (state_ == TabLifecycleState::Frozen) {
+        state_ = TabLifecycleState::Active;
+        QTimer::singleShot(0, this, [this] { emit lifecycleStateChanged(state_); });  // after the reply
+      }
+      return false;
+    }
     if (state != TabLifecycleState::Active && active_) return false;
     if (state == state_) return true;
     if (state_ == TabLifecycleState::Discarded && state == TabLifecycleState::Active) ++restores;
@@ -66,6 +76,8 @@ class FakeEngineView final : public dalinira::engine::EngineView {
     return true;
   }
   bool isAudible() const override { return audible; }
+  bool isMediaPlaying() const override { return mediaPlaying; }
+  QString lifecycleRefusal() const override { return refusal; }
   struct PendingLifecycle {
     TabLifecycleState target;
     std::function<void(bool)> done;
@@ -138,6 +150,10 @@ class FakeEngineView final : public dalinira::engine::EngineView {
   bool refuseFrozen = false;  // supported, but refused for now (as while shown)
   int sleepRequests = 0;      // every Frozen/Discarded request, granted or not
   int frozenRefusals = 0;
+  bool refuseDiscarded = false;
+  int discardRequests = 0;
+  QString refusal;
+  bool mediaPlaying = false;
 
  private:
   QUrl url_;
@@ -879,6 +895,79 @@ int runPolicyChecks(int argc, char *argv[]) {
     assert(view->cancellations == 1 && failed == 1 && tabs.state(0) == TabLifecycleState::Active);
     view->complete(0, true);
     assert(tabs.state(0) == TabLifecycleState::Active && tabs.perf->metadata(tabs.ids[0]).discardCount == 0);
+    std::cout << "[PASS]" << std::endl;
+  }
+
+  {
+    std::cout << "[27] A page that refuses full sleep is asked ever more rarely, and sleeps lightly meanwhile..." << std::endl;
+    Tabs tabs;
+    tabs.perf->setPolicyMode(PerformancePolicyMode::MemorySaver);
+    tabs.perf->setSleepAfterMs(30);
+    tabs.add(QStringLiteral("https://objects.example/"));
+    tabs.add(QStringLiteral("https://active.example/"));
+    auto *view = tabs.views[0];
+    view->refuseDiscarded = true;
+    view->refusal = QStringLiteral("unload-refused");
+    tabs.activate(1);
+    pump(6500);  // asked at once, after 1 s and after 4 s more; not every second
+    assert(view->discardRequests == 3 && view->discards == 0);
+    assert(tabs.state(0) == TabLifecycleState::Frozen && "it still sleeps lightly");
+    assert(tabs.perf->sleepSummary().obstacles.value(dalinira::SleepObstacle::PageAsks) == 1);
+    // Used again: the wait starts over.
+    tabs.activate(0);
+    assert(tabs.perf->sleepSummary().obstacles.isEmpty());
+    tabs.activate(1);
+    pump(1500);
+    assert(view->discardRequests == 5);
+    // It no longer objects: the next question lets it sleep.
+    view->refuseDiscarded = false;
+    pump(4000);
+    assert(tabs.state(0) == TabLifecycleState::Discarded && tabs.perf->sleepSummary().obstacles.isEmpty());
+    std::cout << "[PASS]" << std::endl;
+  }
+
+  {
+    std::cout << "[28] A page that could not be checked for typed text is asked again later..." << std::endl;
+    Tabs tabs;
+    tabs.perf->setPolicyMode(PerformancePolicyMode::MemorySaver);
+    tabs.perf->setSleepAfterMs(30);
+    tabs.add(QStringLiteral("https://slow.example/"));
+    tabs.add(QStringLiteral("https://active.example/"));
+    tabs.views[0]->strictFormState = true;
+    tabs.views[0]->unknownInput = true;
+    tabs.activate(1);
+    pump(500);
+    assert(tabs.views[0]->unsavedInputChecks == 1 && tabs.views[0]->discards == 0);
+    tabs.views[0]->unknownInput = false;
+    pump(1000);
+    assert(tabs.state(0) == TabLifecycleState::Discarded);
+    std::cout << "[PASS]" << std::endl;
+  }
+
+  {
+    std::cout << "[29] What sleeps, and what keeps the others awake..." << std::endl;
+    using dalinira::SleepObstacle;
+    Tabs tabs;
+    tabs.perf->setPolicyMode(PerformancePolicyMode::Balanced);
+    tabs.perf->setSleepAfterMs(30);
+    for (const char *name : {"light", "full", "video", "typed", "pinned", "listed", "shown"})
+      tabs.add(QStringLiteral("https://%1.example/").arg(QString::fromLatin1(name)));
+    tabs.views[2]->mediaPlaying = true;
+    tabs.views[2]->refuseFrozen = true;
+    tabs.views[3]->unsavedInput = true;
+    tabs.perf->setTabPinned(tabs.ids[4], true);
+    tabs.perf->setSiteAllowlist({QStringLiteral("listed.example")});
+    tabs.activate(6);
+    pump(300);
+    assert(tabs.perf->sleepTab(tabs.ids[1]));
+    auto summary = tabs.perf->sleepSummary();
+    assert(summary.full == 1 && summary.light == 2);  // "light" and "typed"
+    assert(summary.obstacles.value(SleepObstacle::Media) == 1 && summary.obstacles.value(SleepObstacle::UnsavedInput) == 1);
+    assert(summary.obstacles.value(SleepObstacle::Pinned) == 1 && summary.obstacles.value(SleepObstacle::NeverSleepSite) == 1);
+    assert(summary.obstacles.size() == 4);
+    tabs.perf->setPolicyMode(PerformancePolicyMode::Off);  // nothing sleeps by itself: no reasons to give
+    summary = tabs.perf->sleepSummary();
+    assert(summary.full == 1 && summary.obstacles.isEmpty());
     std::cout << "[PASS]" << std::endl;
   }
 

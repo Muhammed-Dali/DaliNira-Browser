@@ -162,6 +162,17 @@ const DngLifecycle = (() => {
       !DngCore.hasPendingPermission(t) && principal?.isContentPrincipal &&
       (principal.schemeIs("http") || principal.schemeIs("https"));
   }
+  // Automatic sleep never shows a window: the page is asked as Firefox asks
+  // before it unloads a tab, and an objection keeps it. Gecko's own time limit
+  // would count silence as permission, so it is off and ours is used.
+  async function permitsUnload(browser) {
+    const wg = browser.browsingContext.currentWindowGlobal;
+    let permitted;
+    try { permitted = await bounded(wg.permitUnload("dontUnload", 0)); }
+    catch (e) { throw Error("unload-no-answer"); }
+    if (browser.browsingContext?.currentWindowGlobal !== wg) throw Error("stale-document");
+    if (permitted !== true) throw Error("unload-refused");
+  }
   async function discard(t, msg) {
     if (!discardEnabled || typeof msg.manual !== "boolean" || typeof msg.discard !== "boolean" ||
         (msg.discard && !msg.manual)) throw Error("invalid-argument");
@@ -177,8 +188,9 @@ const DngLifecycle = (() => {
     t.lifecycleBusy = true;
     try {
       if (browser.hasBeforeUnload) {
-        if (!msg.discard) throw Error("beforeunload-confirmation-required");
-        if (!(await bounded(browser.asyncPermitUnload("unload"))).permitUnload) throw Error("unload-refused");
+        if (!msg.manual) await permitsUnload(browser);
+        else if (!msg.discard) throw Error("beforeunload-confirmation-required");
+        else if (!(await bounded(browser.asyncPermitUnload("unload"))).permitUnload) throw Error("unload-refused");
         if (!current()) throw Error("stale-document");
       }
       const data = await bounded(DaliNiraSessionState.capture(browser));

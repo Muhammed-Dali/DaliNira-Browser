@@ -105,6 +105,9 @@ class EngineView : public QWidget {
   // An async engine must invalidate/supersede its pending request. A late
   // completion must not apply the cancelled state to a newly selected document.
   virtual void cancelLifecycleTransition() {}
+  // Why the last sleep request was refused: "unload-refused" (the page asks
+  // before it is left), another engine code, or empty.
+  virtual QString lifecycleRefusal() const { return {}; }
   virtual bool requiresKnownUnsavedInputForDiscard() const { return false; }
   // Whether setLifecycleState can reach `state` on this engine at all. It may
   // still refuse a supported state for the moment (e.g. while on screen).
@@ -119,6 +122,8 @@ class EngineView : public QWidget {
   virtual bool isAudible() const { return false; }
   // A modal page dialog (alert/confirm/prompt/beforeunload) is open.
   virtual bool hasOpenDialog() const { return false; }
+  // Audio or video plays now, silent video included.
+  virtual bool isMediaPlaying() const { return false; }
   // The page has audio or video that plays or is paused part-way, silent
   // video included. For the tab archive only: tab sleeping has its own rule.
   virtual bool hasMediaInUse() const { return false; }

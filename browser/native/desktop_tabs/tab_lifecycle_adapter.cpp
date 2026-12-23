@@ -48,6 +48,8 @@ class EngineViewLifecycleAdapter final : public TabLifecycleAdapter {
   bool isLoading() const override { return view_ && view_->isLoading(); }
   bool isAudible() const override { return view_ && view_->isAudible(); }
   bool hasOpenDialog() const override { return view_ && view_->hasOpenDialog(); }
+  bool isMediaPlaying() const override { return view_ && view_->isMediaPlaying(); }
+  QString lifecycleRefusal() const override { return view_ ? view_->lifecycleRefusal() : QString(); }
   QUrl url() const override { return view_ ? view_->url() : QUrl(); }
   qint64 rendererProcessId() const override { return view_ ? view_->contentProcessId() : 0; }
   void checkUnsavedInput(std::function<void(std::optional<bool>)> done) override {

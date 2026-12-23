@@ -1,10 +1,14 @@
 (function (document, canReadFrame = () => true) {
+  // reCAPTCHA and hCaptcha put their answer in a hidden text area on every page
+  // that loads them; nobody typed it.
+  const captchaAnswer = (el) =>
+    ['g-recaptcha-response', 'h-captcha-response'].includes(el.name) && !el.getClientRects().length;
   const changed = (doc) => {
     for (const el of doc.querySelectorAll('input, textarea, select')) {
       if (el.disabled) continue;
       const tag = el.tagName;
       if (tag === 'TEXTAREA') {
-        if (el.value !== el.defaultValue) return true;
+        if (el.value !== el.defaultValue && !captchaAnswer(el)) return true;
       } else if (tag === 'SELECT') {
         const options = el.options;
         if (el.multiple) {

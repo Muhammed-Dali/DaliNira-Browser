@@ -69,7 +69,7 @@ class GeckoEngineView : public EngineView {
   bool supportsAudioMute() const override;
   bool isAudioMuted() const override { return audioMuted_; }
   void setAudioMuted(bool muted) override;
-  bool isMediaPlaying() const;
+  bool isMediaPlaying() const override;
   void setInactiveMediaSuspended(bool suspended);
   bool requiresKnownUnsavedInputForDiscard() const override { return true; }
   TabLifecycleState lifecycleState() const override;
@@ -77,6 +77,7 @@ class GeckoEngineView : public EngineView {
   bool setLifecycleState(TabLifecycleState state) override { return lifecycleState() == state; }
   bool requestLifecycleState(TabLifecycleState state, std::function<void(bool)> done, bool userInitiated = false) override;
   void cancelLifecycleTransition() override;
+  QString lifecycleRefusal() const override { return lifecycleRefusal_; }
 
   // containers-v1: honoured only until the host tab exists; afterwards the
   // bound tab's own container (as the host reported it) is the answer.
@@ -240,6 +241,7 @@ class GeckoEngineView : public EngineView {
   void syncInactivePresentation();
   qint64 lifecycleSerial_ = 0;
   bool lifecyclePending_ = false;
+  QString lifecycleRefusal_;
   qint64 lifecycleConfirmationSerial_ = 0;
   TabLifecycleState lifecycleTarget_ = TabLifecycleState::Active;
   friend class GeckoBackend;

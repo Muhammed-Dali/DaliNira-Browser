@@ -26,6 +26,8 @@ Q_LOGGING_CATEGORY(lcGeckoView, "dalinira.gecko.view")
 // dalinira.gecko.startup.info: measurement only, no behaviour.
 Q_LOGGING_CATEGORY(lcGeckoStartupView, "dalinira.gecko.startup", QtWarningMsg)
 
+Q_DECLARE_LOGGING_CATEGORY(lcTabSleep)
+
 namespace dalinira::engine {
 
 namespace {
@@ -86,17 +88,19 @@ bool GeckoEngineView::requestLifecycleState(TabLifecycleState state, std::functi
   const bool restoring = lifecycleState() == TabLifecycleState::Discarded && state == TabLifecycleState::Active;
   lifecyclePending_ = true;
   lifecycleTarget_ = state;
+  lifecycleRefusal_.clear();
   bool confirmed = false;
-  if (state == TabLifecycleState::Discarded && view_->snapshot().value(QStringLiteral("hasBeforeUnload")).toBool()) {
-    if (userInitiated) {
-      lifecycleConfirmationSerial_ = serial;
-      emit lifecycleConfirmationPendingChanged(true);
-      if (self && source && self->backend_ && self->lifecycleSerial_ == serial && source->documentId() == document)
-        confirmed = self->backend_->confirmDiscard(self, self->title());
-      if (self && self->lifecycleConfirmationSerial_ == serial) {
-        self->lifecycleConfirmationSerial_ = 0;
-        emit self->lifecycleConfirmationPendingChanged(false);
-      }
+  // Only the user's own request may ask in a window. Otherwise the engine asks
+  // the page itself, and a page that objects stays.
+  if (userInitiated && state == TabLifecycleState::Discarded &&
+      view_->snapshot().value(QStringLiteral("hasBeforeUnload")).toBool()) {
+    lifecycleConfirmationSerial_ = serial;
+    emit lifecycleConfirmationPendingChanged(true);
+    if (self && source && self->backend_ && self->lifecycleSerial_ == serial && source->documentId() == document)
+      confirmed = self->backend_->confirmDiscard(self, self->title());
+    if (self && self->lifecycleConfirmationSerial_ == serial) {
+      self->lifecycleConfirmationSerial_ = 0;
+      emit self->lifecycleConfirmationPendingChanged(false);
     }
     // Confirmation may enter a nested event loop: activation/navigation or
     // closure must cancel this exact transition before any resources go away.
@@ -124,6 +128,11 @@ bool GeckoEngineView::requestLifecycleState(TabLifecycleState state, std::functi
         data.value(QStringLiteral("serial")).toInteger() == serial &&
         data.value(QStringLiteral("state")).toString() == stateName &&
         data.value(QStringLiteral("documentId")).toString() == source->documentId() && self->lifecycleState() == state;
+    if (!reached) {
+      const QString code = result.value(QStringLiteral("code")).toString(status);
+      qCInfo(lcTabSleep) << "engine refused:" << code;
+      if (self && self->lifecycleSerial_ == serial) self->lifecycleRefusal_ = code;
+    }
     if (!reached && current && state != TabLifecycleState::Active)
       self->cancelLifecycleTransition(); // Supersede timed-out native work, not just its reply.
     if (self && self->lifecycleSerial_ == serial) {

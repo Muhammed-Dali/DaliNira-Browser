@@ -43,6 +43,9 @@ class TabLifecycleAdapter : public QObject {
   virtual bool isLoading() const = 0;
   virtual bool isAudible() const = 0;
   virtual bool hasOpenDialog() const { return false; }
+  virtual bool isMediaPlaying() const { return false; }
+  // The engine's reason for its last refusal to sleep the page.
+  virtual QString lifecycleRefusal() const { return {}; }
   virtual QUrl url() const = 0;
   virtual qint64 rendererProcessId() const { return 0; }
   // Whether the page holds unsaved form input (see unsavedInputScript());
