@@ -13,6 +13,7 @@ major DaliNira feature, so it is the quickest place to start.
 - [Tabs, layouts and windows](#tabs-layouts-and-windows)
 - [Split view (tab tiling)](#split-view-tab-tiling)
 - [Workspaces and containers](#workspaces-and-containers)
+- [Tab archive](#tab-archive)
 - [Sound effects and audio](#sound-effects-and-audio)
 - [Microphone, camera and calls](#microphone-camera-and-calls)
 - [Privacy and security](#privacy-and-security)
@@ -36,6 +37,7 @@ these features are still off. Turn on the ones you want:
 | Microphone noise reduction | Off | **Settings → Features → Microphone noise reduction**, or Sound effects → Microphone |
 | Spatial audio | Off | Sound effects → Spatial audio |
 | Workspaces | Off | **Settings → Features → Workspaces** |
+| Tab archive | Off | **Settings → Performance → Tab archive → Archive unused tabs** |
 | Tab preview images | Off | **Settings → Features → Tab preview images**, or **Settings → Performance** |
 | Translucent side panel | Off | **Settings → Appearance → Translucent side panel** (side layouts) |
 | Icons while the side panel is hidden | Off | **Settings → Appearance → Show icons while hidden (narrow strip)** (needs **Auto-hide side tabs**) |
@@ -117,6 +119,33 @@ Show up to four tabs side by side in one window.
   container and keeps its own pinned tabs and folders. Switch with
   **Alt+Page Down** and **Alt+Page Up**, or move a tab with **Move to
   workspace** in its menu.
+
+## Tab archive
+
+Move tabs you have not used for a while out of the tab bar without losing
+them. The archive is **off by default**: turn on **Settings → Performance →
+Tab archive → Archive unused tabs**.
+
+- **It always asks first.** When tabs have not been used for the waiting time
+  (1, 3, 7, 14 or 30 days; 7 at first), a strip under the toolbar asks about
+  them, at most once a day. Archive them all, choose some, or keep them.
+  Without an answer nothing is archived.
+- **These tabs stay open:** tabs on screen, pinned, grouped or in split view,
+  tabs playing media or with paused media, tabs with a running download or an
+  open question, and tabs with detected unsaved text.
+- **Text you typed cannot always be detected**, and neither can countdowns or
+  live collaboration. Add the sites where you write to **Sites never
+  archived**. Sites on the never-sleep list are not archived either.
+- **Open the archive** from the main menu (**Tab archive**), from the strip
+  after archiving, or at `dalinira://archive`. Search by name, address or
+  date, and open or delete tabs one by one or as a group.
+- **An archived tab opens in its own container and workspace.** It leaves the
+  archive only after it has opened. The archive keeps the address and title,
+  not the page's back history, scroll position or form text.
+- **Private windows and Tor tabs** are never archived.
+- To delete the archive, use **Delete all** on its page or **Clear browsing
+  data** in Privacy and security. Deleting a container also deletes its
+  archived tabs.
 
 ## Sound effects and audio
 

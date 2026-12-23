@@ -65,6 +65,8 @@ WebKitGTK engines of earlier releases have been removed.
 - **Split view, workspaces and containers:** up to four tabs side by side,
   separate spaces for your tabs, and containers for signing in with several
   accounts at once.
+- **Tab archive:** moves tabs you no longer use into a searchable archive, and
+  always asks first. Off by default.
 
 Many features are off until you turn them on. **[See all features and what to
 turn on after installing →](docs/FEATURES.md)**
