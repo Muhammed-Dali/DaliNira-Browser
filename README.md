@@ -375,9 +375,10 @@ download directory and run the matching command from that directory. Download
 sha256sum --ignore-missing --check SHA256SUMS-native-packages
 ```
 
-### Debian 12
+### Debian 12 and 13
 
-Download the DEB ending in `.debian12_amd64.deb`.
+Download the DEB ending in `.debian12_amd64.deb`. The same package installs on
+Debian 13.
 
 ```bash
 sudo apt install ./dalinira-browser_*.debian12_amd64.deb
