@@ -100,7 +100,11 @@ GeckoPresentationSurface::GeckoPresentationSurface(GeckoSession *session, QObjec
   });
   connect(embedder_, &GeckoPresentationBackend::embeddedGone, this, [this](const QString &why) {
     pendingPageFocus_.clear();
-    if (container_) container_->deleteLater();
+    if (container_) {
+      droppedContainers_.removeAll(nullptr);
+      droppedContainers_.append(container_);
+      container_->deleteLater();
+    }
     container_ = nullptr;
     setStatus(QStringLiteral("The Gecko window is gone (%1).").arg(why));
   });
@@ -131,6 +135,7 @@ GeckoPresentationSurface::~GeckoPresentationSurface() {
   if (qApp) qApp->removeEventFilter(this);
   embedder_->forget();
   delete container_.data();
+  for (const QPointer<QWidget> &dropped : std::as_const(droppedContainers_)) delete dropped.data();
 }
 
 void GeckoPresentationSurface::setStatus(const QString &status) {

@@ -2550,6 +2550,75 @@ public:
   bool attached_ = false;
 };
 
+// The page as the real backends embed it: a native window in Qt's own window
+// container, which goes away with forget().
+class FakeWindowPresentation final : public FakePresentation {
+public:
+  using FakePresentation::FakePresentation;
+  QWidget *attach(qint64 pid, const QString &title, QWidget *parent,
+                  QString *why) override {
+    if (!FakePresentation::attach(pid, title, parent, why)) return nullptr;
+    delete container_;
+    page = new QWindow;
+    container_ = QWidget::createWindowContainer(page, parent);
+    return container_;
+  }
+  void forget() override {
+    FakePresentation::forget();
+    delete page;
+  }
+  QPointer<QWindow> page;
+};
+
+// Closing DaliNira: the last window has let go of the page's container, the
+// event loop has ended, and only then the page's window is reported gone.
+// Nothing may be left for ~QApplication, which crashes on a container
+// without its window.
+int runCloseAfterPageGone(GeckoBackend *gecko, GeckoSession *session) {
+  const auto containers = [] {
+    int count = 0;
+    for (const QWidget *widget : QApplication::allWidgets())
+      count += widget->inherits("QWindowContainer");
+    return count;
+  };
+  FakePresentation::available = true;
+  auto top = std::make_unique<QWidget>();
+  auto *layout = new QVBoxLayout(top.get());
+  auto *view = qobject_cast<GeckoEngineView *>(gecko->createView(top.get()));
+  CHECK(view);
+  layout->addWidget(view);
+  top->resize(800, 600);
+  top->show();
+  view->setEngineActive(true);
+  CHECK(waitUntil([&] { return gecko->surface()->isPresenting(view); }));
+  CHECK(containers() == 1);
+  QPointer<QWidget> container = FakePresentation::last->container_;
+
+  bool allowed = false;
+  bool answered = true;
+  CHECK(waitUntil([&] {
+    // A page that just changed refuses the first close: asked again.
+    if (!allowed && answered) {
+      answered = false;
+      gecko->requestShutdown(top.get(), [&](bool result) {
+        answered = true;
+        allowed = result;
+      });
+    }
+    return allowed;
+  }));
+  CHECK(top->close());
+  CHECK(container && !container->parentWidget());
+  CHECK(gecko->shutdownHost(10000) && !session->hostIsRunning());
+
+  FakePresentation::last->gone();  // no event loop runs after this
+  top.reset();
+  EngineBackend::shutdown();
+  CHECK(!container && containers() == 0);
+  std::cout << "PASS closing leaves no page container behind" << std::endl;
+  return 0;
+}
+
 int runFocusHandoff(QApplication &app, GeckoBackend *gecko,
                     GeckoSession *session) {
   Q_UNUSED(app);
@@ -8606,6 +8675,7 @@ int main(int argc, char *argv[]) {
   const bool workspacesShotsMode = !gui && app.arguments().contains(QStringLiteral("--workspaces-screenshots"));
   const bool tilingMode = !gui && app.arguments().mid(1) == QStringList{QStringLiteral("--tiling")};
   const bool tilingUiMode = !gui && app.arguments().mid(1) == QStringList{QStringLiteral("--tiling-ui")};
+  const bool closeAfterPageGone = !gui && app.arguments().mid(1) == QStringList{QStringLiteral("--close-after-page-gone")};
   const bool printRequestMode = !gui && app.arguments().mid(1) == QStringList{QStringLiteral("--print-request")};
   const bool webAppManagement = !gui && app.arguments().mid(1) == QStringList{QStringLiteral("--web-app-management")};
   const bool webAppPrompt = !gui && app.arguments().mid(1) == QStringList{QStringLiteral("--web-app-prompt")};
@@ -8927,6 +8997,9 @@ int main(int argc, char *argv[]) {
               << std::endl;
   }
   // --focus-handoff: the surface's presentation backend is a fake.
+  if (closeAfterPageGone)
+    GeckoPresentationSurface::setBackendFactoryForTesting(
+        [](QObject *owner) { return new FakeWindowPresentation(owner); });
   if (focusHandoff)
     GeckoPresentationSurface::setBackendFactoryForTesting(
         [](QObject *owner) { return new FakePresentation(owner); });
@@ -9042,6 +9115,8 @@ int main(int argc, char *argv[]) {
     return runWebAppManagement(app, profileService, session, base);
   if (webAppPrompt)
     return runWebAppPrompt(profileService, session, base);
+  if (closeAfterPageGone)
+    return runCloseAfterPageGone(gecko, session);
   if (focusHandoff)
     return runFocusHandoff(app, gecko, session);
   if (uboHandoff)

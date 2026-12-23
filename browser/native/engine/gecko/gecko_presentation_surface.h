@@ -2,6 +2,7 @@
 
 #include <QJsonObject>
 #include <QObject>
+#include <QList>
 #include <QPointer>
 #include <QString>
 #include <QTimer>
@@ -136,6 +137,10 @@ class GeckoPresentationSurface : public QObject {
   QPointer<QWidget> owner_;
   QPointer<QWidget> parking_;
   QPointer<QWidget> container_;
+  // Containers whose page went away. The event loop deletes them; the
+  // destructor deletes the ones it no longer got to. While closing they have
+  // no parent, and ~QApplication crashes on one that is left over.
+  QList<QPointer<QWidget>> droppedContainers_;
   QPointer<GeckoEngineView> current_;
   // A page-focus request focusEmbedded() refused only because the page's
   // native window was not viewable yet: completed (once) when the backend
