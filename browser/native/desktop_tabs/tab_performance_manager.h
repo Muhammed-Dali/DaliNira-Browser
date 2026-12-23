@@ -170,8 +170,17 @@ class TabPerformanceManager : public QObject {
   // When automatic full sleep may happen: the timeout (Aggressive, or under
   // memory pressure) or the long-inactivity threshold (Balanced).
   int64_t fullSleepDelayMs() const;
-  // Balanced's long-inactivity threshold; 0 restores the default.
+  // Balanced's long-inactivity threshold; 0 restores the default, a negative
+  // value leaves full sleep to memory pressure alone. Never earlier than
+  // light sleep, whatever is stored.
   void setBalancedFullSleepAfterMs(int64_t delayMs);
+  // The user's choice of that threshold in seconds, saved: 0 for the default,
+  // kFullSleepOnlyUnderPressure, or a time.
+  static constexpr int kFullSleepOnlyUnderPressure = -1;
+  void setFullSleepAfterSeconds(int64_t seconds);
+  int64_t fullSleepAfterSeconds() const;
+  // The default threshold for this light sleep timeout.
+  static int64_t defaultFullSleepDelayMs(int64_t lightSleepMs);
 
   int64_t backgroundDiscardDelayMs() const;
   void setBackgroundDiscardDelayMs(int64_t delayMs);
@@ -367,7 +376,7 @@ class TabPerformanceManager : public QObject {
   TabManager *tabManager_ = nullptr;
   std::unique_ptr<SystemMemoryPressureMonitor> memoryMonitor_;
   int64_t backgroundFreezeDelayOverrideMs_ = -1;  // -1: follow the inactivity timeout
-  int64_t balancedFullSleepAfterMs_ = 0;           // 0: kBalancedFullSleepMinMs / factor rule
+  int64_t balancedFullSleepAfterMs_ = 0;           // 0: defaultFullSleepDelayMs(); -1: memory pressure only
   int64_t backgroundDiscardDelayMs_ = kDefaultBackgroundDiscardDelayMs;
   DiscardPolicyRequirement discardRequirement_ = DiscardPolicyRequirement::LongIdleOrMemoryPressure;
   PerformancePolicyMode policyMode_ = PerformancePolicyMode::Balanced;

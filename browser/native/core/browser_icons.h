@@ -39,6 +39,7 @@ enum class BrowserIcon {
   Trash,
   Grid,
   Clock,
+  Moon,
   Cards,
   Video,
   Music,

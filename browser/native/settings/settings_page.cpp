@@ -265,6 +265,14 @@ void applySettingsAppearance(QWidget *page) {
     #settings-page QPushButton[primary="true"]:hover { background:%3; border-color:%4; }
     #settings-page QPushButton[identityButton="true"]:focus { padding:1px 13px; border:2px solid %4; }
     #settings-page QPushButton[identityButton="true"]:disabled { background:transparent; color:#7b8b9c; border-color:rgba(123,139,156,0.35); }
+    #settings-page QComboBox[durationButton="true"]:hover:enabled { border-color:%4; }
+    #settings-page QComboBox[durationButton="true"]:focus { border:2px solid %4; }
+    #settings-page QComboBox[durationButton="true"]:disabled { background:transparent; border-color:rgba(123,139,156,0.35); }
+    #settings-page QComboBox[durationButton="true"]::drop-down { width:0; border:none; }
+    #settings-page QComboBox[durationButton="true"]::down-arrow { image:none; }
+    QWidget[durationRow="true"] #settings-row-title:disabled, QWidget[durationRow="true"] #settings-row-description:disabled { color:#7b8b9c; }
+    #settings-row-note, #settings-sleep-obstacles-label { color:%7; font-size:12px; }
+    #settings-sleeping-count-label { font-weight:600; }
     #settings-page QSlider::sub-page:horizontal { background:%1; border-radius:2px; }
     #settings-page QSlider::handle:horizontal { border-color:%1; }
     #settings-mode-card[selected="true"], #settings-preview-card[selected="true"] { background:%5; border:2px solid %1; }
@@ -3802,6 +3810,7 @@ QWidget *SettingsPage::createResetSection() {
       pm->setDiscardEnabled(true);
       pm->setSiteAllowlist({});
       pm->setSleepAfterMs(0);
+      pm->setFullSleepAfterSeconds(0);
       pm->setSleepMediaTabs(false);
     } else {
       QSettings s;
@@ -3809,6 +3818,7 @@ QWidget *SettingsPage::createResetSection() {
       s.setValue(QStringLiteral("performance/discardEnabled"), true);
       s.remove(QStringLiteral("performance/siteAllowlist"));
       s.remove(QStringLiteral("performance/sleepAfterSeconds"));
+      s.remove(QStringLiteral("performance/fullSleepAfterSeconds"));
       s.remove(QStringLiteral("performance/sleepMediaTabs"));
     }
     QSettings().remove(QLatin1String(dalinira::desktop_tabs::TabHoverPreview::kSettingsKey));  // default: off

@@ -971,6 +971,56 @@ int runPolicyChecks(int argc, char *argv[]) {
     std::cout << "[PASS]" << std::endl;
   }
 
+  {
+    std::cout << "[30] The chosen full sleep time: saved, applied at once, never before light sleep..." << std::endl;
+    Tabs tabs;
+    tabs.perf->setPolicyMode(PerformancePolicyMode::Balanced);
+    tabs.perf->setFullSleepAfterSeconds(0);
+    assert(tabs.perf->fullSleepDelayMs() == 30 * 60 * 1000);  // light sleep after 5 minutes
+    tabs.perf->setSleepAfterMs(15 * 60 * 1000);
+    assert(tabs.perf->fullSleepDelayMs() == 60 * 60 * 1000);
+    tabs.perf->setFullSleepAfterSeconds(10 * 60);
+    assert(tabs.perf->fullSleepDelayMs() == 15 * 60 * 1000 && "light sleep comes first");
+    tabs.perf->setSleepAfterMs(60 * 1000);
+    assert(tabs.perf->fullSleepDelayMs() == 10 * 60 * 1000);
+    {
+      TabManager restarted;
+      assert(restarted.performanceManager()->fullSleepAfterSeconds() == 10 * 60);
+      assert(restarted.performanceManager()->fullSleepDelayMs() == 10 * 60 * 1000);
+    }
+    // A tab that already waited longer than the new time sleeps right away.
+    tabs.perf->setSleepAfterMs(200);
+    tabs.perf->setFullSleepAfterSeconds(TabPerformanceManager::kFullSleepOnlyUnderPressure);
+    tabs.add(QStringLiteral("https://a.example/"));
+    tabs.add(QStringLiteral("https://b.example/"));
+    tabs.activate(1);
+    pump(1300);
+    assert(tabs.state(0) == TabLifecycleState::Frozen && tabs.perf->scheduledDeadlineDelayMs() < 0 && "no timer for it");
+    tabs.perf->setFullSleepAfterSeconds(1);
+    pump(200);
+    assert(tabs.state(0) == TabLifecycleState::Discarded);
+    // "Only when memory is low".
+    tabs.activate(0);
+    tabs.perf->setFullSleepAfterSeconds(TabPerformanceManager::kFullSleepOnlyUnderPressure);
+    {
+      TabManager restarted;
+      assert(restarted.performanceManager()->fullSleepAfterSeconds() == TabPerformanceManager::kFullSleepOnlyUnderPressure);
+    }
+    tabs.activate(1);
+    pump(600);
+    assert(tabs.state(0) == TabLifecycleState::Frozen);
+    tabs.perf->memoryPressureMonitor()->setSimulatedPressureLevel(dalinira::MemoryPressureLevel::Moderate);
+    pump(200);
+    assert(tabs.state(0) == TabLifecycleState::Discarded);
+    tabs.perf->memoryPressureMonitor()->setSimulatedPressureLevel(dalinira::MemoryPressureLevel::Normal);
+    // Aggressive keeps to its own time.
+    tabs.perf->setPolicyMode(PerformancePolicyMode::MemorySaver);
+    tabs.perf->setSleepAfterMs(0);
+    assert(tabs.perf->fullSleepDelayMs() == 30 * 1000);
+    tabs.perf->setFullSleepAfterSeconds(0);
+    std::cout << "[PASS]" << std::endl;
+  }
+
   std::cout << "=== ALL SHARED TAB SLEEPING POLICY TESTS PASSED ===" << std::endl;
   return 0;
 }

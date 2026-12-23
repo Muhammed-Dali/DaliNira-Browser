@@ -5,6 +5,7 @@
 #include "system_memory_pressure_monitor.h"
 #include "process_tree_memory.h"
 #include "tab_hover_preview.h"
+#include "i18n/language_manager.h"
 
 #include <QApplication>
 #include <QButtonGroup>
@@ -135,6 +136,97 @@ int main(int argc, char **argv) {
   assert(perfManager->sleepAfterMs() == 3 * 60 * 1000);
   assert(perfManager->effectiveSleepDelayMs() == 3 * 60 * 1000);
   assert(settings.value(QStringLiteral("performance/sleepAfterSeconds")).toInt() == 3 * 60);
+
+  // The full sleep button: its own time in Balanced, never shorter than light
+  // sleep; the stored inactivity time in Aggressive.
+  auto *fullSleep = page.findChild<QComboBox *>(QStringLiteral("settings-full-sleep-combo"));
+  assert(fullSleep != nullptr && fullSleep->isEnabled() && sleepAfter->isEnabled());
+  const auto choices = [](const QComboBox *box) {
+    QList<int> list;
+    for (int i = 0; i < box->count(); ++i) list.append(box->itemData(i).toInt());
+    return list;
+  };
+  const auto pick = [](QComboBox *box, int seconds) {
+    assert(box->findData(seconds) >= 0);
+    box->setCurrentIndex(box->findData(seconds));
+    QApplication::processEvents();
+  };
+  assert(choices(fullSleep) == QList<int>({0, 300, 600, 900, 1800, 3600, 7200, -1}));
+  assert(fullSleep->currentIndex() == 0 && fullSleep->itemText(0) == QStringLiteral("Varsayılan (30 dakika)"));
+  assert(fullSleep->itemText(7) == QStringLiteral("Yalnızca bellek azalınca"));
+  pick(fullSleep, 600);
+  assert(perfManager->fullSleepDelayMs() == 600 * 1000);
+  assert(settings.value(QStringLiteral("performance/fullSleepAfterSeconds")).toInt() == 600);
+  pick(sleepAfter, 1800);
+  assert(choices(fullSleep) == QList<int>({0, 1800, 3600, 7200, -1}));
+  assert(fullSleep->currentData().toInt() == 1800 && perfManager->fullSleepDelayMs() == 1800 * 1000);
+  assert(fullSleep->itemText(0) == QStringLiteral("Varsayılan (2 saat)"));
+  assert(settings.value(QStringLiteral("performance/fullSleepAfterSeconds")).toInt() == 600 && "the choice itself is kept");
+  pick(sleepAfter, 180);
+  assert(fullSleep->currentData().toInt() == 600);
+  pick(fullSleep, -1);
+  assert(perfManager->fullSleepAfterSeconds() == TabPerformanceManager::kFullSleepOnlyUnderPressure);
+
+  radioButtons[2]->click();  // Aggressive
+  QApplication::processEvents();
+  auto *note = page.findChild<QLabel *>(QStringLiteral("settings-row-note"));
+  assert(!sleepAfter->isEnabled() && fullSleep->isEnabled() && note && note->isVisible() && !note->text().isEmpty());
+  assert(fullSleep->currentData().toInt() == 180 && "the stored time stays in force");
+  pick(fullSleep, 30);
+  assert(perfManager->sleepAfterMs() == 30 * 1000 && perfManager->fullSleepDelayMs() == 30 * 1000);
+  assert(perfManager->fullSleepAfterSeconds() == -1 && "Balanced's choice is not touched");
+  radioButtons[0]->click();  // Off
+  QApplication::processEvents();
+  assert(!sleepAfter->isEnabled() && !fullSleep->isEnabled());
+  radioButtons[1]->click();  // Balanced
+  QApplication::processEvents();
+  assert(sleepAfter->isEnabled() && fullSleep->isEnabled() && !note->isVisible() && fullSleep->currentData().toInt() == -1);
+
+  // Narrowed while the light row carries its reason: the text keeps the row's width.
+  page.resize(1900, 1000);
+  for (int i = 0; i < 10; ++i) QApplication::processEvents();
+  radioButtons[2]->click();
+  for (int i = 0; i < 10; ++i) QApplication::processEvents();
+  page.resize(1040, 860);
+  for (int i = 0; i < 10; ++i) QApplication::processEvents();
+  for (const QComboBox *box : {sleepAfter, fullSleep}) {
+    const QWidget *row = box->parentWidget();
+    const auto *text = row->findChild<QLabel *>(QStringLiteral("settings-row-description"));
+    std::cout << "row " << row->width() << " text ends " << text->geometry().right() << std::endl;
+    assert(text->geometry().right() >= row->width() - 20);
+  }
+  radioButtons[1]->click();
+
+  // Same width and edge in every language, no text cut, live; in a narrow
+  // window the buttons move below the explanation.
+  auto &languages = dalinira::i18n::LanguageManager::instance();
+  for (const char *code : {"en", "fr", "ar", "tr"}) {
+    languages.setLanguagePreference(QString::fromLatin1(code));
+    for (const int width : {1900, 520}) {
+      page.resize(width, 700);
+      for (int i = 0; i < 10; ++i) QApplication::processEvents();
+      const auto left = [&page](const QWidget *box) { return box->mapTo(&page, QPoint()).x(); };
+      assert(sleepAfter->width() == fullSleep->width() && left(sleepAfter) == left(fullSleep));
+      for (const QComboBox *box : {sleepAfter, fullSleep})
+        for (int i = 0; i < box->count(); ++i)
+          assert(box->fontMetrics().horizontalAdvance(box->itemText(i)) + 80 <= box->width());
+      const auto *title = sleepAfter->parentWidget()->findChild<QLabel *>(QStringLiteral("settings-row-description"));
+      const int below = title->mapTo(&page, QPoint(0, title->height())).y();
+      const bool isBelow = sleepAfter->mapTo(&page, QPoint()).y() >= below;
+      assert(isBelow == (width == 520));
+      const auto *row = sleepAfter->parentWidget();
+      if (isBelow) assert(title->mapTo(row, QPoint(title->width(), 0)).x() >= row->width() - 20 && "the text uses the whole row");
+      std::cout << code << " " << width << ": " << sleepAfter->width() << (isBelow ? " below" : " beside") << std::endl;
+    }
+  }
+  assert(sleepAfter->itemText(0) == QStringLiteral("Varsayılan (5 dakika)"));
+  page.resize(960, 700);
+  QApplication::processEvents();
+
+  // What sleeps and what does not.
+  auto *obstacles = page.findChild<QLabel *>(QStringLiteral("settings-sleep-obstacles-label"));
+  assert(obstacles != nullptr && !obstacles->isVisible());
+  assert(page.findChild<QLabel *>(QStringLiteral("settings-sleeping-count-label"))->text() == QStringLiteral("Uyuyan sekme yok"));
 
   auto *mediaToggle = page.findChild<QCheckBox *>(QStringLiteral("settings-sleep-media-toggle"));
   assert(mediaToggle != nullptr);
@@ -284,6 +376,7 @@ int main(int argc, char **argv) {
   perfManager->setPolicyMode(PerformancePolicyMode::MemorySaver);
   perfManager->setDiscardEnabled(false);
   perfManager->setSleepMediaTabs(true);
+  perfManager->setFullSleepAfterSeconds(900);
   assert(perfManager->policyMode() == PerformancePolicyMode::MemorySaver);
   assert(!perfManager->isDiscardEnabled());
 
@@ -295,6 +388,7 @@ int main(int argc, char **argv) {
   assert(perfManager->isDiscardEnabled());
   assert(perfManager->siteAllowlist().isEmpty());
   assert(perfManager->sleepAfterMs() == 0);
+  assert(perfManager->fullSleepAfterSeconds() == 0 && sleepAfter->currentIndex() == 0 && fullSleep->currentIndex() == 0);
   assert(!perfManager->sleepMediaTabs());
 
   // --------------------------------------------------------------------------

@@ -242,7 +242,9 @@ anonymity protections.
 
 ## Performance and memory
 
-- **Tab sleeping:** unused tabs give their memory back in two stages. Tabs with
+- **Tab sleeping:** unused tabs give their memory back in two stages: light sleep
+  eases the processor, full sleep frees the memory. Each has its own time in
+  **Settings → Performance → Sleep timing**. Tabs with
   unsaved form input are never put to sleep automatically. Sites you add to the
   never-sleep list stay awake.
 - At startup only the tab you were on loads; the other tabs load when you open

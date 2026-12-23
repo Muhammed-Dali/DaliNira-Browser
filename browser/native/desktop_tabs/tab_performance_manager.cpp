@@ -18,6 +18,8 @@ namespace dalinira {
 
 namespace {
 QString shortId(const TabManager::TabId &id) { return id.toString(QUuid::Id128).left(8); }
+// No time passes this: full sleep waits for memory pressure.
+constexpr int64_t kNoDelayMs = std::numeric_limits<int64_t>::max();
 const char *stateName(TabLifecycleState state) {
   return state == TabLifecycleState::Discarded ? "full" : state == TabLifecycleState::Frozen ? "light" : "awake";
 }
@@ -78,6 +80,8 @@ void TabPerformanceManager::loadPersistedSettings() {
     setSiteAllowlist(allowlist);
   }
   sleepAfterMs_ = std::max<int64_t>(0, settings.value(QStringLiteral("performance/sleepAfterSeconds"), 0).toLongLong() * 1000);
+  const qint64 fullSleepSeconds = settings.value(QStringLiteral("performance/fullSleepAfterSeconds"), 0).toLongLong();
+  balancedFullSleepAfterMs_ = fullSleepSeconds < 0 ? -1 : fullSleepSeconds * 1000;
   sleepMediaTabs_ = settings.value(QStringLiteral("performance/sleepMediaTabs"), false).toBool();
 }
 
@@ -142,11 +146,27 @@ int64_t TabPerformanceManager::fullSleepDelayMs() const {
                              : pressure != MemoryPressureLevel::Normal;
   if (pressured) return timeout;
   if (balancedFullSleepAfterMs_ > 0) return std::max(balancedFullSleepAfterMs_, timeout);
-  return std::max<int64_t>(kBalancedFullSleepMinMs, kBalancedFullSleepFactor * timeout);
+  if (balancedFullSleepAfterMs_ < 0) return kNoDelayMs;
+  return defaultFullSleepDelayMs(timeout);
+}
+
+int64_t TabPerformanceManager::defaultFullSleepDelayMs(int64_t lightSleepMs) {
+  return std::max<int64_t>(kBalancedFullSleepMinMs, kBalancedFullSleepFactor * lightSleepMs);
+}
+
+void TabPerformanceManager::setFullSleepAfterSeconds(int64_t seconds) {
+  if (seconds < 0) seconds = kFullSleepOnlyUnderPressure;
+  QSettings().setValue(QStringLiteral("performance/fullSleepAfterSeconds"), static_cast<qlonglong>(seconds));
+  setBalancedFullSleepAfterMs(seconds * 1000);
+  emit sleepSettingsChanged();
+}
+
+int64_t TabPerformanceManager::fullSleepAfterSeconds() const {
+  return balancedFullSleepAfterMs_ < 0 ? kFullSleepOnlyUnderPressure : balancedFullSleepAfterMs_ / 1000;
 }
 
 void TabPerformanceManager::setBalancedFullSleepAfterMs(int64_t delayMs) {
-  balancedFullSleepAfterMs_ = std::max<int64_t>(0, delayMs);
+  balancedFullSleepAfterMs_ = std::max<int64_t>(-1, delayMs);
   scheduleNextDeadlineCheck();
 }
 
@@ -1444,7 +1464,7 @@ void TabPerformanceManager::scheduleNextDeadlineCheck() {
     }
 
     // 2. Full sleep (Discarded)
-    if (discardEnabled_ && meta.lifecycleState != TabLifecycleState::Discarded &&
+    if (discardEnabled_ && fullDelayMs != kNoDelayMs && meta.lifecycleState != TabLifecycleState::Discarded &&
         engineSupportsState(id, TabLifecycleState::Discarded) &&
         isAggressiveStatePermitted(id, TabLifecycleState::Discarded) &&
         (discardRequirement_ != DiscardPolicyRequirement::IdleAndMemoryPressure ||

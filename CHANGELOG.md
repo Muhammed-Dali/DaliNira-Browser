@@ -9,6 +9,7 @@ All notable release-facing changes to DaliNira Browser are documented here.
 - Tab archive: tabs you have not used for a while can move out of the tab bar into an archive. DaliNira always asks first and closes a tab only once its archive entry is saved; without an answer nothing is archived. Pinned, grouped and split view tabs, tabs that play media, tabs with detected unsaved text, private windows and Tor tabs are left alone. Off by default (Settings > Performance > Tab archive).
 - Tab archive page (main menu > Tab archive, or `dalinira://archive`): search by name, address and date, and open or delete tabs one by one or as a group. A tab opens in its own container and workspace.
 - Switch workspaces by swiping: a two-finger sideways swipe over the side panel goes to the next or previous workspace, one per swipe. Off by default (Settings > Workspaces and containers).
+- Full sleep time (Settings > Performance > Sleep timing): choose when unused tabs free their memory, or only when memory is low. Light sleep has its own time. The page also shows how many tabs are in light and full sleep, and what keeps the others awake.
 - "Clear browsing data" can also delete the tab archive. Deleting a container also deletes its archived tabs and says how many.
 
 ### Changed

@@ -166,6 +166,7 @@ QString BrowserIcons::resourcePath(BrowserIcon id) {
     case BrowserIcon::Trash: return QStringLiteral(":/browser-icons/trash.svg");
     case BrowserIcon::Grid: return QStringLiteral(":/browser-icons/grid.svg");
     case BrowserIcon::Clock: return QStringLiteral(":/browser-icons/clock.svg");
+    case BrowserIcon::Moon: return QStringLiteral(":/browser-icons/moon.svg");
     case BrowserIcon::Cards: return QStringLiteral(":/browser-icons/cards.svg");
     case BrowserIcon::Video: return QStringLiteral(":/browser-icons/video.svg");
     case BrowserIcon::Music: return QStringLiteral(":/browser-icons/music.svg");

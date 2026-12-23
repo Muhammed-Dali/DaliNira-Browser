@@ -1,5 +1,6 @@
 #include "settings_page.h"
 #include "settings_ui_helpers.h"
+#include "duration_button.h"
 #include "tab_performance_manager.h"
 #include "system_memory_pressure_monitor.h"
 #include "process_tree_memory.h"
@@ -8,7 +9,6 @@
 
 #include <QButtonGroup>
 #include <QCheckBox>
-#include <QAbstractItemView>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QLocale>
@@ -190,12 +190,24 @@ QWidget *SettingsPage::createPerformanceSection() {
   // Card 2: UYKU ZAMANLAMASI (timeout and media)
   // --------------------------------------------------------------------------
   auto *timingCard = makeCard(section.page, I18n::text(QStringLiteral("settings.performance.timing_card")));
-  auto *sleepAfterCombo = new QComboBox(timingCard);
-  sleepAfterCombo->setObjectName(QStringLiteral("settings-sleep-after-combo"));
-  sleepAfterCombo->setAccessibleName(I18n::text(QStringLiteral("settings.performance.sleep_after_accessible")));
-  // Entry 0 (data 0) follows the policy mode; it names the mode's actual
-  // timeout ("Default (5 minutes)") instead of listing every mode, which the
-  // combo elided to "...Aggressive: 30 s" and read as a 30 s default.
+  using dalinira::PerformancePolicyMode;
+  using dalinira::TabPerformanceManager;
+  const auto shownMode = [perfManager, btnGroup, modeInfos] {
+    if (perfManager) {
+      const auto mode = perfManager->policyMode();
+      return mode == PerformancePolicyMode::MaximumPerformance ? PerformancePolicyMode::Balanced : mode;
+    }
+    const int index = btnGroup->checkedId();
+    return index >= 0 && index < static_cast<int>(modeInfos.size()) ? modeInfos[index].mode : PerformancePolicyMode::Balanced;
+  };
+  const auto lightSeconds = [perfManager]() -> qint64 {
+    return perfManager ? perfManager->sleepAfterMs() / 1000
+                       : QSettings().value(QStringLiteral("performance/sleepAfterSeconds"), 0).toLongLong();
+  };
+  const auto fullSeconds = [perfManager]() -> qint64 {
+    return perfManager ? perfManager->fullSleepAfterSeconds()
+                       : QSettings().value(QStringLiteral("performance/fullSleepAfterSeconds"), 0).toLongLong();
+  };
   const auto durationLabel = [](qint64 seconds) {
     if (seconds < 60) return I18n::text(QStringLiteral("time.seconds")).arg(seconds);
     if (seconds == 60) return I18n::text(QStringLiteral("time.one_minute"));
@@ -203,41 +215,96 @@ QWidget *SettingsPage::createPerformanceSection() {
     if (seconds == 3600) return I18n::text(QStringLiteral("time.one_hour"));
     return I18n::text(QStringLiteral("time.hours")).arg(seconds / 3600);
   };
-  const auto defaultLabel = [durationLabel](dalinira::PerformancePolicyMode mode) {
-    const QString value = mode == dalinira::PerformancePolicyMode::Off
-        ? I18n::text(QStringLiteral("common.off"))
-        : durationLabel(dalinira::TabPerformanceManager::modeDefaultSleepDelayMs(mode) / 1000);
-    return I18n::text(QStringLiteral("settings.performance.sleep_after_default")).arg(value);
+
+  // Light sleep (settings-sleep-after-combo) is stored as sleepAfterSeconds.
+  // Aggressive has no light stage of its own: there the same stored time is
+  // the time to full sleep, and is chosen with the full sleep button.
+  auto *lightButton = new DurationButton(BrowserIcon::Clock, timingCard);
+  lightButton->setObjectName(QStringLiteral("settings-sleep-after-combo"));
+  lightButton->setAccessibleName(I18n::text(QStringLiteral("settings.performance.sleep_after_accessible")));
+  auto *fullButton = new DurationButton(BrowserIcon::Moon, timingCard);
+  fullButton->setObjectName(QStringLiteral("settings-full-sleep-combo"));
+  fullButton->setAccessibleName(I18n::text(QStringLiteral("settings.performance.full_sleep_accessible")));
+  DurationButton::pair(lightButton, fullButton);
+  auto *lightRow = new DurationRow(BrowserIcon::Clock, I18n::text(QStringLiteral("settings.performance.sleep_after")),
+                                   I18n::text(QStringLiteral("settings.performance.sleep_after_desc")), lightButton, timingCard);
+  auto *fullRow = new DurationRow(BrowserIcon::Moon, I18n::text(QStringLiteral("settings.performance.full_sleep")),
+                                  I18n::text(QStringLiteral("settings.performance.full_sleep_desc")), fullButton, timingCard);
+
+  const QList<qint64> sleepTimes{0, 30, 60, 3 * 60, 5 * 60, 10 * 60, 15 * 60, 30 * 60, 60 * 60, 2 * 60 * 60};
+  // Shows `choices` (0 is the default, `defaultSeconds` long) and picks `chosen`.
+  const auto fill = [durationLabel](DurationButton *button, const QList<qint64> &choices, const QString &defaultTime, int chosen) {
+    const QSignalBlocker block(button);
+    QList<qint64> present;
+    for (int i = 0; i < button->count(); ++i) present.append(button->itemData(i).toLongLong());
+    if (present != choices) {
+      button->clear();
+      for (const qint64 seconds : choices) button->addItem(QString(), seconds);
+    }
+    for (int i = 0; i < choices.size(); ++i)
+      button->setItemText(i, choices[i] == 0  ? I18n::text(QStringLiteral("settings.performance.sleep_after_default")).arg(defaultTime)
+                             : choices[i] < 0 ? I18n::text(QStringLiteral("settings.performance.full_sleep_memory_only"))
+                                              : durationLabel(choices[i]));
+    button->setCurrentIndex(qMax(0, chosen));
   };
-  const auto relabelSleepChoices = [sleepAfterCombo, durationLabel, defaultLabel](dalinira::PerformancePolicyMode mode) {
-    for (int i = 0; i < sleepAfterCombo->count(); ++i) {
-      const int seconds = sleepAfterCombo->itemData(i).toInt();
-      sleepAfterCombo->setItemText(i, seconds == 0 ? defaultLabel(mode) : durationLabel(seconds));
+  const auto syncTiming = [=] {
+    const auto mode = shownMode();
+    const bool off = mode == PerformancePolicyMode::Off, aggressive = mode == PerformancePolicyMode::MemorySaver;
+    const QString offText = I18n::text(QStringLiteral("common.off"));
+    const qint64 modeDefault = TabPerformanceManager::modeDefaultSleepDelayMs(mode) / 1000;
+    const QString lightDefault = off ? offText : durationLabel(modeDefault);
+    const int lightChoice = static_cast<int>(sleepTimes.indexOf(lightSeconds()));
+    fill(lightButton, sleepTimes, lightDefault, lightChoice);
+    if (aggressive) {
+      fill(fullButton, sleepTimes, lightDefault, lightChoice);
+    } else {
+      // Full sleep never comes before light sleep: shorter times are left
+      // out, and a stored shorter one counts (and shows) as the light time.
+      const qint64 light = lightSeconds() > 0 ? lightSeconds() : modeDefault;
+      QList<qint64> times{0};
+      for (const qint64 seconds : {5 * 60, 10 * 60, 15 * 60, 30 * 60, 60 * 60, 2 * 60 * 60})
+        if (seconds >= light) times.append(seconds);
+      times.append(TabPerformanceManager::kFullSleepOnlyUnderPressure);
+      const qint64 stored = fullSeconds();
+      int chosen = 0;
+      if (stored < 0) chosen = static_cast<int>(times.size()) - 1;
+      else if (stored > 0)
+        while (chosen < times.size() - 2 && times[chosen] < stored) ++chosen;
+      if (stored > 0) chosen = qMax(1, chosen);
+      const QString fullDefault = off ? offText : durationLabel(TabPerformanceManager::defaultFullSleepDelayMs(light * 1000) / 1000);
+      fill(fullButton, times, fullDefault, chosen);
+    }
+    lightRow->setUsable(mode == PerformancePolicyMode::Balanced);
+    fullRow->setUsable(!off);
+    lightRow->setNote(aggressive ? I18n::text(QStringLiteral("settings.performance.light_sleep_aggressive")) : QString());
+    lightButton->refitPair();
+    lightRow->refit();
+    fullRow->refit();
+  };
+  const auto storeLight = [perfManager, syncTiming](qint64 seconds) {
+    if (perfManager) perfManager->setSleepAfterMs(seconds * 1000);
+    else {
+      QSettings().setValue(QStringLiteral("performance/sleepAfterSeconds"), seconds);
+      syncTiming();
     }
   };
-  for (const int seconds : {0, 30, 60, 3 * 60, 5 * 60, 10 * 60, 15 * 60, 30 * 60, 60 * 60, 2 * 60 * 60})
-    sleepAfterCombo->addItem(QString(), seconds);
-  relabelSleepChoices(currentMode);
-  const qlonglong currentSleepSeconds = perfManager
-      ? perfManager->sleepAfterMs() / 1000
-      : preferences.value(QStringLiteral("performance/sleepAfterSeconds"), 0).toLongLong();
-  sleepAfterCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-  sleepAfterCombo->setMinimumContentsLength(22);
-  sleepAfterCombo->view()->setMinimumWidth(sleepAfterCombo->view()->sizeHintForColumn(0) + 24);
-  const int currentChoice = sleepAfterCombo->findData(static_cast<int>(currentSleepSeconds));
-  sleepAfterCombo->setCurrentIndex(currentChoice >= 0 ? currentChoice : 0);
-  connect(sleepAfterCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [perfManager, sleepAfterCombo](int) {
-    const qint64 seconds = sleepAfterCombo->currentData().toLongLong();
-    if (perfManager) perfManager->setSleepAfterMs(seconds * 1000);
-    else QSettings().setValue(QStringLiteral("performance/sleepAfterSeconds"), seconds);
+  connect(lightButton, qOverload<int>(&QComboBox::currentIndexChanged), this,
+          [storeLight, lightButton](int) { storeLight(lightButton->currentData().toLongLong()); });
+  connect(fullButton, qOverload<int>(&QComboBox::currentIndexChanged), this, [perfManager, storeLight, shownMode, fullButton](int) {
+    const qint64 seconds = fullButton->currentData().toLongLong();
+    if (shownMode() == PerformancePolicyMode::MemorySaver) storeLight(seconds);
+    else if (perfManager) perfManager->setFullSleepAfterSeconds(seconds);
+    else QSettings().setValue(QStringLiteral("performance/fullSleepAfterSeconds"), seconds);
   });
-  addRow(timingCard, settingRow(
-      timingCard,
-      I18n::text(QStringLiteral("settings.performance.sleep_after")),
-      I18n::text(QStringLiteral("settings.performance.sleep_after_desc")),
-      sleepAfterCombo,
-      BrowserIcon::Performance,
-      false));
+  syncTiming();
+  languageRefreshers_.push_back(syncTiming);
+  connect(btnGroup, &QButtonGroup::idClicked, lightButton, [syncTiming](int) { syncTiming(); });
+  if (perfManager) {
+    connect(perfManager, &TabPerformanceManager::policyModeChanged, lightButton, [syncTiming] { syncTiming(); });
+    connect(perfManager, &TabPerformanceManager::sleepSettingsChanged, lightButton, syncTiming);
+  }
+  addRow(timingCard, lightRow);
+  addRow(timingCard, fullRow);
 
   auto *mediaToggle = new QCheckBox(timingCard);
   mediaToggle->setObjectName(QStringLiteral("settings-sleep-media-toggle"));
@@ -256,43 +323,62 @@ QWidget *SettingsPage::createPerformanceSection() {
       BrowserIcon::Audio,
       false));
 
-  auto *sleepingLabel = new QLabel(timingCard);
-  sleepingLabel->setObjectName(QStringLiteral("settings-sleeping-count-label"));
-  auto updateSleepingCount = [sleepingLabel, perfManager] {
-    const int count = perfManager ? perfManager->sleepingTabs().size() : 0;
-    sleepingLabel->setText(count == 0 ? I18n::text(QStringLiteral("settings.performance.no_sleeping_tabs"))
-                                      : I18n::text(QStringLiteral("settings.performance.sleeping_count")).arg(count));
-  };
-  updateSleepingCount();
-  languageRefreshers_.push_back(updateSleepingCount);
-  // Duration labels are composed ("%1 minutes"); relabel them after a
-  // language switch, and the default entry after a mode switch.
-  const auto shownMode = [perfManager, btnGroup, modeInfos] {
-    if (perfManager) {
-      const auto mode = perfManager->policyMode();
-      return mode == dalinira::PerformancePolicyMode::MaximumPerformance ? dalinira::PerformancePolicyMode::Balanced : mode;
-    }
-    const int index = btnGroup->checkedId();
-    return index >= 0 && index < static_cast<int>(modeInfos.size()) ? modeInfos[index].mode
-                                                                     : dalinira::PerformancePolicyMode::Balanced;
-  };
-  languageRefreshers_.push_back([relabelSleepChoices, shownMode] { relabelSleepChoices(shownMode()); });
-  connect(btnGroup, &QButtonGroup::idClicked, sleepAfterCombo,
-          [relabelSleepChoices, shownMode](int) { relabelSleepChoices(shownMode()); });
-  if (perfManager)
-    connect(perfManager, &dalinira::TabPerformanceManager::policyModeChanged, sleepAfterCombo,
-            [relabelSleepChoices, shownMode] { relabelSleepChoices(shownMode()); });
-  if (perfManager) {
-    connect(perfManager, &dalinira::TabPerformanceManager::tabLifecycleStateChanged, sleepingLabel,
-            [updateSleepingCount](TabManager::TabId, dalinira::TabLifecycleState) { updateSleepingCount(); });
-  }
-  addRow(timingCard, settingRow(
+  // What sleeps now, and why the others do not.
+  auto *sleepingRow = settingRow(
       timingCard,
       I18n::text(QStringLiteral("settings.performance.sleeping_tabs")),
       I18n::text(QStringLiteral("settings.performance.never_sleep_rules")),
-      sleepingLabel,
+      nullptr,
       BrowserIcon::Info,
-      true));
+      true);
+  auto *sleepingLabel = new QLabel(sleepingRow);
+  sleepingLabel->setObjectName(QStringLiteral("settings-sleeping-count-label"));
+  sleepingLabel->setWordWrap(true);
+  auto *obstacleLabel = new QLabel(sleepingRow);
+  obstacleLabel->setObjectName(QStringLiteral("settings-sleep-obstacles-label"));
+  obstacleLabel->setWordWrap(true);
+  if (auto *rules = sleepingRow->findChild<QLabel *>(QStringLiteral("settings-row-description")))
+    if (auto *lines = qobject_cast<QVBoxLayout *>(rules->parentWidget()->layout())) {
+      lines->insertWidget(1, sleepingLabel);
+      lines->insertWidget(2, obstacleLabel);
+    }
+  const auto updateSleeping = [sleepingLabel, obstacleLabel, perfManager] {
+    const auto summary = perfManager ? perfManager->sleepSummary() : dalinira::SleepSummary{};
+    sleepingLabel->setText(
+        summary.light && summary.full ? I18n::text(QStringLiteral("settings.performance.sleeping_both")).arg(summary.light).arg(summary.full)
+        : summary.light ? I18n::text(QStringLiteral("settings.performance.sleeping_light")).arg(summary.light)
+        : summary.full  ? I18n::text(QStringLiteral("settings.performance.sleeping_full")).arg(summary.full)
+                        : I18n::text(QStringLiteral("settings.performance.no_sleeping_tabs")));
+    const auto reason = [](dalinira::SleepObstacle obstacle) {
+      switch (obstacle) {
+        case dalinira::SleepObstacle::Media: return I18n::text(QStringLiteral("settings.performance.awake_media"));
+        case dalinira::SleepObstacle::UnsavedInput: return I18n::text(QStringLiteral("settings.performance.awake_unsaved"));
+        case dalinira::SleepObstacle::PageAsks: return I18n::text(QStringLiteral("settings.performance.awake_page_asks"));
+        case dalinira::SleepObstacle::Prompt: return I18n::text(QStringLiteral("settings.performance.awake_prompt"));
+        case dalinira::SleepObstacle::Download: return I18n::text(QStringLiteral("settings.performance.awake_download"));
+        case dalinira::SleepObstacle::Pinned: return I18n::text(QStringLiteral("settings.performance.awake_pinned"));
+        case dalinira::SleepObstacle::NeverSleepSite: return I18n::text(QStringLiteral("settings.performance.awake_listed"));
+        case dalinira::SleepObstacle::PageBusy: break;
+      }
+      return I18n::text(QStringLiteral("settings.performance.awake_busy"));
+    };
+    QStringList reasons;
+    for (auto it = summary.obstacles.cbegin(); it != summary.obstacles.cend(); ++it)
+      reasons.append(it.value() > 1 ? QStringLiteral("%1 (%2)").arg(reason(it.key())).arg(it.value()) : reason(it.key()));
+    obstacleLabel->setText(reasons.isEmpty() ? QString()
+                                             : I18n::text(QStringLiteral("settings.performance.kept_awake")).arg(reasons.join(QStringLiteral(" · "))));
+    obstacleLabel->setVisible(!reasons.isEmpty());
+  };
+  updateSleeping();
+  languageRefreshers_.push_back(updateSleeping);
+  if (perfManager) {
+    connect(perfManager, &TabPerformanceManager::tabLifecycleStateChanged, sleepingLabel, [updateSleeping] { updateSleeping(); });
+    connect(perfManager, &TabPerformanceManager::tabProtectionChanged, sleepingLabel, [updateSleeping] { updateSleeping(); });
+    connect(perfManager, &TabPerformanceManager::tabLifecycleTransitionFailed, sleepingLabel, [updateSleeping] { updateSleeping(); });
+    connect(perfManager, &TabPerformanceManager::policyModeChanged, sleepingLabel, [updateSleeping] { updateSleeping(); });
+    connect(perfManager, &TabPerformanceManager::sleepSummaryChanged, sleepingLabel, updateSleeping);
+  }
+  addRow(timingCard, sleepingRow);
   section.layout->addWidget(timingCard);
 
   // --------------------------------------------------------------------------
@@ -557,8 +643,10 @@ QWidget *SettingsPage::createPerformanceSection() {
 
   auto *usageTimer = new QTimer(usageLabel);
   usageTimer->setInterval(3000);
-  connect(usageTimer, &QTimer::timeout, usageLabel, [usageLabel, updateMemoryUsage]() {
-    if (usageLabel->isVisible()) updateMemoryUsage();
+  connect(usageTimer, &QTimer::timeout, usageLabel, [usageLabel, updateMemoryUsage, updateSleeping]() {
+    if (!usageLabel->isVisible()) return;
+    updateMemoryUsage();
+    updateSleeping();  // silent video starts and stops without a signal
   });
   usageTimer->start();
   section.layout->addWidget(statusCard);
