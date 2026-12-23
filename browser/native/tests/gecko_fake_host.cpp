@@ -521,6 +521,15 @@ class FakeHost : public QObject {
           if (tab.dirty) return error(message, QStringLiteral("beforeunload-confirmation-required"));
         }
       }
+      // Tests: a busy host that answers after the usual request deadline (5 s).
+      for (const Tab &tab : std::as_const(tabs_)) {
+        if (QUrl(tab.url).path() != QLatin1String("/late-shutdown")) continue;
+        QTimer::singleShot(6000, this, [this, message] {
+          ack(message);
+          QCoreApplication::exit(0);
+        });
+        return;
+      }
       ack(message);
       // Tests (M3-B8 v12): a host that exits abnormally after acknowledging
       // the guarded shutdown, as a real host crashing while it exits.

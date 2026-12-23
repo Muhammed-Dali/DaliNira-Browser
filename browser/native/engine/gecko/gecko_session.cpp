@@ -698,7 +698,7 @@ GeckoRequest *GeckoSession::submit(const QString &type, QJsonObject fields, int 
   fields.remove(QStringLiteral("password"));
   const QString effectiveType = type == QLatin1String("fill_login") ? QStringLiteral("invalid_login_fill") : type;
   auto *request = new GeckoRequest(this);
-  request->deadline_ = QDeadlineTimer(qMax(0, timeoutMs));
+  request->deadline_ = timeoutMs == kNoDeadline ? QDeadlineTimer(QDeadlineTimer::Forever) : QDeadlineTimer(qMax(0, timeoutMs));
   request->generation_ = generation_;
   request->id_ = requestPrefix_ + QString::number(++requestNumber_);
   const QString id = request->id_;
@@ -895,6 +895,7 @@ GeckoRequest *GeckoSession::submit(const QString &type, QJsonObject fields, int 
     pending.request->status_ = QStringLiteral("sent");
     emit requestSent(id);
   });
+  if (timeoutMs == kNoDeadline) return request;
   QTimer::singleShot(qMax(1, timeoutMs), this, [this, id] {
     if (!pending_.contains(id)) return;
     const auto request = pending_.value(id).request;
@@ -1033,7 +1034,11 @@ GeckoRequest *GeckoSession::setShortcuts(const QStringList &shortcuts) {
 GeckoRequest *GeckoSession::shutdown(bool discard, const QJsonObject &confirmedDocuments) {
   QJsonObject fields{{QStringLiteral("documents"), discard ? confirmedDocuments : documentSnapshot()}};
   if (discard) fields.insert(QStringLiteral("discard"), true);
-  return submit(QStringLiteral("shutdown"), fields);
+  // Once sent, the host quits however late it gets to this command. Giving up
+  // on the answer would take that exit for a crash: the display is then cut
+  // under the exiting host, which really crashes. It ends with the answer or
+  // with the host.
+  return submit(QStringLiteral("shutdown"), fields, kNoDeadline);
 }
 
 QJsonObject GeckoSession::documentSnapshot() const {

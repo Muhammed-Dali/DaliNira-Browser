@@ -602,6 +602,10 @@ if(DALINIRA_BUILD_TESTS)
     COMMAND dalinira-browser-gecko-adapter-test --print-request-protocol)
   set_tests_properties(browser-gecko-print-request-protocol PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 30)
+  add_test(NAME browser-gecko-late-shutdown
+    COMMAND dalinira-browser-gecko-adapter-test --late-shutdown)
+  set_tests_properties(browser-gecko-late-shutdown PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 40)
   add_test(NAME browser-gecko-containers-protocol
     COMMAND dalinira-browser-gecko-adapter-test --containers-protocol)
   set_tests_properties(browser-gecko-containers-protocol PROPERTIES
@@ -3707,7 +3711,7 @@ if(NOT DALINIRA_GECKO_TEST_HOOKS)
     browser-gecko-focus-handoff browser-gecko-startup-cancellation-sealed browser-gecko-startup-x11-fixture-sealed
     browser-gecko-navigation-confirmation-unit browser-gecko-audio-boundary-unit browser-gecko-host-package-no-test-hooks
     browser-gecko-password-policy-unit browser-gecko-password-boundary-unit browser-gecko-login-capture-unit
-    browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-media-rules-unit browser-gecko-tab-use-unit browser-gecko-letterbox-unit browser-gecko-tab-url-unit browser-gecko-containers-unit browser-gecko-tiling-unit browser-gecko-tiling-protocol browser-gecko-print-request-protocol browser-gecko-window-print-request browser-gecko-window-tiling browser-gecko-window-tiling-ui browser-gecko-host-prefs-unit browser-gecko-pdf-viewer-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
+    browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-media-rules-unit browser-gecko-tab-use-unit browser-gecko-letterbox-unit browser-gecko-tab-url-unit browser-gecko-containers-unit browser-gecko-tiling-unit browser-gecko-tiling-protocol browser-gecko-late-shutdown browser-gecko-print-request-protocol browser-gecko-window-print-request browser-gecko-window-tiling browser-gecko-window-tiling-ui browser-gecko-host-prefs-unit browser-gecko-pdf-viewer-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
     browser-gecko-runtime-extraction-unit browser-gecko-low-memory-unit browser-gecko-page-thumbnail-unit
     browser-gecko-window browser-gecko-web-app-management browser-gecko-web-app-prompt browser-gecko-web-app-identity-protocol
     browser-gecko-web-app-navigation browser-gecko-web-app-navigation-protocol browser-gecko-containers-protocol browser-gecko-window-containers browser-gecko-window-workspaces browser-gecko-window-workspaces-grid browser-gecko-window-workspaces-screenshots

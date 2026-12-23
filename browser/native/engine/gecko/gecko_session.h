@@ -531,6 +531,7 @@ class GeckoSession : public QObject {
   // shortcutPressed() instead (GeckoIpcServer::isValidShortcut; at most 256).
   // Every call replaces the previous set; an invalid set is rejected here.
   GeckoRequest *setShortcuts(const QStringList &shortcuts);
+  static constexpr int kNoDeadline = -1;  // submit(): waits for the reply or the end of the session
   GeckoRequest *submit(const QString &type, QJsonObject fields = {}, int timeoutMs = 5000);
   GeckoRequest *submitLoginFill(const QString &tabId, const QString &documentId, const QString &origin,
                                 const QString &username, const QString &password, int timeoutMs = 5000);

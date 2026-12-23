@@ -3527,6 +3527,28 @@ void checkUserJsPreferences(const QString &base) {
   std::cout << "PASS Gecko user.js preference projection & proxy/DoH/ETP validation" << std::endl;
 }
 
+// A host busy for longer than a request's usual deadline still quits once it
+// gets to the shutdown command. Its late answer must count: taken for an
+// unexpected loss, DaliNira would cut the display of the exiting host, which
+// then crashes.
+void checkLateShutdown(const Paths &paths) {
+  GeckoSession session;
+  int lost = 0;
+  QObject::connect(&session, &GeckoSession::disconnected, [&lost] { ++lost; });
+  startReady(session, paths);
+  View *view = session.view(result(session.createView(QUrl(QStringLiteral("http://fake.test/late-shutdown"))))
+                                .value("tabId").toString());
+  CHECK(view && waitUntil([&] { return view->url().path() == QLatin1String("/late-shutdown") && !view->isLoading(); }));
+  QElapsedTimer timer;
+  timer.start();
+  result(session.shutdown(true, session.documentSnapshot()));
+  CHECK(timer.elapsed() > 5000);  // else nothing was late
+  CHECK(waitUntil([&] { return !session.hostIsRunning(); }));
+  CHECK(lost == 0);
+  session.stopHost(3000);
+  std::cout << "PASS a shutdown answered late is still an orderly shutdown" << std::endl;
+}
+
 void checkPersistentProfile(const QString &base, const Paths &paths) {
   const QString profile = base + QStringLiteral("/kept-profile");
   const QString log = base + QStringLiteral("/host.log");
@@ -4292,6 +4314,10 @@ int main(int argc, char *argv[]) {
   }
   if (args == QStringList{QStringLiteral("--containers-protocol")}) {
     checkContainersProtocol(makePrivateDirectory(base + QStringLiteral("/containers")), paths);
+    return 0;
+  }
+  if (args == QStringList{QStringLiteral("--late-shutdown")}) {
+    checkLateShutdown(paths);
     return 0;
   }
   std::cout << "=== GECKO ADAPTER ===" << std::endl;
