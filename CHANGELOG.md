@@ -11,6 +11,10 @@ All notable release-facing changes to DaliNira Browser are documented here.
 - Switch workspaces by swiping: a two-finger sideways swipe over the side panel goes to the next or previous workspace, one per swipe. Off by default (Settings > Workspaces and containers).
 - "Clear browsing data" can also delete the tab archive. Deleting a container also deletes its archived tabs and says how many.
 
+### Changed
+
+- Settings > Workspaces and containers: a clearer page with lists, colors and labelled buttons. Creating, renaming and deleting use the same windows here and in the side panel.
+
 ### Fixed
 
 - DaliNira no longer sometimes crashes at the very end of closing.

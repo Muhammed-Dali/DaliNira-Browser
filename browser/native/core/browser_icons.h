@@ -100,7 +100,8 @@ enum class BrowserIcon {
   Extensions,  // puzzle piece: the extensions menu
   Pin,
   PinFilled,
-  MoreVertical
+  MoreVertical,
+  Pencil  // rename, edit
 };
 
 namespace BrowserIcons {

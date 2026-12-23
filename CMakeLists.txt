@@ -319,6 +319,7 @@ set(SETTINGS_SOURCES
   browser/native/settings/settings_privacy_section.cpp
   browser/native/settings/settings_languages_section.cpp
   browser/native/settings/settings_containers_section.cpp
+  browser/native/settings/workspace_dialogs.cpp
   browser/native/settings/settings_shortcuts_section.cpp
   browser/native/webapp/web_app_quick_launcher_settings.cpp
 )
@@ -974,6 +975,7 @@ qt_add_resources(dalinira-browser "browser_icons"
     browser/assets/browser-icons/keyboard.svg
     browser/assets/browser-icons/chevron-down.svg
     browser/assets/browser-icons/fonts.svg
+    browser/assets/browser-icons/pencil.svg
     browser/assets/browser-icons/mouse.svg
     browser/assets/browser-icons/pdf.svg
     browser/assets/browser-icons/location-slash.svg
@@ -2074,6 +2076,10 @@ target_link_libraries(dalinira-browser-tab-archive-policy-test PRIVATE ${DALINIR
 add_test(NAME browser-tab-archive-policy COMMAND dalinira-browser-tab-archive-policy-test)
 set_tests_properties(browser-tab-archive-policy PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GSETTINGS_BACKEND=memory" TIMEOUT 60)
 # The tab archive's notice, its answers and its settings.
+add_executable(dalinira-browser-workspace-dialogs-test browser/native/tests/workspace_dialogs_test.cpp)
+target_link_libraries(dalinira-browser-workspace-dialogs-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
+add_test(NAME browser-workspace-dialogs COMMAND dalinira-browser-workspace-dialogs-test)
+set_tests_properties(browser-workspace-dialogs PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;GSETTINGS_BACKEND=memory" TIMEOUT 60)
 add_executable(dalinira-browser-tab-archiver-test browser/native/tests/tab_archiver_test.cpp)
 target_link_libraries(dalinira-browser-tab-archiver-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
 add_test(NAME browser-tab-archiver COMMAND dalinira-browser-tab-archiver-test)

@@ -509,6 +509,13 @@ inline QString settingsStyleSheet() {
     #settings-page QListWidget#settings-data-list, #settings-page QListWidget#settings-allowlist-list { background:#151c24; color:#e1e8f0; border:1px solid #2e3b49; border-radius:9px; outline:0; padding:4px; }
     #settings-page QListWidget#settings-data-list::item, #settings-page QListWidget#settings-allowlist-list::item { min-height:46px; padding:5px 8px; border-radius:6px; }
     #settings-page QListWidget#settings-data-list::item:hover, #settings-page QListWidget#settings-allowlist-list::item:hover { background:#202b36; }
+    #settings-page QListWidget[identityList="true"] { background:#151c24; border:1px solid #2e3b49; border-radius:9px; outline:0; padding:3px; }
+    #settings-page QListWidget[identityList="true"]::item { border-radius:6px; }
+    #settings-page QListWidget[identityList="true"]::item:hover { background:#202b36; }
+    #settings-page QLineEdit#workspaces-icon-edit { min-height:40px; }
+    #settings-page QPushButton[identityButton="true"] { min-height:34px; padding:2px 14px; font-weight:550; }
+    #settings-page QPushButton[danger="strong"] { background:#3a2026; color:#ff9d96; border-color:#7a3640; }
+    #settings-page QPushButton[danger="strong"]:hover { background:#48262d; border-color:#ff9d96; }
     #settings-page QCheckBox { spacing:8px; }
     #settings-page QSlider::groove:horizontal { height:4px; background:#344251; border-radius:2px; }
     #settings-page QSlider::sub-page:horizontal { border-radius:2px; }

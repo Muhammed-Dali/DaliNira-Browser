@@ -213,6 +213,10 @@ void applySettingsAppearance(QWidget *page) {
       #settings-page QPushButton:hover { background:#dce6f0; border-color:#9eafc0; }
       #settings-page QListWidget#settings-data-list, #settings-page QListWidget#settings-allowlist-list { background:#ffffff; color:#17212b; border-color:#d0d9e3; }
       #settings-page QListWidget#settings-data-list::item:hover, #settings-page QListWidget#settings-allowlist-list::item:hover { background:#edf2f7; }
+      #settings-page QListWidget[identityList="true"] { background:#ffffff; border-color:#d0d9e3; }
+      #settings-page QListWidget[identityList="true"]::item:hover { background:#edf2f7; }
+      #settings-page QPushButton[danger="strong"] { background:#fdecea; color:#b42318; border-color:#f1b4ae; }
+      #settings-page QPushButton[danger="strong"]:hover { background:#fbdcd8; border-color:#b42318; }
       #settings-row-separator { color:#e1e6ec; background:#e1e6ec; }
       #settings-shortcuts-intro { color:#647588; }
       #settings-shortcuts-status { color:#1a7f37; }
@@ -255,6 +259,12 @@ void applySettingsAppearance(QWidget *page) {
     #settings-sidebar::item:focus { border:1px solid %4; }
     #settings-page QComboBox QAbstractItemView::item:selected { background:%5; color:%7; font-weight:550; }
     #settings-page QListWidget#settings-data-list::item:selected, #settings-page QListWidget#settings-allowlist-list::item:selected { background:%5; color:%7; }
+    #settings-page QListWidget[identityList="true"]:focus { border-color:%4; }
+    #settings-page QListWidget[identityList="true"]::item:selected { background:%5; }
+    #settings-page QPushButton[primary="true"] { background:%1; color:%2; border-color:%3; }
+    #settings-page QPushButton[primary="true"]:hover { background:%3; border-color:%4; }
+    #settings-page QPushButton[identityButton="true"]:focus { padding:1px 13px; border:2px solid %4; }
+    #settings-page QPushButton[identityButton="true"]:disabled { background:transparent; color:#7b8b9c; border-color:rgba(123,139,156,0.35); }
     #settings-page QSlider::sub-page:horizontal { background:%1; border-radius:2px; }
     #settings-page QSlider::handle:horizontal { border-color:%1; }
     #settings-mode-card[selected="true"], #settings-preview-card[selected="true"] { background:%5; border:2px solid %1; }

@@ -188,6 +188,7 @@ QString BrowserIcons::resourcePath(BrowserIcon id) {
     case BrowserIcon::FindInPage: return QStringLiteral(":/browser-icons/find-in-page.svg");
     case BrowserIcon::ChevronDown: return QStringLiteral(":/browser-icons/chevron-down.svg");
     case BrowserIcon::Fonts: return QStringLiteral(":/browser-icons/fonts.svg");
+    case BrowserIcon::Pencil: return QStringLiteral(":/browser-icons/pencil.svg");
     case BrowserIcon::Mouse: return QStringLiteral(":/browser-icons/mouse.svg");
     case BrowserIcon::Pdf: return QStringLiteral(":/browser-icons/pdf.svg");
     case BrowserIcon::LocationSlash: return QStringLiteral(":/browser-icons/location-slash.svg");

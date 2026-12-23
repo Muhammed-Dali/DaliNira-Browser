@@ -719,15 +719,14 @@ void deletingAContainer() {
   REQUIRE(remove);
   QTimer answer;
   QObject::connect(&answer, &QTimer::timeout, [&] {
-    auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+    auto *box = qobject_cast<QDialog *>(QApplication::activeModalWidget());
     if (!box) return;
     if (box->objectName() != QLatin1String("containers-delete-confirm")) {
       box->accept();
       return;
     }
-    question = box->text();
-    for (auto *button : box->buttons())
-      if (box->buttonRole(button) == QMessageBox::DestructiveRole) button->click();
+    question = box->findChild<QLabel *>("identity-question")->text();
+    box->findChild<QPushButton *>("workspaceDeleteConfirmButton")->click();
   });
   answer.start(5);
   if (auto *list = page.findChild<QListWidget *>("containers-list")) list->setCurrentRow(0);

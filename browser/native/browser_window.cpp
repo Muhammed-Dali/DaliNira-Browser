@@ -74,6 +74,7 @@
 #include "layout/extensions_toolbar.h"
 #include "settings/archive_page.h"
 #include "settings/extensions_page.h"
+#include "settings/workspace_dialogs.h"
 #include "layout/toolbar_features.h"
 
 using dalinira::i18n::LanguageManager;
@@ -95,7 +96,6 @@ using dalinira::i18n::I18n;
 #include <QClipboard>
 #include <QContextMenuEvent>
 #include <QMessageBox>
-#include <QInputDialog>
 #include <QMouseEvent>
 #include <QProgressBar>
 #include <QResizeEvent>
@@ -2428,16 +2428,7 @@ void BrowserWindow::handleWorkspaceRemoved(const QUuid &id, const QUuid &fallbac
 void BrowserWindow::createWorkspaceInteractively() {
   auto *registry = workspaceRegistry();
   if (!registry || !workspacesActive()) return;
-  QInputDialog dialog(this);
-  dialog.setObjectName(QStringLiteral("workspaceNameDialog"));
-  dialog.setWindowTitle(I18n::text(QStringLiteral("workspaces.name_title")));
-  dialog.setLabelText(I18n::text(QStringLiteral("workspaces.name_label")));
-  dialog.setTextValue(QString());
-  if (dialog.exec() != QDialog::Accepted) return;
-  // The next color in the container palette, as Firefox picks for a new one.
-  const QStringList colors = dalinira::core::WorkspaceRegistry::colorNames();
-  const QString color = colors.value(registry->workspaces().size() % colors.size());
-  if (const auto created = registry->add(dialog.textValue().trimmed(), QString(), color, 0))
+  if (const auto created = dalinira::settings_ui::addWorkspaceInteractively(this, registry, geckoContainerRegistryForWorkspaces()))
     switchWorkspace(created->id);
 }
 
@@ -2451,18 +2442,7 @@ void BrowserWindow::showWorkspaceMenu(const QUuid &id, const QPoint &globalPos) 
   QAction *rename = menu.addAction(I18n::text(QStringLiteral("workspaces.rename")));
   rename->setObjectName(QStringLiteral("workspaceRenameAction"));
   connect(rename, &QAction::triggered, this, [this, id] {
-    auto *registry = workspaceRegistry();
-    const auto workspace = registry ? registry->find(id) : std::nullopt;
-    if (!workspace) return;
-    QInputDialog dialog(this);
-    dialog.setObjectName(QStringLiteral("workspaceNameDialog"));
-    dialog.setWindowTitle(I18n::text(QStringLiteral("workspaces.rename")));
-    dialog.setLabelText(I18n::text(QStringLiteral("workspaces.name_label")));
-    dialog.setTextValue(workspace->name);
-    if (dialog.exec() != QDialog::Accepted) return;
-    auto renamed = *workspace;
-    renamed.name = dialog.textValue().trimmed();
-    registry->update(renamed);
+    dalinira::settings_ui::editWorkspaceInteractively(this, workspaceRegistry(), id, geckoContainerRegistryForWorkspaces());
   });
   // The default container for new tabs in this workspace.
   QMenu *containers = menu.addMenu(I18n::text(QStringLiteral("workspaces.default_container")));
@@ -2493,29 +2473,13 @@ void BrowserWindow::showWorkspaceMenu(const QUuid &id, const QPoint &globalPos) 
   remove->setObjectName(QStringLiteral("workspaceDeleteAction"));
   remove->setEnabled(registry->workspaces().size() > 1);
   connect(remove, &QAction::triggered, this, [this, id] {
-    auto *registry = workspaceRegistry();
-    const auto workspace = registry ? registry->find(id) : std::nullopt;
-    if (!workspace || registry->workspaces().size() <= 1) return;
-    // The first workspace takes the tabs (the second when deleting the first).
-    QUuid fallback = registry->first().id;
-    if (fallback == id) fallback = registry->next(id, 1);
-    const auto fallbackInfo = registry->find(fallback);
     int count = 0;
     for (QWidget *widget : QApplication::topLevelWidgets())
       if (auto *window = qobject_cast<BrowserWindow *>(widget))
         for (int i = 0; i < window->tabCount(); ++i)
           if (window->tabWorkspace(i) == id) ++count;
-    QMessageBox box(QMessageBox::Warning, I18n::text(QStringLiteral("workspaces.delete")),
-                    I18n::text(QStringLiteral("workspaces.delete_confirm"))
-                        .arg(workspace->name, fallbackInfo ? fallbackInfo->name : QString())
-                        .arg(count),
-                    QMessageBox::NoButton, this);
-    box.setObjectName(QStringLiteral("workspaceDeleteConfirm"));
-    QAbstractButton *yes = box.addButton(I18n::text(QStringLiteral("workspaces.delete")), QMessageBox::DestructiveRole);
-    yes->setObjectName(QStringLiteral("workspaceDeleteConfirmButton"));
-    box.setDefaultButton(box.addButton(QMessageBox::Cancel));
-    box.exec();
-    if (box.clickedButton() == yes) registry->remove(id);
+    dalinira::settings_ui::deleteWorkspaceInteractively(this, workspaceRegistry(), id, count,
+                                                        QStringLiteral("workspaceDeleteConfirm"));
   });
   QAction *edit = menu.addAction(I18n::text(QStringLiteral("workspaces.edit_in_settings")));
   edit->setObjectName(QStringLiteral("workspaceEditSettingsAction"));

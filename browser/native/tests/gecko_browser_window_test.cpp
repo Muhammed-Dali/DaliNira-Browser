@@ -37,7 +37,6 @@
 #include <QProgressBar>
 #include <QAbstractButton>
 #include <QComboBox>
-#include <QInputDialog>
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
@@ -6111,7 +6110,7 @@ int runWorkspaces(BrowserProfileService &profile, GeckoSession *session, const Q
       QAction *remove = menu->findChild<QAction *>(QStringLiteral("workspaceDeleteAction"));
       CHECK(remove && remove->isEnabled());
       QTimer::singleShot(0, &browser, [&] {
-        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        auto *box = QApplication::activeModalWidget();
         CHECK(box && box->objectName() == QStringLiteral("workspaceDeleteConfirm"));
         auto *yes = box->findChild<QAbstractButton *>(QStringLiteral("workspaceDeleteConfirmButton"));
         CHECK(yes);
@@ -6212,9 +6211,9 @@ int runWorkspaces(BrowserProfileService &profile, GeckoSession *session, const Q
     CHECK(workspaceList);
     const int before = workspaceList->count();
     QTimer::singleShot(0, settings, [&] {
-      auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
       CHECK(dialog && dialog->objectName() == QStringLiteral("workspaceNameDialog"));
-      dialog->setTextValue(QStringLiteral("Okul"));
+      dialog->findChild<QLineEdit *>(QStringLiteral("identity-name"))->setText(QStringLiteral("Okul"));
       dialog->accept();
     });
     auto *add = settings->findChild<QPushButton *>(QStringLiteral("workspaces-add-button"));
@@ -7467,8 +7466,8 @@ int runContainers(BrowserProfileService &profile, GeckoSession *session, const Q
   const auto button = [&](const char *name) { return settings->findChild<QPushButton *>(QString::fromLatin1(name)); };
   const auto answerName = [&](const QString &text) {
     QTimer::singleShot(0, [text] {
-      if (auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
-        dialog->setTextValue(text);
+      if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+        dialog->findChild<QLineEdit *>(QStringLiteral("identity-name"))->setText(text);
         dialog->accept();
       }
     });
@@ -7496,12 +7495,9 @@ int runContainers(BrowserProfileService &profile, GeckoSession *session, const Q
   CHECK(select(QStringLiteral("İş")));
   QString asked;
   QTimer::singleShot(0, [&] {
-    if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
-      asked = box->text();
-      for (QAbstractButton *b : box->buttons())
-        if (box->buttonRole(b) == QMessageBox::DestructiveRole || box->buttonRole(b) == QMessageBox::AcceptRole ||
-            box->buttonRole(b) == QMessageBox::YesRole)
-          b->click();
+    if (auto *box = QApplication::activeModalWidget()) {
+      asked = box->findChild<QLabel *>(QStringLiteral("identity-question"))->text();
+      box->findChild<QAbstractButton *>(QStringLiteral("workspaceDeleteConfirmButton"))->click();
     }
   });
   button("containers-delete-button")->click();
