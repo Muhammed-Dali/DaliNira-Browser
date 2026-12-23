@@ -39,7 +39,7 @@ constexpr qint64 kDay = 24 * 60 * kMinute;
 
 struct Browser {
   qint64 awake = 0;
-  QDateTime now = QDateTime(QDate(2026, 12, 1), QTime(12, 0), QTimeZone::UTC);
+  QDateTime now = QDateTime(QDate(2026, 12, 1), QTime(12, 0), QTimeZone::utc());
   QTemporaryDir directory;
   BrowserProfileService profile{directory.path(), nullptr};
   TabManager tabs{nullptr, {[this] { return awake; }, [this] { return awake; }, [this] { return now; }}};

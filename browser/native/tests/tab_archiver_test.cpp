@@ -26,6 +26,7 @@
 #include "desktop_tabs/tab_performance_manager.h"
 #include "desktop_tabs/tab_strip_widget.h"
 #include "engine/gecko/container_registry.h"
+#include "failing_files.h"
 #include "settings/settings_page.h"
 #include "tab_archive_test_window.h"
 
@@ -730,10 +731,11 @@ void deletingAContainer() {
   });
   answer.start(5);
   if (auto *list = page.findChild<QListWidget *>("containers-list")) list->setCurrentRow(0);
-  const QString folder = QFileInfo(b.archiver->store().filePath()).path();
-  QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::ExeOwner);
-  remove->click();
-  QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+  {
+    const ScopedFailingWrites failing;
+    REQUIRE(failing.applied());
+    remove->click();
+  }
   EXPECT(question.contains(QLatin1Char('5')));
   EXPECT(deleted == 0 && b.archived().size() == 6);
   remove->click();

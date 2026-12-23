@@ -11,7 +11,9 @@
 #include <QTemporaryDir>
 
 #include <iostream>
+#include <optional>
 
+#include "failing_files.h"
 #include "session/tab_archive_store.h"
 
 using dalinira::session::ArchiveBatch;
@@ -171,16 +173,18 @@ static void failedWriteStoresNothing(const QString &dir) {
   TabArchiveStore store(dir);
   REQUIRE(store.addBatch({tab("https://first.example/")}, kMonday).has_value());
   const QByteArray before = readFile(store.filePath());
-  const QString folder = QFileInfo(store.filePath()).absolutePath();
-  REQUIRE(QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
-  QString error;
-  EXPECT(!store.addBatch({tab("https://second.example/")}, kFriday, &error).has_value());
-  EXPECT(!error.isEmpty());
-  EXPECT(store.tabCount() == 1);
-  EXPECT(!store.removeTabs({store.batches().value(0).tabs.value(0).id}));
-  EXPECT(store.tabCount() == 1);
-  EXPECT(readFile(store.filePath()) == before);
-  QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+  {
+    const dalinira::test::ScopedFailingWrites failing;
+    REQUIRE(failing.applied());
+    QString error;
+    EXPECT(!store.addBatch({tab("https://second.example/")}, kFriday, &error).has_value());
+    EXPECT(!error.isEmpty());
+    EXPECT(store.tabCount() == 1);
+    EXPECT(!store.removeTabs({store.batches().value(0).tabs.value(0).id}));
+    EXPECT(store.tabCount() == 1);
+    EXPECT(readFile(store.filePath()) == before);
+  }
+  EXPECT(archiveFiles(store).size() == 1);  // no half-written file is left
   EXPECT(store.addBatch({tab("https://second.example/")}, kFriday).has_value());
 }
 
@@ -234,11 +238,11 @@ static void damagedEntriesDoNotHideSoundOnes(const QString &dir) {
 static void damagedFileThatCannotBeKeptIsNotReplaced(const QString &dir) {
   const QString path = TabArchiveStore(dir).filePath();
   writeFile(path, "broken");
-  const QString folder = QFileInfo(path).absolutePath();
-  REQUIRE(QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+  std::optional<dalinira::test::ScopedFailingWrites> failing(std::in_place);
+  REQUIRE(failing->applied());
   TabArchiveStore store(dir);
   EXPECT(store.state() == State::Unavailable);
-  QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+  failing.reset();
   EXPECT(!store.addBatch({tab("https://a.example/")}, kMonday).has_value());
   EXPECT(readFile(path) == "broken");
 }
@@ -272,8 +276,11 @@ static void unreadableOrForeignPathIsUnavailable(const QString &dir) {
   QDir().rmdir(path);
 
   writeFile(path, "{\"version\":1,\"batches\":[]}");
-  REQUIRE(QFile::setPermissions(path, QFileDevice::Permissions{}));
-  EXPECT(TabArchiveStore(dir).state() == State::Unavailable);
+  {
+    const dalinira::test::ScopedFailingOpens failing;
+    REQUIRE(failing.applied());
+    EXPECT(TabArchiveStore(dir).state() == State::Unavailable);
+  }
   EXPECT(QFileInfo::exists(path));
 }
 

@@ -21,6 +21,7 @@
 #include "desktop_tabs/tab_strip_widget.h"
 #include "i18n/language_manager.h"
 #include "settings/archive_page.h"
+#include "failing_files.h"
 #include "tab_archive_test_window.h"
 
 using dalinira::ArchivePage;
@@ -28,9 +29,6 @@ using dalinira::session::ArchivedTab;
 using namespace dalinira::test;
 
 namespace {
-
-const auto kOwnerOnly = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
-const auto kReadOnly = QFileDevice::ReadOwner | QFileDevice::ExeOwner;
 
 ArchivedTab entry(const char *url, const char *title, int container = 0, const QUuid &workspace = {}) {
   ArchivedTab tab;
@@ -340,11 +338,11 @@ void unsavedSessionKeepsTheEntry() {
   archive(b, {entry("https://a.example/", "A")});
   auto *page = openPage(b);
   REQUIRE(page);
-  const QString folder = QFileInfo(b.sessions.sessionFilePath()).path();
-  QDir().mkpath(folder);
-  QFile::setPermissions(folder, kReadOnly);
-  click(row(page, "https://a.example/"), "archive-open");
-  QFile::setPermissions(folder, kOwnerOnly);
+  {
+    const ScopedFailingWrites failing;
+    REQUIRE(failing.applied());
+    click(row(page, "https://a.example/"), "archive-open");
+  }
   EXPECT(tabWith(*b.window, "https://a.example/") < 0);
   EXPECT(b.archived() == QStringList{"https://a.example/"});
   EXPECT(!status(page).isEmpty());
@@ -358,14 +356,20 @@ void unwritableArchiveSaysSo() {
   archive(b, {entry("https://a.example/", "A"), entry("https://b.example/", "B")});
   auto *page = openPage(b);
   REQUIRE(page);
-  const QString folder = QFileInfo(b.archiver->store().filePath()).path();
-  QFile::setPermissions(folder, kReadOnly);
-  click(row(page, "https://b.example/"), "archive-delete");
+  const QString file = b.archiver->store().filePath();
+  {
+    const ScopedBlockedFile blocked(file);
+    REQUIRE(blocked.applied());
+    click(row(page, "https://b.example/"), "archive-delete");
+  }
   EXPECT(b.archived().size() == 2 && listed(page).size() == 2);
   const QString notDeleted = status(page);
   EXPECT(!notDeleted.isEmpty());
-  click(page, "archive-open-batch");
-  QFile::setPermissions(folder, kOwnerOnly);
+  {
+    const ScopedBlockedFile blocked(file);
+    REQUIRE(blocked.applied());
+    click(page, "archive-open-batch");
+  }
   // The tabs are open; the page says the entries are still there.
   EXPECT(tabWith(*b.window, "https://a.example/") >= 0);
   EXPECT(b.archived().size() == 2);

@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
+#include <QTimeZone>
 #include <QWidget>
 
 #include <iostream>
@@ -40,7 +41,7 @@ constexpr qint64 kDay = 24 * kHour;
 struct FakeTime {
   qint64 awake = 5000;
   qint64 boot = 9000;
-  QDateTime now = QDateTime(QDate(2026, 12, 1), QTime(12, 0), QTimeZone::UTC);
+  QDateTime now = QDateTime(QDate(2026, 12, 1), QTime(12, 0), QTimeZone::utc());
   TabUsageTracker::Clock clock() {
     return {[this] { return awake; }, [this] { return boot; }, [this] { return now; }};
   }
