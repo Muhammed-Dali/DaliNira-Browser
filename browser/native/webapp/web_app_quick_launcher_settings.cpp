@@ -1,5 +1,7 @@
 #include "webapp/web_app_quick_launcher_settings.h"
 
+#include "core/simple_mode.h"
+
 #include <QRegularExpression>
 #include <QSet>
 #include <QSettings>
@@ -162,13 +164,17 @@ QStringList WebAppQuickLauncherSettings::sanitize(const QStringList &items) {
   return result;
 }
 
+WebAppQuickLauncherSettings::WebAppQuickLauncherSettings() {
+  core::SimpleMode::watch(this, [this] { return enabled(); }, [this] { emit changed(); });
+}
+
 bool WebAppQuickLauncherSettings::enabled() const {
-  return QSettings().value(kEnabledKey, true).toBool();
+  return core::SimpleMode::effective(QStringLiteral("quick_launcher"), QSettings().value(kEnabledKey, true).toBool());
 }
 
 void WebAppQuickLauncherSettings::setEnabled(bool enabled) {
   if (this->enabled() == enabled) return;
-  QSettings().setValue(kEnabledKey, enabled);
+  if (!core::SimpleMode::capture(QStringLiteral("quick_launcher"), enabled)) QSettings().setValue(kEnabledKey, enabled);
   emit changed();
 }
 

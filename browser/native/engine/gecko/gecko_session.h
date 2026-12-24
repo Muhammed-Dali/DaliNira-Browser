@@ -92,6 +92,8 @@ class GeckoSessionView : public QObject {
   bool isMediaPlaying() const { return state_.value(QStringLiteral("mediaPlaying")).toBool(); }
   // Playing or paused part-way, silent media included (tab archive only).
   bool isMediaInUse() const { return isMediaPlaying() || state_.value(QStringLiteral("mediaInUse")).toBool(); }
+  // An extension's toolbar popup is open over the page.
+  bool hasOpenActionPopup() const { return state_.value(QStringLiteral("actionPopup")).toBool(); }
   bool hasOpenDialog() const { return state_.value(QStringLiteral("dialogOpen")).toBool(); }
   bool hasBeforeUnload() const { return state_.value(QStringLiteral("hasBeforeUnload")).toBool(); }
   QString documentId() const { return state_.value(QStringLiteral("documentId")).toString(); }
@@ -420,9 +422,13 @@ class GeckoSession : public QObject {
   }
   // Clicks (opens the popup of) one extension's toolbar action on a tab.
   // page: its address-bar action (pageAction) instead of its toolbar action.
-  GeckoRequest *clickExtensionAction(const QString &tabId, const QString &extensionId, bool page = false) {
+  // topInset: rows at the top of the page area something of the window
+  // covers (an auto-hiding top bar); the popup opens under them.
+  GeckoRequest *clickExtensionAction(const QString &tabId, const QString &extensionId, bool page = false,
+                                     int topInset = 0) {
     QJsonObject fields{{QStringLiteral("tabId"), tabId}, {QStringLiteral("extensionId"), extensionId}};
     if (page) fields.insert(QStringLiteral("kind"), QStringLiteral("page"));
+    if (topInset > 0) fields.insert(QStringLiteral("topInset"), qMin(topInset, 400));
     return submit(QStringLiteral("extension_action_click"), fields);
   }
   // Stage 3 (addons.mozilla.org): the user's answer to an extension-install

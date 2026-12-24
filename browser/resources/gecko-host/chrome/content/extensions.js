@@ -1722,6 +1722,8 @@ const DngExtensions = (() => {
       if (!handledByTest) {
         await preinstallBundled();
       }
+      // Pages do not wait for a blocker that is not running.
+      if (!WebExtensionPolicy.getByID(UBLOCK_ORIGIN_ID)?.active) DngBlockerWait.gate.absent();
     } finally {
       initializing = false;
       markInitialized();
@@ -1734,6 +1736,7 @@ const DngExtensions = (() => {
     initializing = false;
     markInitialized();
     note("startup " + String(e).slice(0, 200));
+    DngBlockerWait.gate.absent();
     announceBrowserStartup();
   });
 

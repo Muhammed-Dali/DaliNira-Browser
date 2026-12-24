@@ -1021,6 +1021,38 @@ int runPolicyChecks(int argc, char *argv[]) {
     std::cout << "[PASS]" << std::endl;
   }
 
+  {
+    std::cout << "[31] A restored tab not loaded yet is not asked, not busy and not asleep..." << std::endl;
+    Tabs tabs;
+    tabs.perf->setPolicyMode(PerformancePolicyMode::MemorySaver);
+    tabs.perf->setSleepAfterMs(30);
+    tabs.add(QStringLiteral("https://restored.example/"));
+    tabs.add(QStringLiteral("https://active.example/"));
+    auto *view = tabs.views[0];
+    view->refuseFrozen = view->refuseDiscarded = true;  // the host has no page to put to sleep
+    view->refusal = QStringLiteral("tab-busy");
+    int changes = 0;
+    QObject::connect(tabs.perf, &TabPerformanceManager::sleepSummaryChanged, [&changes] { ++changes; });
+    tabs.perf->setTabWaitingToLoad(tabs.ids[0], true);
+    assert(changes == 1);
+    tabs.activate(1);
+    pump(1500);
+    assert(view->sleepRequests == 0 && view->unsavedInputChecks == 0);
+    assert(!tabs.perf->canSleepNow(tabs.ids[0]) && tabs.perf->scheduledDeadlineDelayMs() < 0);
+    auto summary = tabs.perf->sleepSummary();
+    assert(summary.waiting == 1 && summary.obstacles.isEmpty() && summary.light == 0 && summary.full == 0);
+    tabs.perf->setPolicyMode(PerformancePolicyMode::Off);
+    assert(tabs.perf->sleepSummary().waiting == 1 && "also true with sleeping off");
+    tabs.perf->setPolicyMode(PerformancePolicyMode::MemorySaver);
+    // Loaded: from now on a tab like any other.
+    view->refuseFrozen = view->refuseDiscarded = false;
+    tabs.perf->setTabWaitingToLoad(tabs.ids[0], false);
+    pump(1500);
+    summary = tabs.perf->sleepSummary();
+    assert(summary.waiting == 0 && summary.full == 1 && tabs.state(0) == TabLifecycleState::Discarded);
+    std::cout << "[PASS]" << std::endl;
+  }
+
   std::cout << "=== ALL SHARED TAB SLEEPING POLICY TESTS PASSED ===" << std::endl;
   return 0;
 }

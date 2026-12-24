@@ -8,6 +8,7 @@
 #include <QMap>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QStringList>
 #include <QTimer>
 #include <QUuid>
@@ -78,6 +79,7 @@ enum class SleepObstacle { Media, UnsavedInput, PageAsks, Prompt, Download, Pinn
 struct SleepSummary {
   int light = 0;  ///< Frozen
   int full = 0;   ///< Discarded
+  int waiting = 0;  ///< Restored tabs whose page was not loaded yet: nothing to put to sleep
   QMap<SleepObstacle, int> obstacles;  ///< Tabs per reason; empty with sleeping off
 };
 
@@ -282,6 +284,9 @@ class TabPerformanceManager : public QObject {
   void setTabPinned(TabManager::TabId id, bool pinned);
   void setPermissionPromptActive(TabManager::TabId id, bool active);
   void setPageDialogActive(TabManager::TabId id, bool active);
+  // A restored tab whose page loads at its first selection. Until then it has
+  // no page: it is neither checked nor put to sleep, and nothing keeps it awake.
+  void setTabWaitingToLoad(TabManager::TabId id, bool waiting);
 
  signals:
   void tabMetadataChanged(TabManager::TabId id, const dalinira::TabPerformanceMetadata &metadata);
@@ -335,6 +340,7 @@ class TabPerformanceManager : public QObject {
   void requestUnsavedInputCheck(TabManager::TabId id, std::function<void()> done = {});
   void resetUnsavedInputCheck(TabManager::TabId id);
   QHash<TabManager::TabId, UnsavedInputCheck> unsavedInputChecks_;
+  QSet<TabManager::TabId> waitingToLoad_;
   // What the page itself answered; no entry when it could not tell.
   QHash<TabManager::TabId, bool> unsavedInputAnswers_;
   QHash<TabManager::TabId, quint64> unsavedInputRequestSerial_;

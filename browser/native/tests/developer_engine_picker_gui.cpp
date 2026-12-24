@@ -938,7 +938,7 @@ int localMediaDeliveryTest(int argc, char **argv) {
     require(request("GET", prefix + "audio-ready").startsWith("HTTP/1.1 202"), "missing native readiness accepted");
     delivery.audioReady = [] { return true; };
     require(request("GET", prefix + "audio-ready").startsWith("HTTP/1.1 204"), "native readiness not reported");
-    require(request("GET", prefix + "artwork").startsWith("HTTP/1.1 404"), "WAV without artwork did not fall back");
+    require(waitFor([&] { return request("GET", prefix + "artwork").startsWith("HTTP/1.1 404"); }, 10000), "WAV without artwork did not fall back");
     bool fullscreen = false;
     delivery.fullscreenRequested = [&](int mode) { if (mode >= 0) fullscreen = mode == 1; return fullscreen; };
     require(request("POST", prefix + "fullscreen/on").startsWith("HTTP/1.1 405"), "fullscreen without native request header accepted");
@@ -980,9 +980,104 @@ int localMediaDeliveryTest(int argc, char **argv) {
       require(embeddedHtml.contains("window.__daliniraEmbeddedFullscreen") && embeddedHtml.contains("disablepictureinpicture"),
               "Gecko local fullscreen/PiP confinement missing");
     }
+    // What the engine cannot play is converted while it plays.
+    const auto convertible = [&](const QString &mediaPath, LocalMediaPlayerKind kind, LocalMediaDelivery &server) {
+      LocalMediaOpenRequest wanted = media;
+      wanted.path = mediaPath;
+      wanted.playerKind = kind;
+      require(server.open(wanted), "media for conversion refused");
+      const QByteArray base = server.playerUrl().path().toLatin1().replace("/player", "/");
+      require(request("GET", base + "stream?t=0", {}, {}, server.playerUrl()).startsWith("HTTP/1.1 404"), "converted before it was examined");
+      QByteArray answer;
+      require(waitFor([&] {
+        answer = request("GET", base + "convert", {}, {}, server.playerUrl());
+        return answer.startsWith("HTTP/1.1 200");
+      }, 10000), "the file was not examined");
+      return QJsonDocument::fromJson(answer.mid(answer.indexOf("\r\n\r\n") + 4)).object();
+    };
+    const auto streams = [&](const QByteArray &bytes) {
+      const QString out = root.filePath(QStringLiteral("converted.mp4"));
+      QFile written(out);
+      require(written.open(QIODevice::WriteOnly) && written.write(bytes) == bytes.size(), "converted copy failed");
+      written.close();
+      QProcess probe;
+      probe.start(QStringLiteral("ffprobe"), {"-v", "error", "-show_entries", "stream=codec_name:format=duration", "-of", "csv=p=0", out});
+      require(probe.waitForFinished(10000) && probe.exitCode() == 0, "converted stream is broken");
+      const QString found = QString::fromUtf8(probe.readAllStandardOutput()).simplified();
+      // AAC without its set-up data is silent in the engine.
+      probe.start(QStringLiteral("ffprobe"), {"-v", "error", "-select_streams", "a", "-show_entries", "stream=extradata_size", "-of", "csv=p=0", out});
+      require(probe.waitForFinished(10000) && (!found.contains(QLatin1String("aac")) || probe.readAllStandardOutput().trimmed().toInt() > 0),
+              "the converted sound cannot be decoded");
+      return found;
+    };
+    const QString ts = root.filePath(QStringLiteral("video.ts")), avi = root.filePath(QStringLiteral("video.avi"));
+    encode({"-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=green:s=64x48:d=8:r=10", "-f", "lavfi", "-i", "sine=duration=8",
+            "-c:v", "libx264", "-g", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", ts});
+    encode({"-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=green:s=64x48:d=8:r=10", "-f", "lavfi", "-i", "sine=duration=8",
+            "-c:v", "mpeg4", "-c:a", "libmp3lame", avi});
+    for (const QString &mediaPath : {ts, avi}) {
+      LocalMediaDelivery server;
+      const QJsonObject info = convertible(mediaPath, LocalMediaPlayerKind::Video, server);
+      require(info.value("ok").toBool() && info.value("picture").toBool() && info.value("sound").toBool() &&
+              std::abs(info.value("duration").toDouble() - 8) < 0.5, "wrong conversion information");
+      const QByteArray base = server.playerUrl().path().toLatin1().replace("/player", "/");
+      const QByteArray whole = request("GET", base + "stream?t=0", {}, {}, server.playerUrl());
+      require(whole.contains("mehd"), "the stream does not say its length");
+      const QString all = streams(whole.mid(whole.indexOf("\r\n\r\n") + 4));
+      require(all.contains(QLatin1String("h264")) && all.contains(mediaPath == ts ? QLatin1String("aac") : QLatin1String("mp3")) &&
+              std::abs(all.section(' ', -1).toDouble() - 8) < 0.7, "the whole file was not converted");
+      // A jump: a copied picture starts at the keyframe before it.
+      const QByteArray at = request("GET", base + "keyframe?t=5.500", {}, {}, server.playerUrl());
+      const double from = at.mid(at.indexOf("\r\n\r\n") + 4).toDouble();
+      require(mediaPath == ts ? from > 3 && from <= 5.5 : from == 5.5, "wrong start for a jump");
+      const QByteArray part = request("GET", base + "stream?t=" + QByteArray::number(from), {}, {}, server.playerUrl());
+      require(std::abs(streams(part.mid(part.indexOf("\r\n\r\n") + 4)).section(' ', -1).toDouble() - (8 - from)) < 0.9, "the jump starts at the wrong place");
+      for (const char *bad : {"stream?t=-1", "stream?t=nan", "stream?t=1;x", "stream?t=", "stream?t=/etc/passwd"})
+        require(request("GET", base + bad, {}, {}, server.playerUrl()).startsWith("HTTP/1.1 404"), "bad stream position accepted");
+      require(request("GET", base + "stream?t=0", "Origin: https://evil.example\r\n", {}, server.playerUrl()).startsWith("HTTP/1.1 403"), "foreign stream accepted");
+    }
+    {
+      // Not read: ffmpeg waits. Closed: it stops.
+      const QString longVideo = root.filePath(QStringLiteral("long.avi"));
+      encode({"-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x240:d=120:r=10,noise=alls=80:allf=t", "-c:v", "mpeg4", "-q:v", "5", longVideo});
+      auto server = std::make_unique<LocalMediaDelivery>();
+      require(convertible(longVideo, LocalMediaPlayerKind::Video, *server).value("ok").toBool(), "long video refused");
+      QTcpSocket reader;
+      reader.setReadBufferSize(64 * 1024);
+      const QByteArray target = server->playerUrl().path().toLatin1().replace("/player", "/stream?t=0");
+      reader.connectToHost(QHostAddress::LocalHost, server->playerUrl().port());
+      require(waitFor([&] { return reader.state() == QAbstractSocket::ConnectedState; }, 3000), "client connection failed");
+      reader.write("GET " + target + " HTTP/1.1\r\nHost: 127.0.0.1:" + QByteArray::number(server->playerUrl().port()) + "\r\n\r\n");
+      const auto converters = [&] {
+        qsizetype running = 0;
+        for (QProcess *process : server->findChildren<QProcess *>())  // (not the cover's)
+          running += qobject_cast<QTcpSocket *>(process->parent()) && process->state() == QProcess::Running;
+        return running;
+      };
+      require(waitFor([&] { return reader.bytesAvailable() > 1000 && converters() == 1; }, 5000), "conversion did not start");
+      waitFor([] { return false; }, 1500);
+      require(converters() == 1, "ffmpeg ran ahead of an idle player");
+      reader.abort();
+      require(waitFor([&] { return converters() == 0; }, 5000), "ffmpeg outlived its player");
+    }
+    {
+      // A playlist named like a video, and a machine without ffmpeg.
+      const QString fake = root.filePath(QStringLiteral("list.avi"));
+      QFile list(fake);
+      require(list.open(QIODevice::WriteOnly) && list.write("ffconcat version 1.0\nfile /etc/passwd\n") > 0, "playlist fixture failed");
+      list.close();
+      LocalMediaDelivery server;
+      require(!convertible(fake, LocalMediaPlayerKind::Video, server).value("ok").toBool(), "a playlist reached ffmpeg");
+      const QByteArray path = qgetenv("PATH");
+      qputenv("PATH", "/nonexistent");
+      LocalMediaDelivery without;
+      const QJsonObject info = convertible(avi, LocalMediaPlayerKind::Video, without);
+      qputenv("PATH", path);
+      require(info.value("reason") == QLatin1String("no-ffmpeg"), "missing ffmpeg not reported");
+    }
     media.path = QStringLiteral("/etc/passwd"); LocalMediaDelivery refused;
     require(!refused.open(media), "file outside download root accepted");
-    std::cout << "PASS local media delivery: HTML/CSP, MIME, HEAD, full bytes, ranges, invalid range, capability, origin, embedding, host, traversal, preflight, root; no playback" << std::endl;
+    std::cout << "PASS local media delivery: HTML/CSP, MIME, HEAD, full bytes, ranges, invalid range, capability, origin, embedding, host, traversal, preflight, root; conversion, jumps, bounded and stopped ffmpeg; no playback" << std::endl;
     return 0;
   } catch (const std::exception &e) { std::cerr << e.what() << std::endl; return 1; }
 }

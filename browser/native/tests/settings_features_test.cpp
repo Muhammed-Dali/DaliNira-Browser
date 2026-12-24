@@ -5,13 +5,16 @@
 #include "audio/web_audio_effects_controller.h"
 #include "browser_profile_service.h"
 #include "browser_window.h"
+#include "core/simple_mode.h"
 #include "core/workspace_registry.h"
 #include "desktop_tabs/tab_hover_preview.h"
 #include "i18n/i18n.h"
 #include "i18n/language_manager.h"
 #include "i18n/widget_i18n.h"
 #include "layout/browser_layout.h"
+#include "layout/toolbar_features.h"
 #include "media/mpris_settings.h"
+#include "notes/notes_settings.h"
 #include "tiling/tiling_settings.h"
 #include "settings_page.h"
 #include "tab_manager.h"
@@ -24,9 +27,11 @@
 #include <QCheckBox>
 #include <QDir>
 #include <QFrame>
+#include <QHash>
 #include <QImage>
 #include <QLabel>
 #include <QListWidget>
+#include <QMap>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSet>
@@ -98,6 +103,8 @@ int main(int argc, char **argv) {
   auto &quick = dalinira::webapp::WebAppQuickLauncherSettings::instance();
   auto &mpris = dalinira::media::MprisSettings::instance();
   auto &tiling = dalinira::tiling::TilingSettings::instance();
+  auto &notes = dalinira::notes::NotesSettings::instance();
+  CHECK(!notes.enabled() && !dalinira::core::SimpleMode::enabled());  // off by default
   const QList<Source> sources = {
       {QStringLiteral("web_audio"), [&] { return audio.enabled(); }, [&](bool on) { audio.setEnabled(on); }},
       {QStringLiteral("mic_noise"), [&] { return microphone.noiseSuppression(); },
@@ -114,6 +121,7 @@ int main(int argc, char **argv) {
       {QStringLiteral("media_controls"), [&] { return mpris.enabled(); }, [&](bool on) { mpris.setEnabled(on); }},
       {QStringLiteral("quick_launcher"), [&] { return quick.enabled(); }, [&](bool on) { quick.setEnabled(on); }},
       {QStringLiteral("tiling"), [&] { return tiling.enabled(); }, [&](bool on) { tiling.setEnabled(on); }},
+      {QStringLiteral("notes"), [&] { return notes.enabled(); }, [&](bool on) { notes.setEnabled(on); }},
   };
   const auto row = [&page](const QString &id) {
     return page.findChild<QCheckBox *>(QStringLiteral("settings-feature-switch-") + id);
@@ -129,7 +137,7 @@ int main(int argc, char **argv) {
     CHECK(row(source.id));
     CHECK(row(source.id)->isVisibleTo(&page));
   }
-  std::cout << "PASS the card lists all nine features" << std::endl;
+  std::cout << "PASS the card lists every feature" << std::endl;
 
   for (const Source &source : sources) {
     std::cout << "  shows " << source.id.toStdString() << std::endl;
@@ -157,6 +165,96 @@ int main(int argc, char **argv) {
   CHECK(QSettings().value(QStringLiteral("media/mprisEnabled")).toBool() == false);
   CHECK(QSettings().value(QStringLiteral("performance/tabHoverPreviewImages")).toBool() == false);
   std::cout << "PASS a feature row writes the feature's own setting" << std::endl;
+
+  // Simple mode: the extras off with one switch, back exactly as they were.
+  {
+    using dalinira::core::SimpleMode;
+    using namespace dalinira::layout;
+    const QStringList kept{QStringLiteral("tab_sleep"), QStringLiteral("password_autofill")};
+    const QStringList hiddenButtons{QStringLiteral("pulse"), QStringLiteral("passwords"), QStringLiteral("tor")};
+    auto *simple = page.findChild<QCheckBox *>(QStringLiteral("settings-simple-mode-switch"));
+    CHECK(simple && !simple->isChecked());
+    // Every second feature on: a mix, not one value for all.
+    QHash<QString, bool> before;
+    for (qsizetype i = 0; i < sources.size(); ++i) {
+      const bool on = i % 2 == 0 || kept.contains(sources[i].id);
+      sources[i].set(on);
+      before.insert(sources[i].id, on);
+    }
+    setToolbarFeatureVisible(QStringLiteral("passwords"), false);
+    translation->savePreferences();
+    const auto stored = [&] {
+      QMap<QString, QVariant> all;
+      QSettings settings;
+      settings.sync();
+      for (const QString &key : settings.allKeys())
+        if (!key.startsWith(QLatin1String("simpleMode/"))) all.insert(key, settings.value(key));
+      QSettings preferences(profileDir.path() + QStringLiteral("/browser-preferences.ini"), QSettings::IniFormat);
+      for (const QString &key : preferences.allKeys()) all.insert(QStringLiteral("p:") + key, preferences.value(key));
+      return all;
+    };
+    const auto untouched = stored();
+    CHECK(untouched.contains(QStringLiteral("p:workspaces/enabled")));
+    showFeatures();
+    simple->click();
+    CHECK(SimpleMode::enabled());
+    for (const Source &source : sources) {
+      std::cout << "  simple " << source.id.toStdString() << std::endl;
+      CHECK(source.get() == kept.contains(source.id));
+      CHECK(row(source.id)->isChecked() == source.get());
+    }
+    for (const QString &key : hiddenButtons) CHECK(!isToolbarFeatureVisible(key));
+    CHECK(isToolbarFeatureVisible(QStringLiteral("downloads")));
+    translation->savePreferences();  // another setting of that page is saved
+    CHECK(stored() == untouched);    // a crash now loses nothing
+    // One feature by hand, and it alone; also after a restart.
+    for (const Source &source : sources) {
+      if (kept.contains(source.id)) continue;
+      row(source.id)->click();
+      CHECK(source.get());
+      for (const Source &other : sources)
+        CHECK(other.id == source.id || other.get() == kept.contains(other.id));
+      row(source.id)->click();
+      CHECK(!source.get());
+    }
+    row(QStringLiteral("tiling"))->click();
+    SimpleMode::reload();
+    CHECK(SimpleMode::enabled() && tiling.enabled() && !mpris.enabled());
+    simple->click();
+    CHECK(!SimpleMode::enabled());
+    // The two services of this test that store nothing keep what was chosen
+    // last in simple mode; every stored one is as before.
+    for (const Source &source : sources) {
+      if (source.id == QLatin1String("web_audio") || source.id == QLatin1String("mic_noise")) continue;
+      CHECK(source.get() == before.value(source.id));
+      CHECK(row(source.id)->isChecked() == source.get());
+    }
+    CHECK(isToolbarFeatureVisible(QStringLiteral("pulse")) && !isToolbarFeatureVisible(QStringLiteral("passwords")));
+    CHECK(stored() == untouched);
+    setToolbarFeatureVisible(QStringLiteral("passwords"), true);
+    // The real sound effects and microphone settings, which are stored.
+    QSettings().setValue(QStringLiteral("audioEffects/web/global/enabled"), true);
+    QSettings().setValue(QStringLiteral("audioEffects/microphone/noiseSuppression"), true);
+    {
+      WebAudioEffectsController storedAudio;
+      dalinira::audio::MicrophoneEffectsController storedMicrophone(nullptr);
+      CHECK(storedAudio.enabled() && storedMicrophone.noiseSuppression());
+      SimpleMode::setEnabled(true);
+      CHECK(!storedAudio.enabled() && !storedMicrophone.noiseSuppression());
+      storedAudio.resetOutput();  // saves the page's settings
+      storedAudio.setEnabled(true);
+      CHECK(storedAudio.enabled());
+      storedAudio.setEnabled(false);
+      WebAudioEffectsController restarted;
+      CHECK(!restarted.enabled());
+      CHECK(QSettings().value(QStringLiteral("audioEffects/web/global/enabled")).toBool());
+      SimpleMode::setEnabled(false);
+      CHECK(storedAudio.enabled() && storedMicrophone.noiseSuppression() && restarted.enabled());
+    }
+    QSettings().remove(QStringLiteral("audioEffects"));
+    showFeatures();
+  }
+  std::cout << "PASS simple mode turns the extras off and brings every setting back" << std::endl;
 
   // Both places show the same value.
   {

@@ -40,6 +40,10 @@ public:
   // browser's full History intact.
   static void clearRecentVisitedWidget(const BrowserProfileService *profile);
 
+  // Opens a site of this New Tab as `openIn` says ("new-tab" is a background
+  // tab: this New Tab stays selected).
+  void openExternalUrl(const QUrl &url, const QString &openIn);
+
 private:
   void refresh(bool document = false);
   void action(const QJsonObject &event);
@@ -53,7 +57,6 @@ private:
   // ("remove", "remove-gallery") user New Tab backgrounds.
   void changeBackground(const QString &op, const QString &imageId = {});
   void finishBackgroundChange(bool ok, const QString &selectedSource, const QString &message);
-  void openExternalUrl(const QUrl &url, const QString &openIn);
   bool backgroundPickerOpen_ = false;
   void setBackgroundStatus(const QString &message);
   void requestSuggestions(int requestId, const QString &query);

@@ -11,6 +11,7 @@
 //     process crash fail-closed, control loss fail-closed, NETWORK_LIVENESS DOWN fail-closed
 #include "tor/tor_control_client.h"
 #include "tor/tor_process.h"
+#include "tor/tor_directory_cache.h"
 #include "tor/tor_session_manager.h"
 #include "tor/torrc_writer.h"
 
@@ -705,6 +706,96 @@ int testSessionManagerStateMachine(const QString &base, const QString &fakeTorBi
     CHECK(waitUntil([&] { return mgr.state() == TorSessionState::Failed; }, 5000));
     CHECK(mgr.verifiedSocksSocketPath().isEmpty());
     CHECK(mgr.torPid() == 0);
+  }
+
+  // 10. The wait follows the download, not a fixed total time.
+  const auto slowCfg = [&](const QString &tag, const QString &mode) {
+    const QString root = base + QStringLiteral("/slow-") + tag;
+    ::mkdir(QFile::encodeName(root).constData(), 0700);
+    TorSessionManager::Config c = makeCfg(tag, mode, false);
+    c.processConfig.runDirectory = root + QStringLiteral("/tor-run");
+    c.processConfig.dataDirectory = root + QStringLiteral("/tor-data");
+    c.bootstrapTimeoutMs = 20000;
+    c.bootstrapStallTimeoutMs = 500;
+    c.trafficPollMs = 100;
+    return c;
+  };
+  {
+    // 60% for three times the stall limit while bytes arrive: it waits.
+    TorSessionManager mgr;
+    CHECK(mgr.enable(slowCfg(QStringLiteral("down"), QStringLiteral("slow-then-done"))));
+    CHECK(waitUntil([&] { return mgr.state() == TorSessionState::Connected; }, 8000));
+    CHECK(mgr.bootstrapAttempt() == 1);
+  }
+  {
+    // Silent: started again once, on the kept lists but with other entry
+    // relays, and never usable in between.
+    TorSessionManager mgr;
+    bool leaked = false, failed = false;
+    QList<TorSessionState> history;
+    QObject::connect(&mgr, &TorSessionManager::stateChanged, &mgr, [&](TorSessionState next, TorSessionState) {
+      history.append(next);
+      if (next != TorSessionState::Connected && !mgr.verifiedSocksSocketPath().isEmpty()) leaked = true;
+    });
+    QObject::connect(&mgr, &TorSessionManager::failClosedTriggered, &mgr, [&] { failed = true; });
+    CHECK(mgr.enable(slowCfg(QStringLiteral("once"), QStringLiteral("stall-once"))));
+    CHECK(waitUntil([&] { return mgr.state() == TorSessionState::Connected; }, 8000));
+    CHECK(mgr.bootstrapAttempt() == 2 && !leaked && !failed);
+    CHECK(history == QList<TorSessionState>({TorSessionState::Starting, TorSessionState::Bootstrapping,
+                                             TorSessionState::Starting, TorSessionState::Bootstrapping,
+                                             TorSessionState::Connected}));
+    mgr.disable();  // before the lists above are gone
+  }
+  {
+    // Silent both times: it stops, says why, and no process is left.
+    TorSessionManager mgr;
+    CHECK(mgr.enable(slowCfg(QStringLiteral("never"), QStringLiteral("stall"))));
+    CHECK(waitUntil([&] { return mgr.state() == TorSessionState::Failed; }, 8000));
+    CHECK(mgr.bootstrapAttempt() == 2 && mgr.failedOnSlowNetwork());
+    CHECK(mgr.lastError().contains(QLatin1String("60% (loading_descriptors)")));
+    CHECK(mgr.torPid() == 0 && mgr.verifiedSocksSocketPath().isEmpty());
+    // Other failures are not called a slow network.
+    CHECK(mgr.enable(makeCfg(QStringLiteral("not-slow"), QStringLiteral("no-socks-socket"), false)));
+    CHECK(waitUntil([&] { return mgr.state() == TorSessionState::Failed; }, 5000));
+    CHECK(!mgr.failedOnSlowNetwork());
+  }
+  {
+    // An endless trickle still ends at the upper limit, without a new start.
+    TorSessionManager mgr;
+    TorSessionManager::Config c = slowCfg(QStringLiteral("limit"), QStringLiteral("slow"));
+    c.bootstrapTimeoutMs = 2000;
+    CHECK(mgr.enable(c));
+    CHECK(waitUntil([&] { return mgr.state() == TorSessionState::Failed; }, 6000));
+    CHECK(mgr.bootstrapAttempt() == 1 && mgr.failedOnSlowNetwork());
+  }
+
+  // 11. Kept lists: only Tor's public lists, only in memory.
+  {
+    using dalinira::tor::TorDirectoryCache;
+    const auto write = [](const QString &path, const QByteArray &data) {
+      QFile file(path);
+      return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+    };
+    const QString from = base + QStringLiteral("/lists-from"), to = base + QStringLiteral("/lists-to");
+    CHECK(::mkdir(QFile::encodeName(from).constData(), 0700) == 0);
+    TorDirectoryCache::clear();
+    CHECK(write(from + QStringLiteral("/cached-microdescs.new"), "descriptors"));
+    CHECK(write(from + QStringLiteral("/state"), "Guard in=default"));
+    TorDirectoryCache::remember(from);
+    CHECK(TorDirectoryCache::size() == 0);  // without a consensus the rest is useless
+    CHECK(write(from + QStringLiteral("/cached-microdesc-consensus"), "consensus"));
+    CHECK(QFile::link(QStringLiteral("/etc/hostname"), from + QStringLiteral("/cached-certs")));
+    TorDirectoryCache::remember(from);
+    TorDirectoryCache::restore(to);
+    CHECK(QDir(to).entryList(QDir::Files, QDir::Name) ==
+          QStringList({QStringLiteral("cached-microdesc-consensus"), QStringLiteral("cached-microdescs.new")}));
+    struct stat st {};
+    CHECK(::stat(QFile::encodeName(to).constData(), &st) == 0 && (st.st_mode & 0777) == 0700);
+    CHECK(::stat(QFile::encodeName(to + QStringLiteral("/cached-microdescs.new")).constData(), &st) == 0 &&
+          (st.st_mode & 0777) == 0600);
+    QFile copy(to + QStringLiteral("/cached-microdesc-consensus"));
+    CHECK(copy.open(QIODevice::ReadOnly) && copy.readAll() == "consensus");
+    TorDirectoryCache::clear();
   }
 
   std::cout << "PASS tor_session_manager (default-off, isolation gate, 6-state machine, offline guard, crash/disconnect/liveness fail-closed)" << std::endl;

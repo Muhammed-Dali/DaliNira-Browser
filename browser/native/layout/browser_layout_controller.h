@@ -6,6 +6,7 @@
 #include <QPointer>
 #include <QRect>
 #include <QTimer>
+#include "auto_hide.h"
 #include "browser_layout.h"
 
 class QPropertyAnimation;
@@ -81,10 +82,10 @@ class BrowserLayoutController : public QObject {
  public:
   // Pointer-leave grace before the panel hides (no flicker when the pointer
   // grazes its border), and the edge band that reveals it.
-  static constexpr int kHideDelayMs = 300;
+  static constexpr int kHideDelayMs = kAutoHideDelayMs;
   static constexpr int kRevealEdgePx = 6;
-  static constexpr int kLeaveSlackPx = 32;
-  static constexpr int kSlideMs = 150;
+  static constexpr int kLeaveSlackPx = kAutoHideLeaveSlackPx;
+  static constexpr int kSlideMs = kAutoHideSlideMs;
   // A navigation (leaving New Tab, a submitted address, a bookmark) takes the
   // panel away by itself: a slower glide, wherever the pointer is.
   static constexpr int kNavigationSlideMs = 220;
@@ -150,7 +151,8 @@ class BrowserLayoutController : public QObject {
   // hides it after kHideDelayMs, or at once beyond kLeaveSlackPx. Event-driven
   // only: Qt mouse moves (application filter) and, from an engine page that
   // hides them from Qt, EngineView::pagePointerMoved. No polling.
-  void updatePanelForPointer(const QPoint &globalPos);
+  // stampMs: the event's own time, 0 if unknown.
+  void updatePanelForPointer(const QPoint &globalPos, qint64 stampMs = 0);
   void updateFloatingPanelForPointer(const QPoint &globalPos) { updatePanelForPointer(globalPos); }
 
   // Zen's compact mode, top edge. Side layouts have no window-wide strip
@@ -206,6 +208,8 @@ class BrowserLayoutController : public QObject {
   QRect outsideBody(const QRect &geometry) const;
   void stopSlide();
   void hidePointerRevealed();
+  // The pointer left the window over the panel's own edge.
+  void pointerLeftOverPanelEdge();
   bool pointerOverPanel(const QPoint &globalPos) const;
   bool clearPanelFocus();
   void panelFocusLost();
@@ -243,6 +247,8 @@ class BrowserLayoutController : public QObject {
   // After a navigation collapse with the pointer resting in the edge band:
   // no reveal until the pointer has left the band once.
   bool revealSuppressed_ = false;
+  PointerExitTracker exit_;      // in the body's coordinates
+  bool pointerOutside_ = false;  // it left over the panel's edge and is not back
   bool navigationCollapse_ = false;  // applyState: the glide of a navigation
   bool docked_ = false;
   int dockedWidth_ = 224;

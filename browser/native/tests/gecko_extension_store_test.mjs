@@ -147,7 +147,9 @@ const modules = {
   assert.deepEqual({ ...DaliNiraExtensionPolicy.support('@testpilot-containers', raw) },
     { support: 'partial', missing: ['contextualIdentities', 'history', 'omnibox'] });
 }
+let pagesLetGo = 0;  // no running blocker here: held pages must not wait for one
 const context = vm.createContext({
+  DngBlockerWait: { gate: { absent: () => { pagesLetGo++; } } },
   ChromeUtils: { importESModule: url => { assert.ok(url in modules, url); return modules[url]; } },
   Services: hostServices,
   DngIpc: { connected: true, protocol: 3, send: (type, data) => { messages.push({ type, ...data }); return true; } },
@@ -487,4 +489,5 @@ assert.equal((await api.setPolicyMode('signed', true)).autoUpdate, true);
 prefs.set('dalinira.tor.mode', true);
 assert.equal((await api.setPolicyMode('signed')).mode, 'tor', 'Tor stays Tor');
 prefs.delete('dalinira.tor.mode');
+assert.ok(pagesLetGo > 0, 'pages do not wait when no blocker runs');
 console.log('PASS extension store: policy modes, AMO-only install consent, refusals, answers, Gecko notices, themes');

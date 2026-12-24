@@ -35,6 +35,7 @@
 #include <atomic>
 #include <cstring>
 
+#include "gecko_wayland_cursor_image.h"
 #include "gecko_wayland_dmabuf_readback.h"
 #include "gecko_wayland_fractional_scale.h"
 #include "gecko_wayland_gpu_device.h"  // GpuSourceLease
@@ -2760,6 +2761,9 @@ void GeckoWaylandPageWindow::applyCursorImage() {
     std::memcpy(image.scanLine(y), data + qsizetype(y) * stride, size_t(width) * 4);
   wl_shm_buffer_end_access(shm);
   const int scale = qMax(1, cursorSurface_->bufferScale());
+  // Only Qt's Wayland cursors have padded rows; elsewhere the image is as sent.
+  if (QGuiApplication::platformName().startsWith(QLatin1String("wayland")))
+    image = cursorImageWithoutRowPadding(image, scale);
   QPixmap pixmap = QPixmap::fromImage(std::move(image));
   pixmap.setDevicePixelRatio(scale);
   setCursor(QCursor(pixmap, cursorHotspot_.x(), cursorHotspot_.y()));

@@ -415,6 +415,20 @@ bool TorControlClient::queryVersion(QString *error) {
                      error);
 }
 
+bool TorControlClient::queryTrafficRead(QString *error) {
+  return sendCommand(QStringLiteral("GETINFO traffic/read"),
+                     [this](const Reply &r) {
+                       if (!r.ok()) return;
+                       for (const QString &line : r.lines) {
+                         if (!line.startsWith(QLatin1String("traffic/read="))) continue;
+                         bool ok = false;
+                         const qint64 bytes = line.mid(13).trimmed().toLongLong(&ok);
+                         if (ok && bytes >= 0) emit trafficReadReceived(bytes);
+                       }
+                     },
+                     error);
+}
+
 bool TorControlClient::sendShutdown(QString *error) {
   if (!sendCommand(QStringLiteral("SIGNAL SHUTDOWN"), nullptr, error)) return false;
   socket_.flush();

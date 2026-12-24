@@ -470,7 +470,7 @@ void runR8(Verifier &v, BrowserWindow *window, TorBrowserService *tor) {
   v.check(QStringLiteral("r8.fail_closed_on_tor_crash"),
           tripped && refusedNew == -1 && !tor->canOpenTorTab() && !window->torGeckoBackend() && geckoGone &&
               !activeProfile.isEmpty() && !QFileInfo::exists(activeProfile) && window->tabCount() == tabsAtFail &&
-              window->torBanner()->statusLabel()->text().contains(QStringLiteral("FAIL-CLOSED")) && popup &&
+              window->torBanner()->statusLabel()->text().contains(I18n::text(QStringLiteral("tor.banner_fail_closed"))) && popup &&
               !popup->alertCard()->isHidden());
   v.check(QStringLiteral("r8.screenshot_fail_closed"), v.grab(popup, QStringLiteral("r8-05-fail-closed.png")));
   window->torButton()->hidePopup();

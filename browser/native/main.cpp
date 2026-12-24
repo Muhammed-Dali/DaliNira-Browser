@@ -69,6 +69,7 @@
 #include <cstdio>
 #include <thread>
 #include "i18n/i18n.h"
+#include "desktop_tabs/tab_appearance.h"
 #include "i18n/language_manager.h"
 #include "i18n/widget_i18n.h"
 #include "onboarding/onboarding_manager.h"
@@ -751,8 +752,13 @@ int main(int argc, char *argv[]) {
           break;
         }
       }
-      geckoPtr->setLivePreferences(
-          dalinira::engine::GeckoHostProcess::livePreferencesFor(prefsIni, &appSettings, envProxy));
+      QJsonObject live = dalinira::engine::GeckoHostProcess::livePreferencesFor(prefsIni, &appSettings, envProxy);
+      // Shown over a page that waits for the ad blocker (blocker-wait.js).
+      for (const char *key : {"title", "detail", "open"})
+        live.insert(QStringLiteral("dalinira.blockerwait.") + QLatin1String(key),
+                    I18n::text(QStringLiteral("blocker_wait.") + QLatin1String(key)));
+      live.insert(QStringLiteral("dalinira.blockerwait.light"), dalinira::desktop_tabs::tabsUseLightTheme());
+      geckoPtr->setLivePreferences(live);
       const bool useStrictFp = profileService.etpMode() == QLatin1String("strict") ||
                                profileService.isStrictResistFingerprintingEnabled() ||
                                (profileService.etpMode() == QLatin1String("custom") &&
@@ -761,6 +767,7 @@ int main(int argc, char *argv[]) {
     };
     pushLiveGeckoPrefs();
     QObject::connect(&profileService, &BrowserProfileService::contentSettingsChanged, geckoPtr, pushLiveGeckoPrefs);
+    QObject::connect(&dalinira::i18n::LanguageManager::instance(), &dalinira::i18n::LanguageManager::languageChanged, geckoPtr, pushLiveGeckoPrefs);
     QObject::connect(&profileService, &BrowserProfileService::secureDnsChanged, geckoPtr, pushLiveGeckoPrefs);
     QObject::connect(&profileService, &BrowserProfileService::trackingProtectionChanged, geckoPtr, pushLiveGeckoPrefs);
   }
@@ -804,10 +811,6 @@ int main(int argc, char *argv[]) {
 
   // TabDragController delegates for tab dragging between windows.
   BrowserWindow::installTabDragDelegates();
-
-  // The command line's first page, if any (the same rules the single-instance
-  // handoff above applies).
-  const QUrl startupUrl = launchUrls.isEmpty() ? QUrl() : launchUrls.first();
 
   // A normal browser window as the startup opens it: with the saved session
   // (when restoring is on) or the command line's pages, else a first tab.
@@ -893,7 +896,7 @@ int main(int argc, char *argv[]) {
   const bool isVerifyTorLive = !verifyTorLiveOutDir.isEmpty() || !verifyTorR8OutDir.isEmpty();
   const bool onboardingNeeded = !isVerifyTorLive && (forceStandaloneOnboarding ||
       dalinira::onboarding::OnboardingManager::shouldShow());
-  if (onboardingNeeded && startupUrl.isEmpty() && !launchApp) {
+  if (onboardingNeeded && launchUrls.isEmpty() && !launchApp) {
     // Show ONLY the dedicated standalone setup window (like Zen Browser)
     auto *receiver = new dalinira::onboarding::ProfileDataReceiverAdapter(&profileService, &app);
     auto *searchPrivacy = new dalinira::onboarding::ProfileSearchPrivacyAdapter(&profileService, &app);
@@ -937,10 +940,10 @@ int main(int argc, char *argv[]) {
   } else {
     // An installed app's launcher opens only the app's window (and a browser
     // window for pages also on its command line); otherwise the normal
-    // browser launch, with the command line's first page if any.
+    // browser launch, with the command line's pages if any.
     if (launchApp) BrowserWindow::openWebAppWindow(services, *launchApp);
     if (!launchApp || !launchUrls.isEmpty()) {
-      BrowserWindow *window = openBrowserWindow(startupUrl.isEmpty() ? QList<QUrl>() : QList<QUrl>{startupUrl}, false);
+      BrowserWindow *window = openBrowserWindow(launchUrls, false);
       if (!isVerifyTorLive) {
         QTimer::singleShot(1200, window, [window] { checkDefaultBrowser(window); });
       } else if (!verifyTorR8OutDir.isEmpty()) {
@@ -1276,10 +1279,9 @@ int main(int argc, char *argv[]) {
                          !window->torGeckoBackend() && !window->currentEngineView() &&
                          !activeProfile.isEmpty() && !QFileInfo::exists(activeProfile) &&
                          window->tabCount() == tabsAtFail &&
-                         window->torBanner()->statusLabel()->text().contains(QStringLiteral("FAIL-CLOSED")) &&
+                         window->torBanner()->statusLabel()->text().contains(I18n::text(QStringLiteral("tor.banner_fail_closed"))) &&
                          popup && !popup->alertCard()->isHidden() &&
-                         popup->alertLabel()->text().contains(
-                             I18n::text(QStringLiteral("tor.alert_fail_closed")).section(QLatin1Char('\n'), 0, 0)));
+                         popup->alertLabel()->text() == I18n::text(QStringLiteral("tor.alert_fail_closed")));
 
             // Screenshot 4: Real Fail-Closed alert view (red TorTabBanner + red TorControlPopup alert card).
             recCheck(QStringLiteral("screenshot.04_fail_closed_alert"),

@@ -113,7 +113,7 @@ class DngPageAction extends DngPageActionBase {
     if (popup) popup.panel.hidePopup();
   }
 
-  click(tab) {
+  click(tab, topInset = 0) {
     const tabs = DaliNiraHostRegistry.service("DngTabs");
     if (!tabs?.isActive(tab) || tab.closing || tab.crashed ||
         !this.extension.tabManager.canAccessTab(tab)) {
@@ -126,7 +126,7 @@ class DngPageAction extends DngPageActionBase {
     }
     const url = this.triggerClickOrPopup(tab);
     if (url?.startsWith(this.extension.baseURI.spec)) {
-      dngShowActionPopup(this, tab, url);
+      dngShowActionPopup(this, tab, url, topInset);
     }
     return true;
   }

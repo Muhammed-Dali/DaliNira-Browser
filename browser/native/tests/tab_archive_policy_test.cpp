@@ -126,6 +126,11 @@ void keepListTakesDomainsAndAddresses() {
   for (const char *nothing : {"", "   ", "/", "https://", "?x=1", "dalinira://settings/", "file:///etc/passwd"})
     EXPECT(normalizeKeepSite(nothing).isEmpty());
 
+  for (const char *name : {"gmail", " Gmail ", "gmail/inbox", "www.gmail"}) EXPECT(dalinira::isIncompleteKeepSite(name));
+  for (const char *complete : {"mail.google.com", "discord.com/channels", "localhost", "localhost:8080", "192.168.1.5",
+                               "http://nas", "http://nas/photos", "", "not a site"})
+    EXPECT(!dalinira::isIncompleteKeepSite(complete));
+
   const QString domain = normalizeKeepSite("discord.com");
   EXPECT(matchesKeepSite(QUrl("https://discord.com/channels/1"), domain));
   EXPECT(matchesKeepSite(QUrl("http://canary.discord.com:8080/"), domain));

@@ -73,5 +73,9 @@ KeepOpenReasons reasonsToKeepOpen(const TabArchiveFacts &tab, const TabArchiveRu
 // address with everything below it. Empty when `text` is neither.
 QString normalizeKeepSite(const QString &text);
 bool matchesKeepSite(const QUrl &url, const QString &entry);
+// A bare name such as "gmail": accepted by normalizeKeepSite(), but no web
+// site is called that. Names on the local network ("localhost", or any name
+// typed with http://) are complete.
+bool isIncompleteKeepSite(const QString &text);
 
 }  // namespace dalinira

@@ -4,20 +4,44 @@ All notable release-facing changes to DaliNira Browser are documented here.
 
 ## [Unreleased]
 
+## [9.1.5] - 2026-12-25
+
 ### Added
 
 - Tab archive: tabs you have not used for a while can move out of the tab bar into an archive. DaliNira always asks first and closes a tab only once its archive entry is saved; without an answer nothing is archived. Pinned, grouped and split view tabs, tabs that play media, tabs with detected unsaved text, private windows and Tor tabs are left alone. Off by default (Settings > Performance > Tab archive).
 - Tab archive page (main menu > Tab archive, or `dalinira://archive`): search by name, address and date, and open or delete tabs one by one or as a group. A tab opens in its own container and workspace.
 - Switch workspaces by swiping: a two-finger sideways swipe over the side panel goes to the next or previous workspace, one per swipe. Off by default (Settings > Workspaces and containers).
 - Full sleep time (Settings > Performance > Sleep timing): choose when unused tabs free their memory, or only when memory is low. Light sleep has its own time. The page also shows how many tabs are in light and full sleep, and what keeps the others awake.
+- Square tab style (Settings > Appearance > tab styles): right-angled corners for the tabs at the top and in the side panel, also under the pointer.
+- Media Player (main menu > Media Player; a keyboard shortcut can be assigned, none is by default): plays music and videos from this computer. Choose a file, drop one on the page, or pick from your downloads. Only files you choose yourself are opened, and only if their content really is audio or video; websites cannot open the player or see a file's path. Nothing is remembered about the files you open. DaliNira does not become the system's default player.
+- Formats the engine cannot play (WMA, AIFF, AVI, WMV, FLV, MPEG, TS, 3GP, MKV and MOV with older codecs) are converted by the installed ffmpeg while they play, without waiting and without temporary files; seeking works. Where possible only the container is changed. Without ffmpeg the player says so and offers "Open in external application".
+- Auto-hide top bar (Settings > Appearance, classic layout, off by default): on web pages the tabs, address bar and bookmarks bar hide together and the page uses the whole window. Rest the pointer on the window's top edge, or move it out of the window over that edge (to a system panel above it), and they slide down over the page without moving it; if the pointer does not come back they hide after about 1.5 seconds. They stay open while you type an address or a menu, prompt, extension window or find bar is open, and show briefly when you change tabs or the site changes.
+- Simple mode (Settings > Features, also asked on the first start as "Full" or "Simple"; off by default): one switch turns off sound effects, media controls, the web app quick launcher, page translation, workspaces, tab tiling, tab preview images and notes, hides their toolbar buttons, shortens the main menu and leaves only the search box and shortcuts on New Tab. Tabs, bookmarks, history, downloads, uBlock Origin, privacy settings, Lang Password, tab sleeping and extensions stay as they are, and Tor tabs open from the main menu. Your own settings are never overwritten: turning it off brings them all back, also after a crash, and no tab, workspace, tile group or note is lost. A single feature can still be turned on by hand.
+- Notes (Settings > Features > Notes, off by default): a small plain-text panel beside the page with notes for this site and general notes, opened from the main menu; a keyboard shortcut can be assigned. Notes save themselves and can be searched, deleted, restored and exported as a text file. They stay on this computer; websites and extensions cannot read them or tell that they exist. In private windows and Tor tabs nothing is saved, saved notes are not shown, and the panel says so.
 - "Clear browsing data" can also delete the tab archive. Deleting a container also deletes its archived tabs and says how many.
 
 ### Changed
 
 - Settings > Workspaces and containers: a clearer page with lists, colors and labelled buttons. Creating, renaming and deleting use the same windows here and in the side panel.
 
+- Web pages wait at start-up until ad blocking is ready. If that takes longer than a moment, the page area says "Preparing ad blocking" and offers "Open without waiting". New Tab, Settings and the address bar do not wait, and a page never waits longer than 30 seconds.
+
 ### Fixed
 
+- Downloaded music and videos play again. Since 9.1.3 the player stayed at 00:00 while sound effects were on: it waited for a message that no longer came. If effects are not ready within two seconds, the file now plays without them, and if playback does not start the player says why.
+- A file you open in the player starts by itself, and "Open in external application" follows the player's look.
+- New Tab customization panel: names and buttons no longer cover each other, as on the Shortcuts page. Buttons that do not fit go to the next line, on every page of the panel, in every language, in narrow windows and with large text.
+- Tor mode no longer gives up on a slow network after a fixed 90 seconds. It waits as long as the download continues, starts again once by itself after a minute without any progress, and ends after five minutes at most. The downloaded relay lists are reused until the browser is closed, so switching Tor on again is faster; they are kept in memory only. If Tor cannot connect, the panel says so in plain words, with a "Try again" button and the technical reason below. Tor tabs still never connect directly.
+- "Save as PDF" in the main menu has an icon.
+- Auto-hide side tabs: the panel also opens when a fast pointer leaves the window over the panel's own edge. If the pointer does not come back, it hides after about 1.5 seconds.
+- Bookmarks opened with Ctrl+click or the middle button (bookmarks bar, folders and side panel) now open in the background and keep the current tab selected, as on the New Tab page. Ctrl+Shift+click switches to the new tab and Shift+click opens a new window. A background tab shows the site's address until its title arrives, not "New Tab".
+- The first page opened after installing DaliNira no longer loads before ad blocking works.
+- Sound effects apply from the first moment of the next video. With the audio site list or a site's own audio profile, the start of each new video on YouTube played without effects.
+- Several addresses given to DaliNira while it is closed all open now, not only the first.
+- The mouse pointer over a page is no longer torn into stripes on Hyprland with NVIDIA graphics (not yet tried on a real device).
+- After a restart, restored tabs that were not loaded yet are no longer shown as "The page is busy" under Settings > Performance. They are counted as not loaded yet, and are not asked to sleep.
+- Sites never archived: an incomplete name such as "gmail", which matched no site, now shows a warning with the right address and can be corrected with one click.
+- The appearance reset under Settings > Reset now also works when the Appearance page was not opened first.
 - Large sites such as YouTube, GitHub, Reddit and Facebook now go to full sleep. A page that listens for closing is asked quietly, without a window; it stays awake if it objects or does not answer. Tabs with unsaved text, media, an open prompt and pinned tabs stay protected.
 - A tab that cannot sleep is no longer asked every second: the wait grows, and starts over when you use the tab.
 - Full sleep and the tab archive no longer miss unsent text in rich text editors, page components, code editors, embedded frames and forms that track their own changes.

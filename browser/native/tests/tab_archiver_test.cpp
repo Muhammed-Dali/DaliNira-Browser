@@ -7,6 +7,7 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QLabel>
@@ -542,6 +543,39 @@ SettingsPage *settingsPage(BrowserWindow &window, SettingsPage::Category categor
   return window.findChild<SettingsPage *>();
 }
 
+// After a restart only the shown tab loads. The others are counted as not
+// loaded yet, not as tabs that something keeps from sleeping.
+void restoredTabsWaitUnasked() {
+  Browser b(false);
+  auto *performance = b.tabs.performanceManager();
+  QVector<SavedTab> saved(3);
+  for (int i = 0; i < 3; ++i) saved[i].url = QUrl(QStringLiteral("https://restored%1.example/").arg(i));
+  saved[0].active = true;
+  b.window->restoreSession(saved);
+  Browser::settle();
+  const auto waitingTab = [&] {
+    for (int i = 0; i < b.window->tabCount(); ++i)
+      if (b.window->tabInfo(i).deferredUrl.isValid()) return i;
+    return -1;
+  };
+  EXPECT(performance->sleepSummary().waiting == 2 && performance->sleepSummary().obstacles.isEmpty());
+  auto *page = settingsPage(*b.window, SettingsPage::Category::Performance);
+  REQUIRE(page);
+  auto *line = page->findChild<QLabel *>("settings-waiting-tabs-label");
+  auto *obstacles = page->findChild<QLabel *>("settings-sleep-obstacles-label");
+  REQUIRE(line && obstacles);
+  EXPECT(!line->isHidden() && line->text().contains(QLatin1Char('2')) && obstacles->isHidden());
+  REQUIRE(waitingTab() >= 0);
+  EXPECT(!performance->canSleepNow(b.window->tabInfo(waitingTab()).uuid));
+  b.window->switchTab(waitingTab());  // loads now
+  Browser::settle();
+  EXPECT(performance->sleepSummary().waiting == 1 && line->text().contains(QLatin1Char('1')));
+  REQUIRE(waitingTab() >= 0);
+  b.window->closeTab(waitingTab());
+  Browser::settle();
+  EXPECT(performance->sleepSummary().waiting == 0 && line->isHidden());
+}
+
 void settingsCard() {
   Browser b(false);
   auto *page = settingsPage(*b.window, SettingsPage::Category::Performance);
@@ -574,6 +608,44 @@ void settingsCard() {
     EXPECT(status->isVisible());
     EXPECT(b.archiver->keepSites().size() == 1);
   }
+
+  // A name that matches no site: a warning while typing, and the right address.
+  auto *correct = page->findChild<QPushButton *>("settings-tab-archive-add-correct");
+  REQUIRE(correct);
+  const auto rest = [] {
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 700) QApplication::processEvents(QEventLoop::AllEvents, 20);
+  };
+  input->setText("mail.google.com");
+  rest();
+  EXPECT(!status->isVisible() && !correct->isVisible());
+  input->setText("shop");
+  EXPECT(!status->isVisible());  // not yet: still typing
+  rest();
+  EXPECT(status->isVisible() && status->text().contains("shop.com") && !correct->isVisible());
+  add->click();
+  EXPECT(status->isVisible() && b.archiver->keepSites().size() == 1 && input->text() == "shop");
+  for (const char *meant : {"gmail", "Gmail", "gmail.com", "https://www.gmail.com/"}) {
+    input->setText(meant);
+    add->click();
+    EXPECT(status->text().contains("mail.google.com") && correct->isVisible());
+    EXPECT(b.archiver->keepSites().size() == 1);
+  }
+  correct->click();
+  EXPECT(b.archiver->keepSites() == (QStringList{"shop.example/basket", "mail.google.com"}));
+  EXPECT(input->text().isEmpty() && !status->isVisible() && !correct->isVisible());
+  input->setText("gmail");
+  rest();
+  EXPECT(status->isVisible() && !correct->isVisible());  // already on the list
+  input->setText("http://docs");
+  rest();
+  EXPECT(!status->isVisible() && !correct->isVisible());
+  input->setText("http://nas");
+  add->click();
+  EXPECT(b.archiver->keepSites().last() == "nas");
+  b.archiver->setKeepSites({"shop.example/basket"});
+  Browser::settle();
 
   const QList<QPair<const char *, const char *>> suggested{
       {"Gmail", "https://mail.google.com/mail/u/0/#inbox"},
@@ -775,6 +847,7 @@ int main(int argc, char **argv) {
   notRightAfterAWakeUp();
   nothingInFullScreen();
   shortTimesForTryingOut();
+  restoredTabsWaitUnasked();
   settingsCard();
   privateWindowsHaveNoCard();
   clearingBrowsingData();

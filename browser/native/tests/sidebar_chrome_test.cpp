@@ -16,6 +16,7 @@
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QSettings>
+#include <QPushButton>
 #include <QRadioButton>
 #include <QScreen>
 #include <QSlider>
@@ -29,6 +30,9 @@
 #include "recording_engine_backend.h"
 #include "core/browser_profile_service.h"
 #include "core/browser_ui_metrics.h"
+#include "desktop_tabs/tab_appearance.h"
+#include "desktop_tabs/tab_drag_types.h"
+#include "i18n/i18n.h"
 #include "desktop_tabs/tab_hover_card.h"
 #include "desktop_tabs/tab_strip_widget.h"
 #include "desktop_tabs/tab_throbber.h"
@@ -698,6 +702,97 @@ int main(int argc, char **argv) {
   CHECK(foundBookmark);
   menu->close(); settle();
   CHECK(currentBookmarkBarMode() == barMode);
+
+  // The tab styles: applied at once to the strip and the side panel. Standard
+  // and Modern Capsule keep their 9.1.4 numbers; Square has right angles only.
+  {
+    using namespace dalinira::desktop_tabs;
+    const QRectF tab(100, 0, 240, 40);
+    auto *tabs = window.tabStrip();
+    auto *grid = window.findChild<QWidget *>(QStringLiteral("sidePanelQuickAccess"));
+    CHECK(grid && tabs);
+    const auto choose = [&](TabStyle style) {
+      dalinira::ui_profile::setVisualValue(QStringLiteral("browser/tabStyle"), tabStylePreferenceValue(style));
+      BrowserWindow::refreshTabStyleInAllWindows();
+      settle();
+      CHECK(tabs->tabStyle() == style);
+    };
+    const QString plainPanel = panel->styleSheet(), plainGrid = grid->styleSheet();
+    const auto &standard = tabAppearance(TabStyle::ChromeCurved);
+    const auto &capsule = tabAppearance(TabStyle::FloatingPill);
+    CHECK(standard.topCornerRadius == 8 && standard.bottomCornerRadius == 10 && standard.hoverCornerRadius == 8);
+    CHECK(capsule.topCornerRadius == 10 && capsule.bottomCornerRadius == 10 && capsule.hoverCornerRadius == 10);
+    CHECK(plainPanel.contains(QStringLiteral("#sidePanelTabList::item { height:32px; padding:0 4px; border-radius:8px;")));
+    for (const TabStyle style : {TabStyle::Square, TabStyle::FloatingPill, TabStyle::ChromeCurved}) {
+      const bool square = style == TabStyle::Square;
+      choose(style);
+      if (!square) CHECK(panel->styleSheet() == plainPanel && grid->styleSheet() == plainGrid);
+      // As painted: the corner of the selected row and of the row under the
+      // pointer is filled only when square.
+      for (const bool hovered : {false, true}) {
+        QListWidget list;  // same sheet, no scrolling or hidden panel involved
+        list.setObjectName(QStringLiteral("sidePanelTabList"));
+        list.setStyleSheet(hovered ? panel->styleSheet().replace(QStringLiteral("::item:hover"), QStringLiteral("::item:enabled"))
+                                   : panel->styleSheet());
+        list.resize(200, 100);
+        list.addItem(QStringLiteral("tab"));
+        if (!hovered) list.setCurrentRow(0);
+        list.show();
+        settle();
+        const QImage image = list.viewport()->grab().toImage();
+        const qreal ratio = image.devicePixelRatio();
+        const QRect row = list.visualItemRect(list.item(0));
+        const auto at = [&](int x, int y) { return image.pixelColor(qRound(x * ratio), qRound(y * ratio)); };
+        const QColor inside = at(row.center().x() + 40, row.center().y()), outside = at(row.center().x(), row.bottom() + 20);
+        CHECK(inside != outside);
+        CHECK((at(row.left() + 3, row.top() + 2) == inside) == square);
+      }
+      // The strip: the corner itself belongs to the tab, no shoulder leaves it.
+      const QRectF hover = tabSurfaceRect(tab, style, false);
+      CHECK(tabSurfacePath(tab, 40, style, false).contains(hover.topLeft() + QPointF(0.5, 0.5)) == square);
+      const QRectF active = tabSurfaceRect(tab, style, true);
+      const QPainterPath shape = tabSurfacePath(tab, 40, style, true);
+      CHECK(shape.contains(active.topLeft() + QPointF(0.5, 0.5)) == square);
+      if (square) CHECK(qAbs(shape.boundingRect().left() - tab.left()) < 0.01);
+    }
+
+    // Settings > Reset works although Appearance was never opened.
+    choose(TabStyle::Square);
+    SettingsPage::Hooks hooks;
+    hooks.refreshTabStyle = &BrowserWindow::refreshTabStyleInAllWindows;
+    SettingsPage settings(&profile, hooks);
+    settings.setCategory(SettingsPage::Category::Reset);
+    QPushButton *reset = nullptr;
+    for (auto *button : settings.findChildren<QPushButton *>())
+      if (button->text() == dalinira::i18n::I18n::text(QStringLiteral("settings.appearance.reset_new_tab_accessible"))) reset = button;
+    CHECK(reset);
+    reset->click();
+    CHECK(tabs->tabStyle() == TabStyle::ChromeCurved && !squareTabsChosen());
+    CHECK(panel->styleSheet() == plainPanel);
+    if (const QString shots = qEnvironmentVariable("DALINIRA_TAB_SNAPSHOT_DIR"); !shots.isEmpty()) {
+      // Pictures for people: each style in both layouts, dark, with a few tabs.
+      window.resize(1100, 720);
+      while (window.tabCount() < 3) window.addNewTab(QUrl(QStringLiteral("https://site%1.example/").arg(window.tabCount())));
+      BrowserWindow::applyAppearanceToAllWindows(QStringLiteral("dark"));
+      for (const TabStyle style : {TabStyle::FloatingPill, TabStyle::Square, TabStyle::ChromeCurved}) {
+        choose(style);
+        for (const auto mode : {BrowserLayoutMode::Classic, BrowserLayoutMode::VerticalTabsLeft}) {
+          window.applyLayoutMode(mode);
+          settle(400);
+          window.switchTab(1);
+          settle(400);
+          window.grab(mode == BrowserLayoutMode::Classic ? QRect(0, 0, 760, 90) : QRect(0, 0, 330, 430)).save(
+              shots + QStringLiteral("/%1-%2.png").arg(layoutModeToString(mode), tabStylePreferenceValue(style)));
+        }
+      }
+      settings.resize(1000, 900);
+      settings.setCategory(SettingsPage::Category::Appearance);
+      settings.show();
+      settle(400);
+      if (auto *cards = settings.findChild<QWidget *>(QStringLiteral("settings-tab-style-container")))
+        cards->grab().save(shots + QStringLiteral("/cards.png"));
+    }
+  }
 
   // Single-row compact top bar (Classic layout only): default off, draggable
   // splitter between address bar and horizontal tabs, narrow resize safety,

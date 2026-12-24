@@ -115,6 +115,8 @@ QList<ShortcutActionDefinition> buildRegistry() {
       action("sidepanel.toggle", "dalinira", "shortcuts.action.sidepanel_toggle"),
       action("settings.open", "dalinira", "shortcuts.action.settings_open"),
       action("dalinira.passwords", "dalinira", "shortcuts.action.dalinira_passwords"),
+      action("dalinira.media_player", "dalinira", "shortcuts.action.dalinira_media_player"),
+      action("dalinira.notes", "dalinira", "shortcuts.action.dalinira_notes"),
       action("dalinira.audio_effects", "dalinira", "shortcuts.action.dalinira_audio_effects"),
   };
   return registry;

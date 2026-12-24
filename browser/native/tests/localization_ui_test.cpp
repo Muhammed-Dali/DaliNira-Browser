@@ -12,6 +12,7 @@
 #include "i18n/i18n.h"
 #include "i18n/language_manager.h"
 #include "i18n/widget_i18n.h"
+#include "layout/top_bar_auto_hide.h"
 #include "newtab/new_tab_html.h"
 #include "settings_page.h"
 #include "tab_manager.h"
@@ -21,6 +22,7 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QFrame>
 #include <QGroupBox>
@@ -37,6 +39,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 
 using dalinira::i18n::LanguageManager;
 
@@ -374,7 +377,7 @@ int main(int argc, char **argv) {
     check(tabStyleContainer != nullptr, QStringLiteral("tab style container exists"));
     if (tabStyleContainer) {
       const auto cards = tabStyleContainer->findChildren<QFrame *>(QStringLiteral("settings-preview-card"));
-      check(cards.size() == 2, QStringLiteral("exactly 2 tab style cards rendered"));
+      check(cards.size() == 3, QStringLiteral("exactly 3 tab style cards rendered"));
       auto *stdRadio = tabStyleContainer->findChild<QRadioButton *>(QStringLiteral("settings-tab-style-chrome_curved"));
       auto *pillRadio = tabStyleContainer->findChild<QRadioButton *>(QStringLiteral("settings-tab-style-floating_pill"));
       check(stdRadio != nullptr, QStringLiteral("Standart tab style radio exists"));
@@ -383,7 +386,7 @@ int main(int argc, char **argv) {
             QStringLiteral("removed DaliNira Curved card absent"));
       check(tabStyleContainer->findChild<QRadioButton *>(QStringLiteral("settings-tab-style-dalinira_connected")) == nullptr,
             QStringLiteral("removed DaliNira Connected card absent"));
-      if (cards.size() == 2 && stdRadio && pillRadio) {
+      if (cards.size() == 3 && stdRadio && pillRadio) {
         check(stdRadio->isChecked() && !pillRadio->isChecked(),
               QStringLiteral("Standart is selected by default on fresh profile"));
         auto *stdBadge = cards[0]->findChild<QLabel *>(QStringLiteral("settings-mode-badge"));
@@ -402,6 +405,18 @@ int main(int argc, char **argv) {
               QStringLiteral("Modern Capsule persisted to browser/tabStyle"));
         check(tabStyleRefreshes == 1, QStringLiteral("refreshTabStyle called on selection"));
 
+        // Square: a third card of the same kind
+        auto *squareRadio = stylePage.findChild<QRadioButton *>(QStringLiteral("settings-tab-style-square"));
+        check(squareRadio != nullptr, QStringLiteral("Square tab style card exists"));
+        if (squareRadio) {
+          squareRadio->click();
+          check(squareRadio->isChecked() && !pillRadio->isChecked() && !stdRadio->isChecked(),
+                QStringLiteral("only Square is selected"));
+          check(dalinira::ui_profile::getVisualValue(QStringLiteral("browser/tabStyle")).toString() == QStringLiteral("square"),
+                QStringLiteral("Square persisted to browser/tabStyle"));
+          check(tabStyleRefreshes == 2, QStringLiteral("refreshTabStyle called for Square"));
+        }
+
         // Reset appearance returns tab style to Standart
         emit stylePage.appearanceResetRequested();
         QApplication::processEvents();
@@ -410,8 +425,51 @@ int main(int argc, char **argv) {
         check(dalinira::ui_profile::getVisualValue(QStringLiteral("browser/tabStyle")).toString()
                   == QStringLiteral("chrome_curved"),
               QStringLiteral("appearance reset persists Standart tab style"));
-        check(tabStyleRefreshes == 2, QStringLiteral("refreshTabStyle called on appearance reset"));
+        check(tabStyleRefreshes == 3, QStringLiteral("refreshTabStyle called on appearance reset"));
       }
+    }
+
+    // Auto-hiding top bar: off by default, classic layout only (says why), reset with the appearance.
+    {
+      const QString layoutKey = QStringLiteral("browser/layout");
+      const QVariant layoutBefore = QSettings().value(layoutKey);
+      const auto openPage = [&](const char *layout) {
+        QSettings().setValue(layoutKey, QString::fromLatin1(layout));
+        auto page = std::make_unique<SettingsPage>(&profileService, styleHooks);
+        page->setCategory(Category::Appearance);
+        return page;
+      };
+      const QString reason = lm.translate(QStringLiteral("settings.appearance.top_bar_auto_hide_classic_only"));
+      const auto saysWhy = [&](SettingsPage &page) {
+        auto *row = page.findChild<QWidget *>(QStringLiteral("settings-top-bar-auto-hide-row"));
+        bool found = false;
+        if (row)
+          for (QLabel *label : row->findChildren<QLabel *>())
+            found = found || (label->text().contains(reason) && !label->isHidden());
+        return found;
+      };
+      {
+        auto page = openPage("classic");
+        auto *box = page->findChild<QCheckBox *>(QStringLiteral("settings-top-bar-auto-hide"));
+        check(box && !box->isChecked() && box->isEnabled() && !saysWhy(*page),
+              QStringLiteral("top bar auto-hide: off by default, available in the classic layout"));
+        if (box) {
+          box->click();
+          check(dalinira::layout::topBarAutoHideEnabled(), QStringLiteral("top bar auto-hide is saved"));
+          emit page->appearanceResetRequested();
+          QApplication::processEvents();
+          check(!dalinira::layout::topBarAutoHideEnabled() && !box->isChecked(),
+                QStringLiteral("appearance reset turns top bar auto-hide off"));
+        }
+      }
+      {
+        auto page = openPage("left_panel");
+        auto *box = page->findChild<QCheckBox *>(QStringLiteral("settings-top-bar-auto-hide"));
+        check(box && !box->isEnabled() && saysWhy(*page),
+              QStringLiteral("top bar auto-hide is dimmed with the reason in a side layout"));
+      }
+      if (layoutBefore.isValid()) QSettings().setValue(layoutKey, layoutBefore);
+      else QSettings().remove(layoutKey);
     }
 
     // Legacy removed values open Settings with Standart selected; Modern Capsule stays selected

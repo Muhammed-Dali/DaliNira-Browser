@@ -13,6 +13,14 @@
 // takes the keyboard), the Gecko session file, and the exit shutdown: no host
 // process left, the run directory removed, the profile kept.
 
+#include "audio/web_audio_effects_controller.h"
+#include "core/simple_mode.h"
+#include "downloads/local_media_routing.h"
+#include "downloads/media_player_page.h"
+#include "layout/toolbar_features.h"
+#include "notes/notes_panel.h"
+#include "notes/notes_settings.h"
+#include "notes/notes_store.h"
 #include "engine/gecko/gecko_presentation_backend.h"
 #include "engine/gecko/gecko_presentation_surface.h"
 #include <QApplication>
@@ -21,6 +29,10 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDialog>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QFileDialog>
+#include <QMimeData>
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
@@ -34,6 +46,7 @@
 #include <QLabel>
 #include <QWidgetAction>
 #include <QLineEdit>
+#include <QProcess>
 #include <QProgressBar>
 #include <QAbstractButton>
 #include <QComboBox>
@@ -41,6 +54,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QNetworkCookie>
 #include <QNetworkDatagram>
@@ -115,10 +129,12 @@
 #include "i18n/language_manager.h"
 #include "i18n/widget_i18n.h"
 #include "layout/browser_layout_controller.h"
+#include "layout/bookmark_bar_controller.h"
 #include "layout/browser_side_panel.h"
 #include "layout/theme_catalog.h"
 #include "newtab/gecko_new_tab_controller.h"
 #include "newtab/new_tab_background_store.h"
+#include "newtab/new_tab_html.h"
 #include "security_baseline.h"
 #include "session/session_store.h"
 #include "audio/microphone_level_probe.h"
@@ -157,6 +173,12 @@ public:
 };
 }  // namespace
 
+// Marks an event as the system's own (as Qt Test does): Qt reads the held keys
+// (QGuiApplication::keyboardModifiers) from such events only.
+class QSpontaneKeyEvent {
+public:
+  static void setSpontaneous(QEvent *event) { event->setSpontaneous(); }
+};
 #define CHECK(condition)                                                       \
   do {                                                                         \
     if (!(condition)) {                                                        \
@@ -4928,6 +4950,251 @@ std::unique_ptr<QObject> startIsolatedNewTabSecurityPages(QString *endpoint);
 // Containers step 1: a window tab keeps the container it was opened in —
 // through creation (never taking the window's spare container-0 tab),
 // duplicate, reopen-closed, a page-opened tab and the session file.
+// The notes panel in the window (three layouts, sites, a private window) and
+// what simple mode does to it: rows, buttons, workspaces, tile groups.
+int runSimpleNotes(BrowserProfileService &profile, GeckoSession *session, const QString &base) {
+  using dalinira::core::SimpleMode;
+  using dalinira::layout::BrowserLayoutMode;
+  using dalinira::notes::NotesPanel;
+  using dalinira::notes::NotesSettings;
+  TabManager tabs;
+  SessionStore store(base + QStringLiteral("/simple-session.json"));
+  BrowserServices services;
+  services.profileService = &profile;
+  services.tabManager = &tabs;
+  services.sessionStore = &store;
+  GeckoSessionTestAccess::tiling(session, true);
+  BrowserWindow browser(services);
+  browser.resize(1200, 800);
+  browser.show();
+  const auto drain = [] {
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCoreApplication::processEvents();
+  };
+  const auto panel = [](BrowserWindow &window) { return window.findChild<NotesPanel *>(); };
+  // The visible rows of the main menu, by object name or text.
+  const auto menuRows = [&](BrowserWindow &window) {
+    QStringList rows;
+    QTimer::singleShot(0, &window, [&] {
+      auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+      CHECK(menu);
+      for (auto *action : menu->actions())
+        if (action->isVisible() && !action->isSeparator()) {
+          rows.append(action->objectName().isEmpty() ? action->text().section(QLatin1Char('\t'), 0, 0) : action->objectName());
+          if (action->objectName() == QLatin1String("notesAction")) CHECK(!action->icon().isNull());
+        }
+      menu->close();
+    });
+    window.showMainMenu();
+    return rows;
+  };
+  const int a = browser.addNewTab(QUrl(QStringLiteral("https://a.fake.test/")), -1, false, {}, true);
+  const int b = browser.addNewTab(QUrl(QStringLiteral("https://b.fake.test/x")), -1, false, {}, true);
+  const uint64_t idA = browser.tabInfo(a).id, idB = browser.tabInfo(b).id;
+  const auto indexOf = [&](uint64_t id) { return browser.findIndexByTabId(id); };
+  const auto documentIs = [&](uint64_t id, const char *host) {
+    auto *view = qobject_cast<GeckoEngineView *>(browser.tabInfo(indexOf(id)).engineView.data());
+    return view && view->documentUrl().host() == QLatin1String(host);
+  };
+  CHECK(waitUntil([&] { return documentIs(idA, "a.fake.test") && documentIs(idB, "b.fake.test"); }));
+
+  // Off: no row, no panel, the shortcut (none assigned) does nothing.
+  CHECK(!NotesSettings::instance().enabled());
+  CHECK(!menuRows(browser).contains(QStringLiteral("notesAction")));
+  CHECK(!menuRows(browser).contains(QStringLiteral("newTorTabAction")));
+  browser.triggerBrowserAction(QStringLiteral("dalinira.notes"));
+  CHECK(!panel(browser));
+  auto *shortcut = browser.shortcutForAction(QStringLiteral("dalinira.notes"));
+  CHECK(!shortcut || shortcut->key().isEmpty());
+  NotesSettings::instance().setEnabled(true);
+  CHECK(menuRows(browser).contains(QStringLiteral("notesAction")));
+  std::cout << "PASS notes are off by default; on, the menu has their row" << std::endl;
+
+  // Every layout: beside the page, never over it.
+  auto *pages = browser.findChild<QStackedWidget *>(QStringLiteral("pageStack"));
+  CHECK(pages);
+  for (const auto mode : {BrowserLayoutMode::Classic, BrowserLayoutMode::VerticalTabsLeft,
+                          BrowserLayoutMode::VerticalTabsRight, BrowserLayoutMode::FloatingSidebar}) {
+    browser.applyLayoutMode(mode);
+    drain();
+    const int width = pages->width();
+    browser.toggleNotesPanel();
+    drain();
+    CHECK(waitUntil([&] { return panel(browser) && panel(browser)->isVisible() && pages->width() < width; }));
+    const QRect page(pages->mapTo(&browser, QPoint()), pages->size());
+    const QRect notes(panel(browser)->mapTo(&browser, QPoint()), panel(browser)->size());
+    CHECK(!page.intersects(notes) && notes.left() > page.left() && browser.rect().contains(notes));
+    CHECK(notes.height() == page.height());
+    browser.toggleNotesPanel();
+    CHECK(!panel(browser));
+    CHECK(waitUntil([&] { return pages->width() == width; }));
+  }
+  browser.applyLayoutMode(BrowserLayoutMode::VerticalTabsLeft);
+  drain();
+  std::cout << "PASS the panel stands beside the page in every layout and is gone when closed" << std::endl;
+
+  // The site's own notes follow the tab; the file is private.
+  browser.switchTab(indexOf(idA));
+  browser.toggleNotesPanel();
+  const auto write = [&](BrowserWindow &window, const QString &text) {
+    panel(window)->addNote();
+    QPlainTextEdit *empty = nullptr;
+    for (auto *editor : panel(window)->findChildren<QPlainTextEdit *>())
+      if (editor->isVisibleTo(panel(window)) && editor->toPlainText().isEmpty()) empty = editor;
+    CHECK(empty);
+    empty->setPlainText(text);
+  };
+  const auto texts = [&](BrowserWindow &window) {
+    QStringList shown;
+    for (auto *editor : panel(window)->findChildren<QPlainTextEdit *>())
+      if (editor->isVisibleTo(panel(window))) shown.append(editor->toPlainText());
+    return shown;
+  };
+  CHECK(panel(browser)->section() == NotesPanel::Section::Site);
+  write(browser, QStringLiteral("a notu"));
+  browser.switchTab(indexOf(idB));
+  CHECK(texts(browser).isEmpty());
+  write(browser, QStringLiteral("b notu"));
+  browser.switchTab(indexOf(idA));
+  CHECK(texts(browser) == QStringList{QStringLiteral("a notu")});
+  const QString file = profile.profilePath() + QStringLiteral("/notes.json");
+  browser.toggleNotesPanel();
+  CHECK(QFile::permissions(file).testFlag(QFile::ReadOwner) &&
+        !(QFile::permissions(file) & (QFile::ReadGroup | QFile::ReadOther | QFile::WriteGroup | QFile::WriteOther)));
+  browser.toggleNotesPanel();
+  CHECK(texts(browser) == QStringList{QStringLiteral("a notu")});
+  std::cout << "PASS a site's notes are there again when its tab is" << std::endl;
+
+  // A private window: said, empty, never written.
+  {
+    BrowserProfileService hiddenProfile(base + QStringLiteral("/private"), nullptr, nullptr, true);
+    TabManager hiddenTabs;
+    BrowserServices hiddenServices;
+    hiddenServices.profileService = &hiddenProfile;
+    hiddenServices.tabManager = &hiddenTabs;
+    BrowserWindow hidden(hiddenServices);
+    hidden.show();
+    hidden.addNewTab(QUrl(QStringLiteral("https://a.fake.test/")), -1, false, {}, true);
+    hidden.toggleNotesPanel();
+    CHECK(panel(hidden));
+    CHECK(!panel(hidden)->store()->isPersistent() && texts(hidden).isEmpty());
+    auto *notice = panel(hidden)->findChild<QLabel *>(QStringLiteral("notesPrivacy"));
+    CHECK(notice && notice->isVisibleTo(panel(hidden)));
+    panel(hidden)->setSection(NotesPanel::Section::General);
+    CHECK(texts(hidden).isEmpty());
+    write(hidden, QStringLiteral("gizli-metin"));
+    hidden.toggleNotesPanel();
+    hidden.toggleNotesPanel();
+    panel(hidden)->setSection(NotesPanel::Section::General);
+    CHECK(texts(hidden) == QStringList{QStringLiteral("gizli-metin")});  // while the window is open
+    hidden.toggleNotesPanel();
+  }
+  for (QDirIterator it(base, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories); it.hasNext();) {
+    QFile written(it.next());
+    if (written.open(QIODevice::ReadOnly)) CHECK(!written.readAll().contains("gizli-metin"));
+  }
+  std::cout << "PASS a private window's notes are never written" << std::endl;
+
+  // Simple mode, with two workspaces and a tile group.
+  auto *registry = profile.workspaces();
+  registry->setEnabled(true);
+  const QUuid work = registry->add(QStringLiteral("Work"), QString(), QStringLiteral("blue"), 0)->id;
+  CHECK(!work.isNull());
+  browser.switchWorkspace(work);
+  const int w = browser.addNewTab(QUrl(QStringLiteral("https://w.fake.test/")), -1, false, {}, true);
+  const uint64_t idW = browser.tabInfo(w).id;
+  CHECK(browser.tabWorkspace(indexOf(idW)) == work && browser.tabWorkspace(indexOf(idA)) != work);
+  auto *tiles = browser.tileController();
+  const int t = browser.addNewTab(QUrl(QStringLiteral("https://t.fake.test/")), -1, false, {}, true);
+  const uint64_t idT = browser.tabInfo(t).id;
+  CHECK(waitUntil([&] { return documentIs(idW, "w.fake.test") && documentIs(idT, "t.fake.test"); }));
+  const auto group = tiles->tile({idW, idT}, dalinira::tiling::TileLayout::Rows);
+  CHECK(group);
+  browser.switchTab(indexOf(idT));
+  const int count = browser.tabCount();
+  int workTabs = 0;  // the new workspace has its own New Tab, too
+  for (int i = 0; i < count; ++i) workTabs += browser.tabWorkspace(i) == work ? 1 : 0;
+  CHECK(workTabs >= 2 && workTabs < count);
+  const QUuid workspaceA = browser.tabWorkspace(indexOf(idA));
+  using namespace dalinira::layout;
+  const auto buttonShown = [&](const char *name) {
+    auto *button = browser.findChild<QWidget *>(QLatin1String(name));
+    return button && !button->isHidden();
+  };
+  const bool downloadsShown = buttonShown("mediaDownloadButton");
+  SimpleMode::setEnabled(true);
+  drain();
+  CHECK(!panel(browser));  // notes are an extra
+  CHECK(!browser.workspacesActive() && browser.tabCount() == count);
+  for (int i = 0; i < browser.tabCount(); ++i) CHECK(!browser.tabStrip()->isTabHidden(i));
+  CHECK(tiles->groups().isEmpty());
+  for (const char *key : {"pulse", "passwords", "tor"}) CHECK(!isToolbarFeatureVisible(QLatin1String(key)));
+  CHECK(buttonShown("mediaDownloadButton") == downloadsShown);
+  const QStringList rows = menuRows(browser);
+  std::cout << "  rows: " << rows.join(QStringLiteral(" | ")).toStdString() << std::endl;
+  for (const char *extra : {"notesAction", "mediaPlayerAction", "translatePageAction", "fillPasswordAction", "printPdfAction"})
+    CHECK(!rows.contains(QLatin1String(extra)));
+  for (const char *basic : {"newWindowAction", "newIncognitoWindowAction", "newTorTabAction", "printPageAction"})
+    CHECK(rows.contains(QLatin1String(basic)));
+  for (const char *basic : {"menu.new_tab", "menu.history", "menu.bookmarks", "menu.downloads", "menu.settings", "menu.exit"})
+    CHECK(rows.contains(I18n::text(QLatin1String(basic))));
+  // One extra by hand.
+  NotesSettings::instance().setEnabled(true);
+  CHECK(menuRows(browser).contains(QStringLiteral("notesAction")));
+  // Saved now (and lost in a crash after that): workspace and tiles are in it.
+  CHECK(store.save(tabs, &browser, browser.currentEngineScope()));
+  {
+    int inWork = 0, tiled = 0;
+    for (const SavedTab &saved : store.load(browser.currentEngineScope())) {
+      if (saved.workspaceId == work) ++inWork;
+      if (saved.tileGroupId == *group) ++tiled;
+    }
+    CHECK(inWork == workTabs && tiled == 2);
+  }
+  // Started again in simple mode, then switched off: all of it is back.
+  {
+    TabManager laterTabs;
+    BrowserServices laterServices = services;
+    laterServices.tabManager = &laterTabs;
+    laterServices.sessionStore = nullptr;
+    BrowserWindow later(laterServices);
+    later.show();
+    later.restoreSession(store.load(browser.currentEngineScope()));
+    CHECK(later.tabCount() == count && later.tileController()->groups().isEmpty());
+    SimpleMode::setEnabled(false);
+    drain();
+    CHECK(later.tileController()->groups().size() == 1 && later.workspacesActive());
+    CHECK(later.tileController()->groups().first().layout == dalinira::tiling::TileLayout::Rows);
+    int inWork = 0;
+    for (int i = 0; i < later.tabCount(); ++i) inWork += later.tabWorkspace(i) == work ? 1 : 0;
+    CHECK(inWork == workTabs);
+  }
+  // The window that went through it: the same tab on screen, in its workspace.
+  CHECK(browser.workspacesActive() && browser.activeWorkspace() == work);
+  CHECK(browser.tabStrip()->currentIndex() == indexOf(idT) && !browser.tabStrip()->isTabHidden(indexOf(idT)));
+  CHECK(browser.tabWorkspace(indexOf(idA)) == workspaceA && browser.tabCount() == count);
+  CHECK(tiles->group(*group) && tiles->group(*group)->tabIds == QVector<quint64>({idW, idT}));
+  CHECK(isToolbarFeatureVisible(QStringLiteral("tor")) && NotesSettings::instance().enabled());
+  browser.toggleNotesPanel();
+  browser.switchTab(indexOf(idA));
+  CHECK(texts(browser) == QStringList{QStringLiteral("a notu")});
+  // A tile that is closed in the meantime ends the waiting group.
+  SimpleMode::setEnabled(true);
+  browser.closeTab(indexOf(idW));
+  CHECK(waitUntil([&] { return indexOf(idW) < 0; }));
+  SimpleMode::setEnabled(false);
+  CHECK(tiles->groups().isEmpty() && indexOf(idT) >= 0);
+  registry->setEnabled(false);
+  NotesSettings::instance().setEnabled(false);
+  CHECK(!panel(browser));
+  std::cout << "PASS simple mode hides the extras and loses no tab, workspace, tile group or note" << std::endl;
+  browser.close();
+  CHECK(waitUntil([&] { return !session->hostIsRunning(); }));
+  EngineBackend::shutdown();
+  std::cout << "=== SIMPLE MODE AND NOTES PASSED ===" << std::endl;
+  return 0;
+}
+
 // Tab tiling, Task 5: starting and ending tiling from the tab strip
 // (Ctrl+click selection), the tab context menu and the toolbar button.
 int runTilingUi(BrowserProfileService &profile, GeckoSession *session, const QString &base) {
@@ -5436,6 +5703,379 @@ int runTilingUi(BrowserProfileService &profile, GeckoSession *session, const QSt
 // PDF viewer and page printing: a page's window.print() (or the PDF
 // viewer's print button) opens DaliNira's print dialog for the shown tab
 // only, and never a second one while one is open.
+// 6 s of a tone far below hearing.
+QByteArray quietWav() {
+  constexpr int rate = 8000, seconds = 6;
+  QByteArray wav;
+  QDataStream out(&wav, QIODevice::WriteOnly);
+  out.setByteOrder(QDataStream::LittleEndian);
+  const quint32 bytes = rate * seconds * 2;
+  out.writeRawData("RIFF", 4);
+  out << quint32(36 + bytes);
+  out.writeRawData("WAVEfmt ", 8);
+  out << quint32(16) << quint16(1) << quint16(1) << quint32(rate) << quint32(rate * 2) << quint16(2) << quint16(16);
+  out.writeRawData("data", 4);
+  out << bytes;
+  for (int i = 0; i < rate * seconds; ++i) out << qint16((i / 10) % 2 ? 12 : -12);
+  return wav;
+}
+
+// --customize-layout, real Gecko: on every page of the New Tab's customization
+// panel no text and control may cover each other, in every language, in narrow
+// windows and with large text. The page's markup is served on loopback and
+// measured in frames of several sizes; the results come back as a request.
+int runCustomizeLayout(BrowserProfileService &profile, const QString &base) {
+  const QStringList languages{"tr", "en", "fr", "ar"};
+  QHash<QByteArray, QByteArray> pages;
+  auto &i18n = dalinira::i18n::LanguageManager::instance();
+  for (const QString &language : languages) {
+    i18n.setLanguagePreference(language);
+    pages.insert("/panel/" + language.toLatin1(),
+                 newTabHtml(QStringLiteral("Google"), {}, {}, 0, true, {}, NewTabTransport::GeckoDocument).toUtf8());
+  }
+  i18n.setLanguagePreference(QStringLiteral("tr"));
+  pages.insert("/", R"HTML(<!doctype html><meta charset="utf-8"><title>layout</title><script>
+const found = [];
+const round = r => [r.left, r.top, r.right, r.bottom].map(Math.round).join(',');
+function visible(element) {
+  for (let e = element; e; e = e.parentElement) {
+    const style = e.ownerDocument.defaultView.getComputedStyle(e);
+    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+  }
+  return true;
+}
+// What is seen of a rectangle inside its scrolling and clipping boxes.
+function clipped(rect, element, root) {
+  let {left, top, right, bottom} = rect;
+  for (let e = element; e && e !== root; e = e.parentElement) {
+    if (e.ownerDocument.defaultView.getComputedStyle(e).overflowX === 'visible') continue;
+    const box = e.getBoundingClientRect();
+    left = Math.max(left, box.left); right = Math.min(right, box.right);
+    top = Math.max(top, box.top); bottom = Math.min(bottom, box.bottom);
+  }
+  return {left, top, right, bottom};
+}
+function measure(doc, root, where) {
+  const items = [];
+  const controls = 'button,select,.switch,input[type=range],input[type=radio],input[type=color],input[type=text]';
+  for (const element of root.querySelectorAll(controls))
+    if (visible(element)) items.push({element, control: true, rect: clipped(element.getBoundingClientRect(), element.parentElement, root), name: element.textContent.trim() || element.id || element.className});
+  const walker = doc.createTreeWalker(root, 4);
+  while (walker.nextNode()) {
+    const node = walker.currentNode, element = node.parentElement;
+    if (!node.data.trim() || !visible(element) || element.closest('svg,option')) continue;
+    const range = doc.createRange(); range.selectNodeContents(node);
+    for (const rect of range.getClientRects()) items.push({element, node, rect: clipped(rect, element, root), name: node.data.trim()});
+  }
+  const real = items.filter(i => i.rect.right - i.rect.left > 1 && i.rect.bottom - i.rect.top > 1);
+  const report = (kind, a, b) => found.push(`${where} ${kind}: "${a.name.slice(0, 40)}" [${round(a.rect)}] / "${b.name.slice(0, 40)}" [${round(b.rect)}]`);
+  const body = root.getBoundingClientRect();
+  real.forEach((a, i) => {
+    if (a.rect.right > body.right + 1 || a.rect.left < body.left - 1) report('outside', a, {name: 'panel', rect: body});
+    // (An arrow's line is taller than the arrow.)
+    const button = a.node && a.name.length > 1 && a.element.closest('button');
+    if (button) {
+      const b = button.getBoundingClientRect();
+      if (a.rect.left < b.left - 1 || a.rect.right > b.right + 1 || a.rect.top < b.top - 2 || a.rect.bottom > b.bottom + 2)
+        report('spills', a, {name: 'its button', rect: b});
+    }
+    for (const b of real.slice(i + 1)) {
+      if (a.node && a.node === b.node || a.element.contains(b.element) && !b.node === !a.node && a.element !== b.element && a.control || a.control && a.element.contains(b.element) || b.control && b.element.contains(a.element)) continue;
+      const width = Math.min(a.rect.right, b.rect.right) - Math.max(a.rect.left, b.rect.left);
+      const height = Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top);
+      if (width > 2 && height > 3) report('covers', a, b);
+    }
+  });
+  return real.length;
+}
+async function run() {
+  let checked = 0, panels = 0;
+  for (const language of ['tr', 'en', 'fr', 'ar']) for (const width of [1280, 700, 500, 340]) for (const scale of [1, 1.5]) {
+    const frame = document.createElement('iframe');
+    frame.style.cssText = `border:0;width:${width}px;height:900px`;
+    frame.src = '/panel/' + language;
+    await new Promise(resolve => { frame.onload = resolve; document.body.append(frame); });
+    const doc = frame.contentDocument;
+    doc.getElementById('customization-overlay').hidden = false;
+    const modal = doc.getElementById('customization-modal');
+    if (scale !== 1) {
+      const sizes = [...modal.querySelectorAll('*')].map(e => [e, parseFloat(frame.contentWindow.getComputedStyle(e).fontSize)]);
+      for (const [e, size] of sizes) e.style.fontSize = size * scale + 'px';
+    }
+    const views = [...doc.querySelectorAll('#customization-modal .category-panel')];
+    const main = doc.getElementById('customize-main-view');
+    const all = main ? [main, ...views] : views;
+    for (const view of all) {
+      for (const other of all) other.hidden = other !== view;
+      doc.getElementById('customize-subpanel-view').hidden = view === main;
+      // The parts of a page that open on demand are measured too.
+      for (const part of view.querySelectorAll('[hidden]')) part.hidden = false;
+      // A scrolled page: every row gets its place.
+      const count = measure(doc, modal, `${language} ${width}px x${scale} ${view.dataset.categoryPanel || 'main'}`);
+      if (count) panels++;
+      checked += count;
+    }
+    frame.remove();
+  }
+  await fetch('/result', {method: 'POST', body: `${panels} ${checked}\n` + found.join('\n')});
+}
+addEventListener('load', () => run().catch(error => fetch('/result', {method: 'POST', body: 'ERROR ' + error + error.stack})));
+</script><body>)HTML");
+  QTcpServer server;
+  QByteArray result;
+  bool answered = false;
+  CHECK(server.listen(QHostAddress::LocalHost, 0));
+  QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
+    while (QTcpSocket *socket = server.nextPendingConnection()) {
+      auto request = std::make_shared<QByteArray>();
+      QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+      QObject::connect(socket, &QTcpSocket::readyRead, socket, [&, socket, request] {
+        *request += socket->readAll();
+        const qsizetype head = request->indexOf("\r\n\r\n");
+        if (head < 0) return;
+        const QByteArray target = request->split(' ').value(1);
+        QByteArray body = pages.value(target);
+        if (target == "/result") {
+          const auto length = QRegularExpression(QStringLiteral("content-length: (\\d+)"), QRegularExpression::CaseInsensitiveOption)
+                                  .match(QString::fromLatin1(request->left(head)));
+          if (request->size() - head - 4 < length.captured(1).toLongLong()) return;
+          result = request->mid(head + 4);
+          answered = true;
+        }
+        socket->write((body.isEmpty() && !answered ? "HTTP/1.1 404 No" : "HTTP/1.1 200 OK") +
+                      QByteArray("\r\nConnection: close\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ") +
+                      QByteArray::number(body.size()) + "\r\n\r\n" + body);
+        socket->disconnectFromHost();
+      });
+    }
+  });
+  TabManager tabs;
+  SessionStore store(base + QStringLiteral("/layout-session.json"));
+  BrowserServices services;
+  services.profileService = &profile;
+  services.tabManager = &tabs;
+  services.sessionStore = &store;
+  BrowserWindow browser(services);
+  browser.resize(1400, 1000);
+  browser.show();
+  CHECK(browser.addNewTab(QUrl(QStringLiteral("http://127.0.0.1:%1/").arg(server.serverPort()))) >= 0);
+  CHECK(waitUntil([&] { return answered; }, 90000));
+  const QList<QByteArray> lines = result.split('\n');
+  const QList<QByteArray> counts = lines.first().split(' ');
+  for (qsizetype i = 1; i < lines.size() && i <= 400; ++i) std::cerr << lines[i].constData() << std::endl;
+  std::cout << "customization panel: " << lines.first().constData() << " (pages, parts), " << lines.size() - 1 << " lines" << std::endl;
+  // 4 languages, 4 widths, 2 text sizes, 7 pages.
+  CHECK(counts.size() == 2 && counts[0].toInt() == 32 * 7 && counts[1].toInt() > 5000);
+  CHECK(lines.size() == 2 && lines[1].isEmpty());
+  std::cout << "PASS no text or control covers another on the customization pages" << std::endl;
+  browser.close();
+  EngineBackend::shutdown();
+  return 0;
+}
+
+// --local-media-playback, real Gecko host: a file the user opens really plays,
+// without another click, and its time reaches the end; with sound effects off
+// and with effects that never become ready.
+int runLocalMediaPlayback(BrowserProfileService &profile, GeckoSession *session, const QString &base) {
+  // Without a sound server the engine refuses to play sound.
+  QProcess server;
+  server.start(QStringLiteral("pactl"), {"info"});
+  if (!server.waitForFinished(5000) || server.exitCode() != 0) {
+    std::cout << "SKIPPED no sound server" << std::endl;
+    EngineBackend::shutdown();
+    return 77;
+  }
+  const auto playing = [session](const QPointer<EngineView> &view) {
+    auto *gecko = qobject_cast<GeckoEngineView *>(view.data());
+    const auto *hostView = gecko ? session->view(gecko->hostTabId()) : nullptr;
+    return hostView && hostView->isMediaInUse();
+  };
+  const QString path = base + QStringLiteral("/song.wav");
+  QFile file(path);
+  CHECK(file.open(QIODevice::WriteOnly) && file.write(quietWav()) > 0);
+  file.close();
+  TabManager tabs;
+  SessionStore store(base + QStringLiteral("/playback-session.json"));
+  WebAudioEffectsController effects;
+  BrowserServices services;
+  services.profileService = &profile;
+  services.tabManager = &tabs;
+  services.sessionStore = &store;
+  services.audioEffects = &effects;
+  BrowserWindow browser(services);
+  browser.resize(1000, 700);
+  browser.show();
+  for (const bool on : {false, true}) {
+    effects.setEnabled(on);
+    const auto request = LocalMediaRouting::chosenFileRequest(path);
+    CHECK(request);
+    const int index = browser.openLocalMedia(*request);
+    CHECK(index >= 0);
+    QPointer<EngineView> view = browser.tabInfo(index).engineView;
+    CHECK(waitUntil([&] { return playing(view); }, 40000));
+    QElapsedTimer played;
+    played.start();
+    CHECK(waitUntil([&] { return !playing(view); }, 15000));
+    // Six seconds of media.
+    CHECK(played.elapsed() > 4500 && played.elapsed() < 9000);
+    std::cout << "PASS a local file plays to its end, effects " << (on ? "on" : "off") << " (" << played.elapsed()
+              << " ms after its start was reported)" << std::endl;
+    browser.closeTab(index);
+  }
+  // Formats the engine cannot play are converted meanwhile: repackaged (TS),
+  // sound only (MKV with AC-3), encoded (AVI, WMV), and music (WMA).
+  const QString ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+  if (ffmpeg.isEmpty()) std::cout << "SKIPPED conversion: no ffmpeg" << std::endl;
+  const QList<std::pair<QString, QStringList>> formats{
+      {"clip.ts", {"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"}},
+      {"clip.mkv", {"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "ac3"}},
+      {"clip.avi", {"-c:v", "mpeg4", "-c:a", "libmp3lame"}},
+      {"clip.wmv", {"-c:v", "wmv2", "-c:a", "wmav2"}},
+      {"tune.wma", {"-vn", "-c:a", "wmav2"}}};
+  for (const auto &[name, codecs] : formats) {
+    if (ffmpeg.isEmpty()) break;
+    const QString clip = base + QLatin1Char('/') + name;
+    QProcess encoder;
+    encoder.start(ffmpeg, QStringList{"-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x240:r=10:d=6", "-f", "lavfi",
+                                      "-i", "sine=duration=6", "-af", "volume=0.001"} + codecs + QStringList{clip});
+    CHECK(encoder.waitForFinished(20000) && encoder.exitCode() == 0);
+    const auto request = LocalMediaRouting::chosenFileRequest(clip);
+    CHECK(request);
+    const int index = browser.openLocalMedia(*request);
+    CHECK(index >= 0);
+    QPointer<EngineView> view = browser.tabInfo(index).engineView;
+    CHECK(waitUntil([&] { return playing(view); }, 20000));
+    QElapsedTimer played;
+    played.start();
+    CHECK(waitUntil([&] { return !playing(view); }, 15000));
+    CHECK(played.elapsed() > 4500 && played.elapsed() < 9000);
+    std::cout << "PASS " << name.toStdString() << " is converted and plays to its end" << std::endl;
+    browser.closeTab(index);
+  }
+  browser.close();
+  EngineBackend::shutdown();
+  return 0;
+}
+
+// --media-player: the Media Player page, its files and what is kept of them.
+int runMediaPlayer(BrowserProfileService &profile, GeckoSession *session, const QString &base) {
+  const QString id = QStringLiteral("media-player"), playerId = QStringLiteral("local-media-player");
+  const QString folder = base + QStringLiteral("/benim-muzigim");
+  CHECK(QDir().mkpath(folder));
+  const auto write = [&](const char *name, const QByteArray &bytes) {
+    QFile file(folder + QLatin1Char('/') + QLatin1String(name));
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() ? file.fileName() : QString();
+  };
+  const QString song = write("gizli-sarki.wav", quietWav()), other = write("diger.wav", quietWav()),
+                text = write("not.mp3", "just text");
+  CHECK(!song.isEmpty() && !other.isEmpty() && !text.isEmpty());
+  TabManager tabs;
+  SessionStore store(base + QStringLiteral("/player-session.json"));
+  BrowserServices services;
+  services.profileService = &profile;
+  services.tabManager = &tabs;
+  services.sessionStore = &store;
+  BrowserWindow browser(services);
+  browser.resize(1000, 700);
+  browser.show();
+  const auto count = [&](const QString &internalId) {
+    int found = 0;
+    for (int i = 0; i < browser.tabCount(); ++i) found += browser.tabInfo(i).internalId == internalId;
+    return found;
+  };
+  const int first = browser.addNewTab(QUrl(QStringLiteral("https://bir.fake.test/")));
+  CHECK(first >= 0);
+  CHECK(browser.findChildren<MediaPlayerPage *>().isEmpty());  // nothing runs before it is opened
+
+  // No key is assigned; a page or a command line cannot open it.
+  CHECK(dalinira::KeyboardShortcutService::instance().shortcuts(QStringLiteral("dalinira.media_player")).isEmpty());
+  browser.addNewTab(QUrl(QStringLiteral("dalinira://media-player")));
+  CHECK(count(id) == 0);
+  browser.showMediaPlayer();
+  browser.switchTab(first);
+  browser.showMediaPlayer();
+  CHECK(count(id) == 1);
+  auto *page = browser.findChild<MediaPlayerPage *>();
+  auto *message = page ? page->findChild<QLabel *>(QStringLiteral("media-player-message")) : nullptr;
+  CHECK(message && message->isHidden());
+  std::cout << "PASS one Media Player tab, opened by the user only" << std::endl;
+
+  // Not media: said so, nothing opens.
+  CHECK(!page->openChosenFile(text) && !message->isHidden() && message->text().contains(QStringLiteral("not.mp3")));
+  CHECK(count(playerId) == 0);
+
+  // Dropped files: one from another application.
+  const auto drop = [&](const QList<QUrl> &urls) {
+    QMimeData data;
+    data.setUrls(urls);
+    QDragEnterEvent enter(QPoint(20, 20), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(page, &enter);
+    QDropEvent event(QPointF(20, 20), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+    if (enter.isAccepted()) QApplication::sendEvent(page, &event);
+    return enter.isAccepted();
+  };
+  CHECK(!drop({QUrl(QStringLiteral("https://evil.test/a.mp3"))}) && count(playerId) == 0);
+  CHECK(drop({QUrl::fromLocalFile(song)}) && count(playerId) == 1 && message->isHidden());
+  // The next one takes its place (a page without a document yet cannot close).
+  const auto loaded = [&] {
+    auto *view = qobject_cast<GeckoEngineView *>(browser.currentEngineView());
+    const auto *hostView = view ? session->view(view->hostTabId()) : nullptr;
+    return hostView && !hostView->documentId().isEmpty();
+  };
+  CHECK(waitUntil(loaded));
+  CHECK(page->openChosenFile(other));
+  CHECK(browser.tabInfo(browser.tabStrip()->currentIndex()).title == QLatin1String("diger"));
+  CHECK(waitUntil([&] { return count(playerId) == 1; }));
+  const auto playerTab = [&] {
+    for (int i = 0; i < browser.tabCount(); ++i) if (browser.tabInfo(i).internalId == playerId) return i;
+    return -1;
+  };
+  CHECK(!browser.tabInfo(playerTab()).url.toString().contains(QStringLiteral("diger")));
+  std::cout << "PASS picked and dropped files: media only, one player at a time" << std::endl;
+
+  // Nothing about the file is kept.
+  CHECK(waitUntil(loaded));
+  browser.closeTab(playerTab());
+  CHECK(waitUntil([&] { return count(playerId) == 0; }));
+  const auto kept = [&](const QString &what) {
+    for (const auto &entry : profile.closedTabs()) if (entry.title.contains(what)) return true;
+    return false;
+  };
+  CHECK(!kept(QStringLiteral("diger")) && !kept(QStringLiteral("gizli-sarki")));
+
+  // A private window's dialog leaves no trace of the folder.
+  MediaPlayerPage privatePage(nullptr, &profile, true);
+  privatePage.show();
+  QString opened;
+  QObject::connect(&privatePage, &MediaPlayerPage::openRequested, &privatePage,
+                   [&](const LocalMediaOpenRequest &request) { opened = request.path; });
+  privatePage.findChild<QPushButton *>(QStringLiteral("media-player-open"))->click();
+  QPointer<QFileDialog> dialog = privatePage.findChild<QFileDialog *>();
+  CHECK(dialog && dialog->testOption(QFileDialog::DontUseNativeDialog));
+  dialog->setDirectory(folder);
+  dialog->selectFile(song);
+  CHECK(waitUntil([&] { return dialog->selectedFiles() == QStringList{song}; }));
+  QMetaObject::invokeMethod(dialog, "accept");
+  CHECK(waitUntil([&] { return !dialog && opened == QFileInfo(song).canonicalFilePath(); }));
+  QSettings(QSettings::UserScope, QStringLiteral("QtProject")).sync();
+  for (const QString &root : {base, QDir::homePath(), qEnvironmentVariable("XDG_CONFIG_HOME"), qEnvironmentVariable("XDG_DATA_HOME")}) {
+    if (root.isEmpty()) continue;
+    for (QDirIterator it(root, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories); it.hasNext();) {
+      QFile file(it.next());
+      if (file.size() > 1024 * 1024 || file.fileName().startsWith(folder) || !file.open(QIODevice::ReadOnly)) continue;
+      const QByteArray content = file.readAll();
+      if (content.contains("benim-muzigim") || content.contains("gizli-sarki")) {
+        std::cerr << "kept in " << file.fileName().toStdString() << std::endl << content.toStdString() << std::endl;
+        CHECK(false);
+      }
+    }
+  }
+  std::cout << "PASS nothing about an opened file is saved" << std::endl;
+  browser.close();
+  EngineBackend::shutdown();
+  return 0;
+}
+
 int runPrintRequest(BrowserProfileService &profile, GeckoSession *session, const QString &base) {
   TabManager tabs;
   SessionStore store(base + QStringLiteral("/print-session.json"));
@@ -7227,6 +7867,150 @@ int runWorkspacesGrid(BrowserProfileService &profile, GeckoSession *session, con
   return 0;
 }
 
+// Ctrl, middle and Shift clicks on New Tab sites and on bookmarks: how many
+// tabs open, which one stays selected and in which order they stand.
+int runLinkClicks(BrowserProfileService &profile, GeckoSession *session, const QString &base) {
+  using dalinira::layout::BrowserLayoutMode;
+  const auto site = [](const char *name) { return QUrl(QStringLiteral("https://%1.fake.test/").arg(QLatin1String(name))); };
+  CHECK(profile.addBookmark(site("bir"), QStringLiteral("Bir"), QStringLiteral("toolbar")));
+  CHECK(profile.addBookmark(site("iki"), QStringLiteral("Iki"), QStringLiteral("toolbar")));
+  dalinira::layout::setPersistedBookmarkBarMode(dalinira::layout::BookmarkBarMode::AlwaysShow);
+  TabManager tabs;
+  SessionStore store(base + QStringLiteral("/clicks-session.json"));
+  BrowserServices services;
+  services.profileService = &profile;
+  services.tabManager = &tabs;
+  services.sessionStore = &store;
+  BrowserWindow browser(services);
+  browser.resize(1100, 750);
+  browser.show();
+  const QUrl newTab(QStringLiteral("dalinira://newtab/"));
+  const auto windows = [] {
+    QList<BrowserWindow *> list;
+    for (QWidget *widget : QApplication::topLevelWidgets())
+      if (auto *window = qobject_cast<BrowserWindow *>(widget); window && window->isVisible()) list.append(window);
+    return list;
+  };
+  // Every tab after `from`, in order.
+  const auto urls = [&](int from) {
+    QStringList list;
+    for (int i = from; i < browser.tabCount(); ++i) list.append(browser.tabInfo(i).url.host().section('.', 0, 0));
+    return list.join(',');
+  };
+  // Each part starts from a new New Tab at the end; n(1) is its index and the
+  // tabs it opens follow at n(2), n(3), ...
+  int start = 0;
+  const auto n = [&](int position) { return start - 1 + position; };
+  const auto startNewTab = [&](int containerId = 0) {
+    start = browser.addNewTab(newTab, -1, false, {}, true, containerId);
+    CHECK(start == browser.tabCount() - 1 && browser.tabStrip()->currentIndex() == start);
+    return 0;
+  };
+  const auto controller = [&] {
+    auto *found = browser.tabInfo(n(1)).engineView->findChild<GeckoNewTabController *>();
+    CHECK(found);
+    return found ? 0 : 1;
+  };
+  const auto bookmark = [&](const char *name) -> QToolButton * {
+    for (auto *button : browser.findChildren<QToolButton *>(QStringLiteral("bookmarkItemButton")))
+      if (button->property("dalinira-bookmark-url").toUrl() == site(name)) return button;
+    return nullptr;
+  };
+  const auto click = [&](QWidget *target, const QPoint &at, Qt::MouseButton button, Qt::KeyboardModifiers modifiers) {
+    // Qt takes the held keys from these events (QGuiApplication::keyboardModifiers).
+    const QPointF global = target->mapToGlobal(QPointF(at));
+    QMouseEvent press(QEvent::MouseButtonPress, at, global, button, button, modifiers);
+    QSpontaneKeyEvent::setSpontaneous(&press);
+    qApp->notify(target, &press);  // sendEvent() would clear the mark
+    QMouseEvent release(QEvent::MouseButtonRelease, at, global, button, Qt::NoButton, modifiers);
+    QSpontaneKeyEvent::setSpontaneous(&release);
+    qApp->notify(target, &release);
+  };
+  browser.addNewTab(site("ilk"));
+
+  const BrowserLayoutMode layouts[] = {BrowserLayoutMode::Classic, BrowserLayoutMode::VerticalTabsLeft};
+  for (const BrowserLayoutMode layout : layouts) {
+    browser.applyLayoutMode(layout);
+    // New Tab sites and cards.
+    CHECK(startNewTab() == 0 && controller() == 0);
+    auto *page = browser.tabInfo(n(1)).engineView->findChild<GeckoNewTabController *>();
+    page->openExternalUrl(site("uc"), QStringLiteral("new-tab"));
+    page->openExternalUrl(site("iki"), QStringLiteral("new-tab"));
+    page->openExternalUrl(site("bir"), QStringLiteral("new-tab"));
+    CHECK(browser.tabCount() == n(5) && browser.tabStrip()->currentIndex() == n(1) && urls(n(2)) == QLatin1String("uc,iki,bir"));
+    CHECK(browser.tabInfo(n(1)).url == newTab);
+    // Not "New Tab" while they load.
+    CHECK(browser.tabInfo(n(2)).title != I18n::text(QStringLiteral("newtab.title")));
+    page->openExternalUrl(site("dort"), QStringLiteral("new-tab-active"));
+    CHECK(browser.tabCount() == n(6) && browser.tabStrip()->currentIndex() == n(5) && urls(n(5)) == QLatin1String("dort"));
+
+    // Bookmarks bar.
+    CHECK(startNewTab() == 0);
+    if (layout == BrowserLayoutMode::Classic) {
+      QApplication::processEvents();
+      CHECK(bookmark("bir") && bookmark("bir")->isVisible() && bookmark("iki"));
+      click(bookmark("iki"), {6, 6}, Qt::LeftButton, Qt::ControlModifier);
+      click(bookmark("bir"), {6, 6}, Qt::LeftButton, Qt::ControlModifier);
+      click(bookmark("iki"), {6, 6}, Qt::MiddleButton, Qt::NoModifier);
+      CHECK(browser.tabCount() == n(5) && browser.tabStrip()->currentIndex() == n(1) && urls(n(2)) == QLatin1String("iki,bir,iki"));
+      click(bookmark("bir"), {6, 6}, Qt::LeftButton, Qt::ControlModifier | Qt::ShiftModifier);
+      CHECK(browser.tabCount() == n(6) && browser.tabStrip()->currentIndex() == n(5) && urls(n(5)) == QLatin1String("bir"));
+      browser.switchTab(n(1));
+      click(bookmark("iki"), {6, 6}, Qt::MiddleButton, Qt::ShiftModifier);
+      CHECK(browser.tabCount() == n(7) && browser.tabStrip()->currentIndex() == n(6));
+      // Shift: a window with this one page, nothing else.
+      browser.switchTab(n(1));
+      const auto before = windows();
+      click(bookmark("bir"), {6, 6}, Qt::LeftButton, Qt::ShiftModifier);
+      CHECK(windows().size() == before.size() + 1 && browser.tabCount() == n(7) && browser.tabStrip()->currentIndex() == n(1));
+      for (BrowserWindow *window : windows())
+        if (!before.contains(window)) {
+          CHECK(window->tabCount() == 1 && window->tabInfo(0).url == site("bir"));
+          // A page the host has not created yet refuses to close.
+          auto *view = qobject_cast<GeckoEngineView *>(window->tabInfo(0).engineView.data());
+          CHECK(view && waitUntil([&] { return !view->hostTabId().isEmpty() && view->url() == site("bir"); }));
+          window->close();
+        }
+      CHECK(waitUntil([&] { return windows().size() == before.size(); }));
+      // A plain click stays in the tab.
+      click(bookmark("bir"), {6, 6}, Qt::LeftButton, Qt::NoModifier);
+      CHECK(browser.tabCount() == n(7) && browser.tabStrip()->currentIndex() == n(1) && browser.tabInfo(n(1)).url == site("bir"));
+    } else {
+      auto *list = browser.findChild<dalinira::layout::BrowserSidePanel *>();
+      CHECK(list);
+      emit list->bookmarkActivated(site("iki"), Qt::ControlModifier, false);
+      emit list->bookmarkActivated(site("bir"), Qt::NoModifier, true);
+      CHECK(browser.tabCount() == n(4) && browser.tabStrip()->currentIndex() == n(1) && urls(n(2)) == QLatin1String("iki,bir"));
+      emit list->bookmarkActivated(site("iki"), Qt::ControlModifier | Qt::ShiftModifier, false);
+      CHECK(browser.tabCount() == n(5) && browser.tabStrip()->currentIndex() == n(4));
+    }
+  }
+  std::cout << "PASS Ctrl, middle and Shift clicks: tab count, selection and order, top bar and side panel" << std::endl;
+
+  // In a container the New Tab's sites open in that container; in a
+  // workspace they stay in it.
+  browser.applyLayoutMode(BrowserLayoutMode::Classic);
+  CHECK(startNewTab(2) == 0);
+  auto *contained = browser.tabInfo(n(1)).engineView->findChild<GeckoNewTabController *>();
+  CHECK(contained);
+  contained->openExternalUrl(site("uc"), QStringLiteral("new-tab"));
+  CHECK(browser.tabCount() == n(3) && browser.tabStrip()->currentIndex() == n(1) && browser.tabContainerId(n(2)) == 2);
+  auto *registry = profile.workspaces();
+  CHECK(registry);
+  registry->setEnabled(true);
+  CHECK(startNewTab() == 0);
+  browser.openBookmarkUrl(site("bir"), BrowserWindow::LinkTarget::BackgroundTab);
+  browser.tabInfo(n(1)).engineView->findChild<GeckoNewTabController *>()->openExternalUrl(site("iki"), QStringLiteral("new-tab"));
+  CHECK(browser.tabCount() == n(4) && browser.tabStrip()->currentIndex() == n(1) && urls(n(2)) == QLatin1String("bir,iki"));
+  CHECK(browser.tabWorkspace(n(2)) == browser.activeWorkspace() && browser.tabWorkspace(n(3)) == browser.activeWorkspace());
+  std::cout << "PASS containers and workspaces keep background tabs where they were opened" << std::endl;
+
+  browser.close();
+  EngineBackend::shutdown();
+  CHECK(waitUntil([&] { return !session->hostIsRunning(); }));
+  return 0;
+}
+
 int runContainers(BrowserProfileService &profile, GeckoSession *session, const QString &base) {
   TabManager tabs;
   SessionStore store(base + QStringLiteral("/containers-session.json"));
@@ -8666,10 +9450,16 @@ int main(int argc, char *argv[]) {
   QApplication app(argc, argv);
   const bool webAppNavigation = !gui && app.arguments().contains(QStringLiteral("--web-app-navigation"));
   const bool containersMode = !gui && app.arguments().contains(QStringLiteral("--containers"));
+  const bool mediaPlayerMode = !gui && app.arguments().contains(QStringLiteral("--media-player"));
+  const bool playbackMode = !gui && app.arguments().contains(QStringLiteral("--local-media-playback"));
+  const bool layoutMode = !gui && app.arguments().contains(QStringLiteral("--customize-layout"));
+  if ((playbackMode || layoutMode) && GeckoRuntime::developmentPaths().greDirectory.isEmpty()) return 77;
+  const bool linkClicksMode = !gui && app.arguments().contains(QStringLiteral("--link-clicks"));
   const bool workspacesMode = !gui && app.arguments().contains(QStringLiteral("--workspaces"));
   const bool workspacesGridMode = !gui && app.arguments().contains(QStringLiteral("--workspaces-grid"));
   const bool workspacesShotsMode = !gui && app.arguments().contains(QStringLiteral("--workspaces-screenshots"));
   const bool tilingMode = !gui && app.arguments().mid(1) == QStringList{QStringLiteral("--tiling")};
+  const bool simpleNotesMode = !gui && app.arguments().mid(1) == QStringList{QStringLiteral("--simple-notes")};
   const bool tilingUiMode = !gui && app.arguments().mid(1) == QStringList{QStringLiteral("--tiling-ui")};
   const bool closeAfterPageGone = !gui && app.arguments().mid(1) == QStringList{QStringLiteral("--close-after-page-gone")};
   const bool printRequestMode = !gui && app.arguments().mid(1) == QStringList{QStringLiteral("--print-request")};
@@ -8951,7 +9741,7 @@ int main(int argc, char *argv[]) {
   }
   config.runtime =
       realNewTab || realCore || lifecycle || proxyContainment || uboHandoff ||
-              waylandStartup
+              waylandStartup || playbackMode || layoutMode
           ? GeckoRuntime::developmentPaths()
           : GeckoRuntimePaths{makeFakeRuntime(base + QStringLiteral("/gre")),
                               QStringLiteral(DALINIRA_GECKO_HOST_APP_DIR)};
@@ -9093,6 +9883,13 @@ int main(int argc, char *argv[]) {
   std::cout << "PASS backend started; private Gecko storage" << std::endl;
   if (webAppNavigation)
     return runWebAppNavigation(profileService, session, base);
+  if (mediaPlayerMode)
+    return runMediaPlayer(profileService, session, base);
+  if (layoutMode) return runCustomizeLayout(profileService, base);
+  if (playbackMode)
+    return runLocalMediaPlayback(profileService, session, base);
+  if (linkClicksMode)
+    return runLinkClicks(profileService, session, base);
   if (containersMode)
     return runContainers(profileService, session, base);
   if (workspacesMode)
@@ -9101,6 +9898,8 @@ int main(int argc, char *argv[]) {
     return runWorkspacesGrid(profileService, session, base);
   if (printRequestMode)
     return runPrintRequest(profileService, session, base);
+  if (simpleNotesMode)
+    return runSimpleNotes(profileService, session, base);
   if (tilingUiMode)
     return runTilingUi(profileService, session, base);
   if (tilingMode)

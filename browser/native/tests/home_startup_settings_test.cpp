@@ -14,6 +14,7 @@
 #include <cassert>
 #include <iostream>
 
+#include "core/simple_mode.h"
 #include "browser_icons.h"
 #include "core/browser_policy.h"
 #include "core/browser_profile_service.h"
@@ -650,6 +651,25 @@ void testThemeGalleryHexagonsAndWallpaperStore(const QString &profileDir) {
   }
   check(classicCount == 6 && colorfulCount == 14 && gradientCount == 8,
         "theme category counts match 6 classic + 14 colorful + 8 gradient");
+
+  // Simple mode: search and shortcuts only; nothing is stored for it.
+  {
+    const QJsonObject full = GeckoNewTabController::currentVisualState();
+    dalinira::core::SimpleMode::setEnabled(true);
+    const QJsonObject simple = GeckoNewTabController::currentVisualState();
+    bool extras = false;
+    for (const char *key : {"clock", "date", "showDownloadsCard", "showBookmarksWidget", "showRecentWidget",
+                            "showSleepingWidget", "backgroundVisible"}) {
+      check(simple.contains(QLatin1String(key)), "simple mode knows the New Tab extra");
+      extras = extras || simple.value(QLatin1String(key)).toBool();
+    }
+    check(!extras, "simple mode shows no New Tab extras");
+    check(simple.value(QStringLiteral("searchVisible")) == full.value(QStringLiteral("searchVisible")) &&
+              simple.value(QStringLiteral("shortcuts")) == full.value(QStringLiteral("shortcuts")),
+          "simple mode keeps the search box and the shortcuts");
+    dalinira::core::SimpleMode::setEnabled(false);
+    check(GeckoNewTabController::currentVisualState() == full, "the New Tab is back as it was");
+  }
 
   // 2. Selecting built-in theme persists and propagates to Gecko visual state & payload
   check(setActiveThemeId(QStringLiteral("purple")), "select built-in purple theme");

@@ -62,6 +62,9 @@ class TileController : public QObject {
   const TileGroup *group(const QUuid &groupId) const;
   QVector<TileGroup> groups() const { return groups_; }
   std::optional<QUuid> shownGroup() const;
+  // The group to save for the tab: its group, or the one that waits while
+  // simple mode has tiling off; null: none.
+  const TileGroup *savedGroupOf(quint64 tabId) const;
 
   // The window's current tab changed.
   void tabActivated(quint64 tabId);
@@ -106,6 +109,7 @@ class TileController : public QObject {
 
   Host host_;
   QVector<TileGroup> groups_;
+  QVector<TileGroup> parked_;  // simple mode: come back with tiling
   std::optional<QUuid> shown_;
   quint64 fullscreenTab_ = 0;
   bool activating_ = false;

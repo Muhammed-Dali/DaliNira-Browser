@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(DaliNiraBrowser VERSION 9.1.4 LANGUAGES CXX)
+project(DaliNiraBrowser VERSION 9.1.5 LANGUAGES CXX)
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
   set(CMAKE_INSTALL_PREFIX "/usr" CACHE PATH "Default install prefix" FORCE)
@@ -288,6 +288,9 @@ set(DESKTOP_TABS_SOURCES
   browser/native/tiling/tile_controller.cpp
   browser/native/tiling/tile_overlay.cpp
   browser/native/tiling/tiling_settings.cpp
+  browser/native/notes/notes_store.cpp
+  browser/native/notes/notes_settings.cpp
+  browser/native/notes/notes_panel.cpp
   browser/native/desktop_tabs/tab_strip_animator.cpp
   browser/native/desktop_tabs/tab_strip_widget.cpp
   browser/native/desktop_tabs/tab_search_popup.cpp
@@ -390,6 +393,7 @@ set(PULSE_SOURCES
 set(DOWNLOADS_SOURCES
   browser/native/downloads/media_download_service.cpp
   browser/native/downloads/media_download_page.cpp
+  browser/native/downloads/media_player_page.cpp
   browser/native/downloads/local_media_routing.cpp
   browser/native/downloads/local_media_delivery.cpp
   browser/native/downloads/local_media_player_page.cpp
@@ -440,6 +444,7 @@ set(WINDOW_SOURCES
   browser/native/layout/theme_catalog.cpp
   browser/native/layout/theme_art.cpp
   browser/native/layout/browser_layout_controller.cpp
+  browser/native/layout/top_bar_auto_hide.cpp
   browser/native/layout/browser_side_panel.cpp
   browser/native/layout/workspace_swipe.cpp
   browser/native/layout/live_glass.cpp
@@ -1103,6 +1108,7 @@ add_library(dalinira-tor-core STATIC
   browser/native/tor/tor_control_client.cpp
   browser/native/tor/tor_process.cpp
   browser/native/tor/tor_session_manager.cpp
+  browser/native/tor/tor_directory_cache.cpp
   browser/native/tor/tor_gecko_profile.cpp
   browser/native/tor/tor_ipc_guard.cpp
   browser/native/tor/tor_network_jail.cpp
@@ -1285,6 +1291,8 @@ set(DALINIRA_TEST_LANDLOCK ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_containers_test.mjs)
   add_test(NAME browser-gecko-tiling-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_tiling_test.mjs)
+  add_test(NAME browser-gecko-blocker-gate-unit
+    COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_blocker_gate_test.mjs)
   add_test(NAME browser-gecko-host-prefs-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_host_prefs_test.mjs)
   add_test(NAME browser-gecko-pdf-viewer-unit
@@ -1470,6 +1478,13 @@ set_tests_properties(browser-web-audio-effects PROPERTIES
 )
 
 # The EGL vendor pin policy (pure: fake sysfs tree + vendor dir).
+# The page cursor's image without row padding (no compositor needed).
+add_executable(dalinira-browser-wayland-cursor-image-test browser/native/tests/wayland_cursor_image_test.cpp)
+target_include_directories(dalinira-browser-wayland-cursor-image-test PRIVATE browser/native)
+target_link_libraries(dalinira-browser-wayland-cursor-image-test PRIVATE Qt6::Core Qt6::Gui)
+add_test(NAME browser-wayland-cursor-image COMMAND dalinira-browser-wayland-cursor-image-test)
+set_tests_properties(browser-wayland-cursor-image PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+
 add_executable(dalinira-browser-egl-vendor-policy-test
   browser/native/tests/egl_vendor_policy_test.cpp
   browser/native/core/egl_vendor_policy.cpp
@@ -1981,6 +1996,11 @@ add_executable(dalinira-browser-tile-layout-test browser/native/tests/tile_layou
 target_link_libraries(dalinira-browser-tile-layout-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
 add_test(NAME browser-tile-layout COMMAND dalinira-browser-tile-layout-test)
 set_tests_properties(browser-tile-layout PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+# Notes: the store, the panel, what is never written; and simple mode's rule.
+add_executable(dalinira-browser-notes-test browser/native/tests/notes_test.cpp)
+target_link_libraries(dalinira-browser-notes-test PRIVATE ${DALINIRA_BROWSER_FULL_LIBS})
+add_test(NAME browser-notes COMMAND dalinira-browser-notes-test)
+set_tests_properties(browser-notes PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 add_executable(dalinira-browser-omnibox-permission-chip-test
   browser/native/tests/omnibox_permission_chip_test.cpp
   browser/native/core/omnibox_permission_chip.cpp)
@@ -2315,6 +2335,26 @@ set_tests_properties(browser-engine-settings-scope PROPERTIES TIMEOUT 30)
     COMMAND dalinira-browser-gecko-window-test --containers)
   set_tests_properties(browser-gecko-window-containers PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 60)
+  add_test(NAME browser-gecko-window-link-clicks
+    COMMAND dalinira-browser-gecko-window-test --link-clicks)
+  set_tests_properties(browser-gecko-window-link-clicks PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 60)
+  add_test(NAME browser-gecko-window-media-player
+    COMMAND dalinira-browser-gecko-window-test --media-player)
+  set_tests_properties(browser-gecko-window-media-player PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 60)
+  # The real engine: a local file really plays, to its end, inaudibly (skipped
+  # without a Gecko runtime or a sound server; needs no host test hooks).
+  add_test(NAME browser-gecko-local-media-playback
+    COMMAND dalinira-browser-gecko-window-test --local-media-playback)
+  set_tests_properties(browser-gecko-local-media-playback PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 150 SKIP_RETURN_CODE 77)
+  # The real engine measures the New Tab's customization panel (skipped without
+  # a Gecko runtime; needs no host test hooks).
+  add_test(NAME browser-gecko-newtab-customize-layout
+    COMMAND dalinira-browser-gecko-window-test --customize-layout)
+  set_tests_properties(browser-gecko-newtab-customize-layout PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 120 SKIP_RETURN_CODE 77)
   add_test(NAME browser-gecko-window-tiling
     COMMAND dalinira-browser-gecko-window-test --tiling)
   set_tests_properties(browser-gecko-window-tiling PROPERTIES
@@ -2334,6 +2374,10 @@ set_tests_properties(browser-engine-settings-scope PROPERTIES TIMEOUT 30)
   add_test(NAME browser-gecko-window-workspaces
     COMMAND dalinira-browser-gecko-window-test --workspaces)
   set_tests_properties(browser-gecko-window-workspaces PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 60)
+  add_test(NAME browser-gecko-window-simple-notes
+    COMMAND dalinira-browser-gecko-window-test --simple-notes)
+  set_tests_properties(browser-gecko-window-simple-notes PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 60)
   add_test(NAME browser-gecko-window-workspaces-grid
     COMMAND dalinira-browser-gecko-window-test --workspaces-grid)
@@ -2869,7 +2913,16 @@ add_executable(dalinira-browser-side-panel-auto-hide-test
   browser/native/i18n/language_manager.cpp)
 target_link_libraries(dalinira-browser-side-panel-auto-hide-test PRIVATE Qt6::Widgets Qt6::Svg)
 add_test(NAME browser-side-panel-auto-hide COMMAND dalinira-browser-side-panel-auto-hide-test)
-set_tests_properties(browser-side-panel-auto-hide PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+set_tests_properties(browser-side-panel-auto-hide PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+
+add_executable(dalinira-browser-top-bar-auto-hide-test
+  browser/native/tests/top_bar_auto_hide_test.cpp
+  browser/native/layout/top_bar_auto_hide.cpp
+  browser/native/layout/bookmark_bar_controller.cpp
+  browser/native/layout/browser_layout.cpp)
+target_link_libraries(dalinira-browser-top-bar-auto-hide-test PRIVATE Qt6::Widgets)
+add_test(NAME browser-top-bar-auto-hide COMMAND dalinira-browser-top-bar-auto-hide-test)
+set_tests_properties(browser-top-bar-auto-hide PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 
 # The side panel's icon strip (auto-hide, icons while hidden), without a web engine.
 add_executable(dalinira-browser-side-panel-icon-strip-test
@@ -3739,10 +3792,10 @@ if(NOT DALINIRA_GECKO_TEST_HOOKS)
     browser-gecko-focus-handoff browser-gecko-startup-cancellation-sealed browser-gecko-startup-x11-fixture-sealed
     browser-gecko-navigation-confirmation-unit browser-gecko-audio-boundary-unit browser-gecko-host-package-no-test-hooks
     browser-gecko-password-policy-unit browser-gecko-password-boundary-unit browser-gecko-login-capture-unit
-    browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-media-rules-unit browser-gecko-tab-use-unit browser-gecko-letterbox-unit browser-gecko-tab-url-unit browser-gecko-containers-unit browser-gecko-tiling-unit browser-gecko-tiling-protocol browser-gecko-late-shutdown browser-gecko-sleeping-tab-switch browser-gecko-automatic-sleep browser-gecko-print-request-protocol browser-gecko-window-print-request browser-gecko-window-close-after-page-gone browser-gecko-window-tiling browser-gecko-window-tiling-ui browser-gecko-host-prefs-unit browser-gecko-pdf-viewer-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
+    browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-media-rules-unit browser-gecko-tab-use-unit browser-gecko-letterbox-unit browser-gecko-tab-url-unit browser-gecko-containers-unit browser-gecko-tiling-unit browser-gecko-blocker-gate-unit browser-gecko-tiling-protocol browser-gecko-late-shutdown browser-gecko-sleeping-tab-switch browser-gecko-automatic-sleep browser-gecko-print-request-protocol browser-gecko-window-print-request browser-gecko-window-close-after-page-gone browser-gecko-window-tiling browser-gecko-window-tiling-ui browser-gecko-host-prefs-unit browser-gecko-pdf-viewer-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
     browser-gecko-runtime-extraction-unit browser-gecko-low-memory-unit browser-gecko-page-thumbnail-unit
     browser-gecko-window browser-gecko-web-app-management browser-gecko-web-app-prompt browser-gecko-web-app-identity-protocol
-    browser-gecko-web-app-navigation browser-gecko-web-app-navigation-protocol browser-gecko-containers-protocol browser-gecko-window-containers browser-gecko-window-workspaces browser-gecko-window-workspaces-grid browser-gecko-window-workspaces-screenshots
+    browser-gecko-web-app-navigation browser-gecko-web-app-navigation-protocol browser-gecko-containers-protocol browser-gecko-window-containers browser-gecko-window-link-clicks browser-gecko-window-media-player browser-gecko-window-simple-notes browser-gecko-local-media-playback browser-gecko-newtab-customize-layout browser-gecko-window-workspaces browser-gecko-window-workspaces-grid browser-gecko-window-workspaces-screenshots
     browser-gecko-settings-offscreen-check browser-gecko-developer-picker-harness-selftest
     browser-tor-jailed-gecko-session browser-tor-wayland-compositor)
   set(DALINIRA_GECKO_DISABLED_TESTS 0)
@@ -3770,6 +3823,7 @@ set(DALINIRA_PROXY_POLICY_CLIENTS
   browser/native/downloads/local_media_player_page.cpp
   browser/native/downloads/yt_dlp_update_manager.cpp
   browser/native/downloads/media_download_page.cpp
+  browser/native/downloads/media_player_page.cpp
   browser/native/downloads/media_download_service.cpp
   browser/native/downloads/general_download_manager.cpp
   browser/native/pulse/song_recognition_service.cpp

@@ -1,4 +1,9 @@
 #include "bookmarks/bookmark_visuals.h"
+#include "core/simple_mode.h"
+#include "notes/notes_panel.h"
+#include "notes/notes_settings.h"
+#include "translate/translate_service.h"
+#include "tor/tor_ui_widgets.h"
 #include "bookmarks/bookmarks_library.h"
 #include "bookmarks/bookmark_editor.h"
 #include "browser_window.h"
@@ -69,6 +74,15 @@ void BrowserWindow::showMainMenu() {
   incognito->setObjectName(QStringLiteral("newIncognitoWindowAction"));
   addShortcutHint(incognito, QStringLiteral("window.new_incognito"));
   incognito->setToolTip(shortcutTooltip(QStringLiteral("menu.new_incognito_tooltip"), QStringLiteral("window.new_incognito")));
+
+  const bool simple = dalinira::core::SimpleMode::enabled();
+  // Simple mode hides the toolbar's Tor button: Tor is reached from here.
+  if (simple && torButton_) {
+    QAction *torTab = menu.addAction(torButton_->icon(), I18n::text(QStringLiteral("tor.context_new_tab")));
+    torTab->setObjectName(QStringLiteral("newTorTabAction"));
+    // After the menu closed: its closing would take the popup with it.
+    connect(torTab, &QAction::triggered, this, [this] { QTimer::singleShot(0, this, &BrowserWindow::openTorFromMenu); });
+  }
 
   menu.addSeparator();
   QAction *passwords = menu.addAction(BrowserIcons::icon(BrowserIcon::LangPassword), QStringLiteral("Lang Password"));
@@ -156,7 +170,7 @@ void BrowserWindow::showMainMenu() {
   enableForEngine(print, dalinira::engine::EngineCapability::Print, hasWebContent);
   connect(print, &QAction::triggered, this, &BrowserWindow::printCurrentPage);
 
-  QAction *printPdf = menu.addAction(I18n::text(QStringLiteral("menu.print_pdf")));
+  QAction *printPdf = menu.addAction(BrowserIcons::icon(BrowserIcon::Pdf), I18n::text(QStringLiteral("menu.print_pdf")));
   printPdf->setObjectName(QStringLiteral("printPdfAction"));
   enableForEngine(printPdf, dalinira::engine::EngineCapability::PrintToPdf, hasWebContent);
   connect(printPdf, &QAction::triggered, this, &BrowserWindow::printCurrentPageToPdf);
@@ -236,9 +250,19 @@ void BrowserWindow::showMainMenu() {
 
   menu.addSeparator();
   QAction *help = menu.addAction(BrowserIcons::icon(BrowserIcon::Help), I18n::text(QStringLiteral("menu.help"))); help->setEnabled(false);
+  QAction *mediaPlayerAction = menu.addAction(BrowserIcons::icon(BrowserIcon::Play), I18n::text(QStringLiteral("menu.media_player")));
+  mediaPlayerAction->setObjectName(QStringLiteral("mediaPlayerAction"));
+  if (dalinira::notes::NotesSettings::instance().enabled() && !webApp_) {
+    QAction *notes = menu.addAction(BrowserIcons::icon(BrowserIcon::Pencil), I18n::text(QStringLiteral("menu.notes")));
+    notes->setObjectName(QStringLiteral("notesAction"));
+    notes->setCheckable(true);
+    notes->setChecked(notesPanel_ != nullptr);
+    addShortcutHint(notes, QStringLiteral("dalinira.notes"));
+    connect(notes, &QAction::triggered, this, &BrowserWindow::toggleNotesPanel);
+  }
   QAction *audioEffectsAction = menu.addAction(QIcon(QStringLiteral(":/side-widget-icons/sound-effects.svg")), I18n::text(QStringLiteral("menu.audio_effects")));
   QAction *eqPresetsAction = menu.addAction(QIcon(QStringLiteral(":/side-widget-icons/eq-presets.svg")), I18n::text(QStringLiteral("menu.eq_presets")));
-  if (services_.profileService && !isIncognito()) {
+  if (services_.profileService && !isIncognito() && !simple) {
     QAction *webApps = menu.addAction(BrowserIcons::icon(BrowserIcon::Grid), I18n::text(QStringLiteral("webapp.manage.title")));
     connect(webApps, &QAction::triggered, this, [this] { showSettings(SettingsPage::Category::WebApps); });
   }
@@ -259,13 +283,24 @@ void BrowserWindow::showMainMenu() {
   connect(zoomOut, &QAction::triggered, this, [this] { changeCurrentZoom(-0.1); });
   connect(zoomReset, &QAction::triggered, this, [this] { setCurrentZoom(1.0); });
   connect(zoomIn, &QAction::triggered, this, [this] { changeCurrentZoom(0.1); });
+  connect(mediaPlayerAction, &QAction::triggered, this, &BrowserWindow::showMediaPlayer);
   connect(audioEffectsAction, &QAction::triggered, this, &BrowserWindow::showAudioEffects);
   connect(eqPresetsAction, &QAction::triggered, this, &BrowserWindow::showEqPresetBrowser);
   addShortcutHint(passwords, QStringLiteral("dalinira.passwords"));
+  addShortcutHint(mediaPlayerAction, QStringLiteral("dalinira.media_player"));
   addShortcutHint(audioEffectsAction, QStringLiteral("dalinira.audio_effects"));
   addShortcutHint(settings, QStringLiteral("settings.open"));
   connect(settings, &QAction::triggered, this, [this] { showSettings(); });
   connect(quit, &QAction::triggered, qApp, &QCoreApplication::quit);
+
+  if (simple) {
+    // The basic rows only; an extra the user turned on keeps its row.
+    for (QAction *extra : {fillPassword, printPdf, save, tools->menuAction(), help, mediaPlayerAction, eqPresetsAction})
+      extra->setVisible(false);
+    const auto *translation = services_.profileService ? services_.profileService->translateService() : nullptr;
+    translate->setVisible(translation && translation->isEnabled());
+    audioEffectsAction->setVisible(services_.audioEffects && services_.audioEffects->enabled());
+  }
 
   const QPoint execPos = mainMenuBtn_ ? mainMenuBtn_->mapToGlobal(QPoint(0, mainMenuBtn_->height())) : QCursor::pos();
   menu.exec(execPos);

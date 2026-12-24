@@ -54,7 +54,8 @@ enum class EndDragReason {
 
 enum class TabStyle {
   ChromeCurved,
-  FloatingPill
+  FloatingPill,
+  Square
 };
 
 struct TabGeometry {

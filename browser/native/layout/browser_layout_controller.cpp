@@ -18,12 +18,6 @@ namespace dalinira::layout {
 
 namespace {
 const QString kAutoHideKey = QStringLiteral("browser/sidePanelAutoHide");
-
-// A menu (context menu, the panel's own popups) or a pressed button means the
-// user is still working with the panel: it must not slide away under them.
-bool userBusyElsewhere() {
-  return QApplication::activePopupWidget() != nullptr || QApplication::mouseButtons() != Qt::NoButton;
-}
 }  // namespace
 
 QString sidePanelStateName(SidePanelState state) {
@@ -185,14 +179,14 @@ BrowserLayoutController::BrowserLayoutController(QWidget *window,
   hideTimer_ = new QTimer(this);
   hideTimer_->setObjectName(QStringLiteral("sidePanelHideTimer"));
   hideTimer_->setSingleShot(true);
-  hideTimer_->setInterval(kHideDelayMs);
   connect(hideTimer_, &QTimer::timeout, this, [this] {
     if (!pointerRevealed_ || state_ != SidePanelState::Revealed) return;
     if (userBusyElsewhere()) {
-      hideTimer_->start();
+      hideTimer_->start(kHideDelayMs);
       return;
     }
-    if (!pointerOverPanel(QCursor::pos())) hidePointerRevealed();
+    // Outside, Wayland keeps the last position inside: it says nothing then.
+    if (pointerOutside_ || !pointerOverPanel(QCursor::pos())) hidePointerRevealed();
   });
 
   stripRevealTimer_ = new QTimer(this);
@@ -452,7 +446,7 @@ void BrowserLayoutController::setTabDragActive(bool dragging) {
   if (!dragging && state_ == SidePanelState::Revealed && isAutoHideActive()) {
     // The drag kept it open; now the pointer decides again.
     pointerRevealed_ = true;
-    if (!pointerOverPanel(QCursor::pos())) hideTimer_->start();
+    if (!pointerOverPanel(QCursor::pos())) hideTimer_->start(kHideDelayMs);
   }
   evaluate();
 }
@@ -495,7 +489,10 @@ void BrowserLayoutController::applyState(SidePanelState next) {
   const bool panelHadFocus = focused && sidePanel_->isAncestorOf(focused);
   const SidePanelState previous = state_;
   state_ = next;
-  if (next != SidePanelState::Revealed) hideTimer_->stop();
+  if (next != SidePanelState::Revealed) {
+    hideTimer_->stop();
+    pointerOutside_ = false;
+  }
   // A Gecko page is an embedded native window, and with it the page stack: an alien
   // panel would be painted under the page. A native panel stacks above it.
   if (next != SidePanelState::None && pageStack_ && pageStack_->internalWinId() && !sidePanel_->internalWinId())
@@ -785,6 +782,20 @@ void BrowserLayoutController::hidePointerRevealed() {
   evaluate();
 }
 
+void BrowserLayoutController::pointerLeftOverPanelEdge() {
+  if (!isAutoHideActive() || fullScreen_ || dragging_ || userBusyElsewhere() || revealSuppressed_ ||
+      !isPartOfWindow(window_, QGuiApplication::focusWindow()))
+    return;
+  if (state_ == SidePanelState::Collapsed) {
+    if (iconStripShown_) return;  // resting on the strip opens the panel, never passing it
+    pointerRevealed_ = true;
+    evaluate();
+  }
+  if (state_ != SidePanelState::Revealed || !pointerRevealed_) return;
+  pointerOutside_ = true;
+  hideTimer_->start(kAutoHideExitMs);
+}
+
 bool BrowserLayoutController::pointerOverPanel(const QPoint &globalPos) const {
   if (!sidePanel_ || !sidePanel_->isVisible() || !bodyContainer_) return false;
   if (state_ != SidePanelState::Revealed)
@@ -852,12 +863,19 @@ bool BrowserLayoutController::eventFilter(QObject *watched, QEvent *event) {
           sidePanel_->setGeometry(overlayGeometry(true));
         break;
       case QEvent::Leave:
+        if (watched->isWindowType() && isPartOfWindow(window_, static_cast<QWindow *>(watched))) {
+          const bool overEdge =
+              bodyContainer_ && exit_.leftThrough(panelOnLeft() ? Qt::LeftEdge : Qt::RightEdge, bodyContainer_->size());
+          exit_.clear();
+          if (overEdge) pointerLeftOverPanelEdge();
+        }
+        if (pointerOutside_) break;  // its own wait runs
         // The pointer left the edge band: its next arrival is a new approach.
         if (watched == revealEdge_ && !pointerInRevealBand(QCursor::pos())) revealSuppressed_ = false;
         // Native panels report leaving even where the page hides moves.
         if ((watched == sidePanel_ || watched == revealEdge_) && pointerRevealed_ && state_ == SidePanelState::Revealed &&
             !pointerOverPanel(QCursor::pos()))
-          hideTimer_->start();
+          hideTimer_->start(kHideDelayMs);
         break;
       case QEvent::Enter:
         // Not while the pointer still rests where a navigation collapsed it
@@ -866,7 +884,11 @@ bool BrowserLayoutController::eventFilter(QObject *watched, QEvent *event) {
           pointerRevealed_ = true;
           evaluate();
         }
-        if (watched == sidePanel_) hideTimer_->stop();
+        // (Qt makes up an Enter for a panel shown where the pointer last was.)
+        if (watched == sidePanel_ && (!pointerOutside_ || event->spontaneous())) {
+          pointerOutside_ = false;
+          hideTimer_->stop();
+        }
         break;
       case QEvent::MouseMove: {
         auto *widget = qobject_cast<QWidget *>(watched);
@@ -875,12 +897,14 @@ bool BrowserLayoutController::eventFilter(QObject *watched, QEvent *event) {
           // (createWindowContainer): its moves never reach a QWidget. Widget
           // windows are skipped (their QWidget gets the same event below).
           if (isEmbeddedPageWindow(qobject_cast<QWindow *>(watched)))
-            updatePanelForPointer(static_cast<QMouseEvent *>(event)->globalPosition().toPoint());
+            updatePanelForPointer(static_cast<QMouseEvent *>(event)->globalPosition().toPoint(),
+                                  qint64(static_cast<QMouseEvent *>(event)->timestamp()));
           break;
         }
         if (!bodyContainer_ || (widget != bodyContainer_ && !bodyContainer_->isAncestorOf(widget)))
           break;
-        updatePanelForPointer(static_cast<QMouseEvent *>(event)->globalPosition().toPoint());
+        updatePanelForPointer(static_cast<QMouseEvent *>(event)->globalPosition().toPoint(),
+                              qint64(static_cast<QMouseEvent *>(event)->timestamp()));
         break;
       }
       default:
@@ -891,20 +915,28 @@ bool BrowserLayoutController::eventFilter(QObject *watched, QEvent *event) {
 }
 
 bool BrowserLayoutController::isEmbeddedPageWindow(const QWindow *window) const {
-  if (!window || !bodyContainer_ || window->inherits("QWidgetWindow")) return false;
-  const QWindow *topLevel = bodyContainer_->window() ? bodyContainer_->window()->windowHandle() : nullptr;
-  if (!topLevel || window == topLevel) return false;
-  for (const QWindow *ancestor = window->parent(); ancestor; ancestor = ancestor->parent())
-    if (ancestor == topLevel) return true;
-  return false;
+  return isEmbeddedPageWindowOf(bodyContainer_, window);
 }
 
-void BrowserLayoutController::updatePanelForPointer(const QPoint &globalPos) {
+void BrowserLayoutController::updatePanelForPointer(const QPoint &globalPos, qint64 stampMs) {
   if (!isAutoHideActive() || fullScreen_ || !bodyContainer_ || !sidePanel_) return;
   if (state_ != SidePanelState::Collapsed && state_ != SidePanelState::Revealed) return;
-  if (userBusyElsewhere()) return;
+  if (userBusyElsewhere()) {
+    exit_.clear();
+    return;
+  }
   const QRect body = bodyContainer_->rect();
   const QPoint local = bodyContainer_->mapFromGlobal(globalPos);
+  if (body.contains(local)) {
+    exit_.add(local, stampMs);
+    if (pointerOutside_) {
+      // Back in the window: the usual rules and the usual delay.
+      pointerOutside_ = false;
+      hideTimer_->stop();
+    }
+  } else {
+    exit_.clear();
+  }
   if (state_ == SidePanelState::Collapsed) {
     // A narrow band along the panel's own edge of the body (the page area),
     // so ordinary page use never reveals it.
@@ -928,7 +960,7 @@ void BrowserLayoutController::updatePanelForPointer(const QPoint &globalPos) {
     hidePointerRevealed();  // clearly gone: no delay
     return;
   }
-  if (!hideTimer_->isActive()) hideTimer_->start();
+  if (!hideTimer_->isActive()) hideTimer_->start(kHideDelayMs);
 }
 
 void BrowserLayoutController::setIconStrip(QWidget *strip) {

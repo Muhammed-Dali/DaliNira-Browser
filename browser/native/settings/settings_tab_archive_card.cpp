@@ -6,11 +6,13 @@
 
 #include <QComboBox>
 #include <QGridLayout>
+#include <QHash>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QTimer>
 
 #include <algorithm>
 #include <memory>
@@ -45,6 +47,30 @@ const QList<Suggestion> &suggestions() {
       {QStringLiteral("Reddit"), {QStringLiteral("reddit.com")}},
   };
   return list;
+}
+
+// The addresses meant by a name that matches no page: one of the suggestions
+// ("gmail"), or an address that only leads to another one ("gmail.com").
+// Empty when nothing is known about `text`.
+QStringList meantSites(const QString &text) {
+  static const QHash<QString, QString> other{
+      {QStringLiteral("gmail.com"), QStringLiteral("Gmail")},
+      {QStringLiteral("googlemail"), QStringLiteral("Gmail")},
+      {QStringLiteral("googlemail.com"), QStringLiteral("Gmail")},
+      {QStringLiteral("outlook.com"), QStringLiteral("Outlook")},
+      {QStringLiteral("hotmail"), QStringLiteral("Outlook")},
+      {QStringLiteral("hotmail.com"), QStringLiteral("Outlook")},
+      {QStringLiteral("docs"), QStringLiteral("Google Docs")},
+      {QStringLiteral("googledocs"), QStringLiteral("Google Docs")},
+  };
+  const QString typed = text.simplified();
+  const QString site = dalinira::normalizeKeepSite(typed);
+  // http://docs is a name on the local network, typed on purpose.
+  if (typed.contains(QLatin1String("://")) && !site.contains(QLatin1Char('.'))) return {};
+  const QString name = other.value(site, other.value(typed.toLower(), site.isEmpty() ? typed : site));
+  for (const Suggestion &suggestion : suggestions())
+    if (suggestion.name.compare(name, Qt::CaseInsensitive) == 0) return suggestion.sites;
+  return {};
 }
 
 }  // namespace
@@ -133,6 +159,10 @@ QWidget *SettingsPage::createTabArchiveCard(QWidget *parent) {
   status->setWordWrap(true);
   status->hide();
   layout->addWidget(status);
+  auto *addMeant = new QPushButton(I18n::text(QStringLiteral("settings.tab_archive.add_correct")), body);
+  addMeant->setObjectName(QStringLiteral("settings-tab-archive-add-correct"));
+  addMeant->hide();
+  layout->addWidget(addMeant, 0, Qt::AlignLeft);
 
   auto *list = new QListWidget(body);
   list->setObjectName(QStringLiteral("settings-tab-archive-list"));
@@ -202,9 +232,51 @@ QWidget *SettingsPage::createTabArchiveCard(QWidget *parent) {
   connect(days, &QComboBox::currentIndexChanged, card, [archiver, days] {
     if (archiver) archiver->setDays(days->currentData().toInt());
   });
-  const auto addTyped = [archiver, input, status] {
+  // An address that would match nothing: says so and shows the right one.
+  const auto warnIncomplete = [archiver, input, status, addMeant] {
     status->hide();
-    if (!archiver || input->text().trimmed().isEmpty()) return;
+    addMeant->hide();
+    const QString typed = input->text().simplified();
+    const QStringList meant = meantSites(typed);
+    if (!archiver || typed.isEmpty() || (meant.isEmpty() && !dalinira::isIncompleteKeepSite(typed))) return false;
+    const QStringList kept = archiver->keepSites();
+    const bool known = !meant.isEmpty();
+    const bool missing = std::any_of(meant.cbegin(), meant.cend(), [&kept](const QString &site) { return !kept.contains(site); });
+    if (known && !missing)
+      status->setText(I18n::text(QStringLiteral("settings.performance.site_already_added")));
+    else if (known)
+      status->setText(I18n::text(QStringLiteral("settings.tab_archive.incomplete_known")).arg(typed, meant.join(QStringLiteral(", "))));
+    else
+      status->setText(I18n::text(QStringLiteral("settings.tab_archive.incomplete_site"))
+                          .arg(typed, dalinira::normalizeKeepSite(typed).section(QLatin1Char('/'), 0, 0)));
+    status->show();
+    addMeant->setVisible(known && missing);
+    return true;
+  };
+  // While typing: once the text rests, so half a word is not called wrong.
+  auto *typingRest = new QTimer(card);
+  typingRest->setSingleShot(true);
+  typingRest->setInterval(500);
+  connect(typingRest, &QTimer::timeout, card, warnIncomplete);
+  connect(input, &QLineEdit::textChanged, card, [typingRest, status, addMeant] {
+    status->hide();
+    addMeant->hide();
+    typingRest->start();
+  });
+  languageRefreshers_.push_back([status, warnIncomplete] {
+    if (!status->isHidden()) warnIncomplete();
+  });
+  connect(addMeant, &QPushButton::clicked, card, [archiver, input] {
+    if (!archiver) return;
+    QStringList kept = archiver->keepSites();
+    for (const QString &site : meantSites(input->text()))
+      if (!kept.contains(site)) kept.append(site);
+    input->clear();
+    archiver->setKeepSites(kept);
+  });
+  const auto addTyped = [archiver, input, status, typingRest, warnIncomplete] {
+    typingRest->stop();
+    if (warnIncomplete() || !archiver || input->text().trimmed().isEmpty()) return;
     const QString site = dalinira::normalizeKeepSite(input->text());
     QStringList kept = archiver->keepSites();
     if (site.isEmpty() || kept.contains(site)) {

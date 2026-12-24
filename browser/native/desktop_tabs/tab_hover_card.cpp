@@ -410,6 +410,7 @@ QString TabHoverCard::extractDomain(const QUrl &url) {
     if (host == QLatin1String("downloads") || path.contains(QLatin1String("downloads"))) {
       return I18n::text(QStringLiteral("newtab.downloads"));
     }
+    if (host == QLatin1String("media-player")) return I18n::text(QStringLiteral("menu.media_player"));
     if (host == QLatin1String("listen") || host == QLatin1String("listen-settings")) {
       return QStringLiteral("DaliNira Pulse");
     }

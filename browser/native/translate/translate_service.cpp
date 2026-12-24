@@ -1,4 +1,5 @@
 #include "translate_service.h"
+#include "core/simple_mode.h"
 #include "core/proxy_policy.h"
 
 #include "providers/none_provider.h"
@@ -43,8 +44,13 @@ void TranslateService::setVaultManager(CredentialVaultManager *vaultManager) {
   instantiateProvider();
 }
 
+bool TranslateService::isEnabled() const {
+  return dalinira::core::SimpleMode::effective(QStringLiteral("translation"), enabled_);
+}
+
 void TranslateService::setEnabled(bool enabled) {
-  enabled_ = enabled;
+  if (isEnabled() == enabled) return;
+  if (!dalinira::core::SimpleMode::capture(QStringLiteral("translation"), enabled)) enabled_ = enabled;
 }
 
 void TranslateService::setDefaultTargetLanguage(const QString &lang) {
@@ -82,7 +88,7 @@ void TranslateService::removeNeverTranslateLanguage(const QString &lang) {
 }
 
 bool TranslateService::shouldAutoTranslate(const QString &sourceLang) const {
-  if (!enabled_) return false;
+  if (!isEnabled()) return false;
   const QString norm = normalizeLangCode(sourceLang);
   for (const QString &lang : autoTranslateLanguages_) {
     if (normalizeLangCode(lang) == norm) return true;
@@ -91,7 +97,7 @@ bool TranslateService::shouldAutoTranslate(const QString &sourceLang) const {
 }
 
 bool TranslateService::shouldNeverTranslate(const QString &sourceLang) const {
-  if (!enabled_) return true;
+  if (!isEnabled()) return true;
   const QString norm = normalizeLangCode(sourceLang);
   for (const QString &lang : neverTranslateLanguages_) {
     if (normalizeLangCode(lang) == norm) return true;
@@ -346,7 +352,7 @@ QString TranslateService::mapLanguageForProvider(const QString &providerId, cons
 }
 
 void TranslateService::translateBatch(const QStringList &texts, const QString &sourceLang, const QString &targetLang, TranslationCallback callback) {
-  if (!enabled_) {
+  if (!isEnabled()) {
     if (callback) callback(false, {}, I18n::text(QStringLiteral("translate.disabled_in_settings")));
     return;
   }

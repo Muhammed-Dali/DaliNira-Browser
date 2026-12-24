@@ -10,6 +10,7 @@ All settings are on one page: open **Settings** from the main menu or go to
 major DaliNira feature, so it is the quickest place to start.
 
 - [First start: what to turn on](#first-start-what-to-turn-on)
+- [Simple mode](#simple-mode)
 - [Tabs, layouts and windows](#tabs-layouts-and-windows)
 - [Split view (tab tiling)](#split-view-tab-tiling)
 - [Workspaces and containers](#workspaces-and-containers)
@@ -28,7 +29,8 @@ major DaliNira feature, so it is the quickest place to start.
 ## First start: what to turn on
 
 The welcome screen asks for your language, layout, theme, search engine and
-privacy choices, and offers to import data from another browser. After that,
+privacy choices, and offers to import data from another browser. It also asks
+whether you want the full browser or [simple mode](#simple-mode). After that,
 these features are still off. Turn on the ones you want:
 
 | Feature | Default | Where to turn it on |
@@ -37,11 +39,14 @@ these features are still off. Turn on the ones you want:
 | Microphone noise reduction | Off | **Settings → Features → Microphone noise reduction**, or Sound effects → Microphone |
 | Spatial audio | Off | Sound effects → Spatial audio |
 | Workspaces | Off | **Settings → Features → Workspaces** |
+| Simple mode | Off | **Settings → Features → Simple mode** |
+| Notes | Off | **Settings → Features → Notes** |
 | Tab archive | Off | **Settings → Performance → Tab archive → Archive unused tabs** |
 | Tab preview images | Off | **Settings → Features → Tab preview images**, or **Settings → Performance** |
 | Translucent side panel | Off | **Settings → Appearance → Translucent side panel** (side layouts) |
 | Icons while the side panel is hidden | Off | **Settings → Appearance → Show icons while hidden (narrow strip)** (needs **Auto-hide side tabs**) |
 | Bookmarks in the side panel | Off | **Settings → Appearance → Show bookmarks in the side panel** |
+| Auto-hide top bar (classic layout) | Off | **Settings → Appearance → Auto-hide top bar** |
 | Compact top bar (classic layout) | Off | **Settings → Appearance → Show address bar and tabs on the same row (Compact mode)** |
 | DRM / protected video (Widevine) | Off | **Settings → Privacy and security → DRM & Protected Content** |
 | HTTPS-Only Mode | Off | **Settings → Privacy and security** |
@@ -63,6 +68,27 @@ These are **on** from the start, and each one can be turned off:
 | Password autofill (after the vault is set up) | **Settings → Features → Password autofill** |
 | PDF viewer | **Settings → Site Settings and Permissions → PDF documents** |
 
+## Simple mode
+
+One switch for people who only want a browser. It is **off by default**: turn
+it on under **Settings → Features → Simple mode**, or choose **Simple** during
+the first start.
+
+- **Turned off by it:** sound effects, microphone noise reduction, desktop media
+  controls, the web app quick launcher, page translation, workspaces, tab
+  tiling, tab preview images and notes. Their toolbar buttons are hidden, the
+  main menu shows only the basic rows, and New Tab shows only the search box and
+  your shortcuts.
+- **Not touched:** tabs, address bar, bookmarks, history, downloads, uBlock
+  Origin, the privacy and security settings, Lang Password, tab sleeping and
+  extensions. Tor tabs open from the main menu.
+- **You can still turn on a single feature** under **Settings → Features** while
+  simple mode is on.
+- **Nothing is lost.** Your own settings are never overwritten, so they are back
+  as they were when you turn simple mode off, also after a crash. The tabs of
+  all workspaces stay in the window in the meantime, and tiled tabs are tiled
+  again afterwards.
+
 ## Tabs, layouts and windows
 
 - **Three layouts:** classic tabs on top, or a side tab panel on the left or
@@ -77,11 +103,17 @@ These are **on** from the start, and each one can be turned off:
   strip follows the same setting.
 - **Pinned grid and folders:** in the side panel, pinned tabs and saved sites
   appear as a grid of icons at the top, and tab groups appear as folders.
+- **Auto-hiding top bar:** in the classic layout, the tabs, address bar and
+  bookmarks bar can hide together on web pages. Rest the pointer on the top
+  edge and they slide over the page; the page is not moved or resized. New Tab,
+  Settings and other DaliNira pages always show them.
 - **Compact top bar:** in the classic layout, the address bar and the tabs can
   share one row. Drag the handle between them to resize; double-click it to
   reset.
 - **Bookmarks bar** with several visibility modes, including a floating bar
   (**Alt+Shift+B**).
+- **Tab styles:** rounded, square and other shapes for the tabs at the top and
+  in the side panel, under **Settings → Appearance**.
 - **Tab groups**, tab search, duplicate and pinned tabs, and reopening closed
   tabs.
 - **Dragging tabs between windows:** on KDE Plasma 6.1 or later (Wayland), a
@@ -235,6 +267,18 @@ anonymity protections.
   them, or save them. To download PDFs instead, change **Settings → Site
   Settings and Permissions → PDF documents**.
 - **Printing** and **Save as PDF** for any page (**Ctrl+P**).
+- **Media Player** (main menu): music and videos from your computer or your
+  downloads. Choose a file or drop it on the page. Common formats play
+  directly; others (AVI, WMV, FLV, MPEG, TS, WMA, AIFF and more) are converted
+  by `ffmpeg` while they play, if it is installed. Nothing is remembered about
+  the files, and DaliNira never becomes the system's default player.
+- **Notes** (main menu, off by default): a small panel beside the page with
+  plain-text notes, for **This site** or **General**. Notes save themselves, can
+  be searched, deleted (with undo) and exported as a text file. They stay on this
+  computer, without encryption, so do not write passwords there; websites and
+  extensions cannot read them. In a private window or a Tor tab, notes are not
+  saved and your saved notes are not shown. A keyboard shortcut can be assigned;
+  none is by default.
 - **Page translation** with Google, Google Cloud, DeepL or LibreTranslate.
 - **Find in page** (**Ctrl+F**) and saving pages.
 - **Desktop media controls:** play, pause and skip from your desktop's media

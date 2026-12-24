@@ -37,6 +37,10 @@ class TorControlPopup final : public QFrame {
   QPushButton *newTorTabButton() const { return newTorTabButton_; }
   QFrame *alertCard() const { return alertCard_; }
   QLabel *alertLabel() const { return alertLabel_; }
+  QLabel *alertDetailLabel() const { return alertDetailLabel_; }
+  QPushButton *retryButton() const { return retryButton_; }
+  // The height the current content needs.
+  int contentHeight() const;
   QLabel *anonymityNoticeLabel() const { return anonymityNoticeLabel_; }
 
  signals:
@@ -46,6 +50,7 @@ class TorControlPopup final : public QFrame {
  private slots:
   void onToggleClicked(bool checked);
   void onNewIdentityClicked();
+  void onRetryClicked();
 
  private:
   void setupUi();
@@ -62,6 +67,8 @@ class TorControlPopup final : public QFrame {
   QPushButton *newTorTabButton_ = nullptr;
   QFrame *alertCard_ = nullptr;
   QLabel *alertLabel_ = nullptr;
+  QLabel *alertDetailLabel_ = nullptr;
+  QPushButton *retryButton_ = nullptr;
   QLabel *identityInfoLabel_ = nullptr;
   QLabel *anonymityNoticeLabel_ = nullptr;
   bool updatingToggle_ = false;
@@ -82,6 +89,8 @@ class TorToolbarButton final : public QToolButton {
   // Closes the popup and removes the dismissal filter (outside click, Escape, window
   // move/resize/deactivate). The popup is a non-grabbing Qt::ToolTip window.
   void hidePopup();
+  // The same popup under another widget, while this button is hidden.
+  void openPopupUnder(QWidget *anchor);
 
  signals:
   void newTorTabRequested();

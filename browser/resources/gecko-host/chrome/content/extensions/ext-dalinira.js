@@ -843,7 +843,7 @@ global.dngActionIcon = async function dngActionIcon(extension, values, tab) {
   return data;
 };
 
-global.dngShowActionPopup = function dngShowActionPopup(owner, tab, url) {
+global.dngShowActionPopup = function dngShowActionPopup(owner, tab, url, topInset = 0) {
   const { display } = tab;
   const document = display.document;
   const popupUrl = new display.window.URL(url);
@@ -873,7 +873,8 @@ global.dngShowActionPopup = function dngShowActionPopup(owner, tab, url) {
   // ext-browser-content.js), within 800x600 and the page area, and stays
   // aligned to the top right of the page area below the toolbar.
   const maxWidth = Math.max(1, Math.min(POPUP_MAX_WIDTH, display.stack.clientWidth - 2 * POPUP_MARGIN));
-  const maxHeight = Math.max(1, Math.min(POPUP_MAX_HEIGHT, display.stack.clientHeight - 2 * POPUP_MARGIN));
+  const maxHeight = Math.max(1, Math.min(POPUP_MAX_HEIGHT, display.stack.clientHeight - topInset - 2 * POPUP_MARGIN));
+  const offsetY = topInset + POPUP_MARGIN;
   let width = Math.min(POPUP_INITIAL_WIDTH, maxWidth);
   let height = Math.min(POPUP_INITIAL_HEIGHT, maxHeight);
   const offsetX = () => Math.max(0, display.stack.clientWidth - width - POPUP_MARGIN);
@@ -884,7 +885,10 @@ global.dngShowActionPopup = function dngShowActionPopup(owner, tab, url) {
   applySize();
   const close = () => panel.hidePopup();
   const cleanup = () => {
-    if (owner.popups.get(display)?.panel === panel) owner.popups.delete(display);
+    if (owner.popups.get(display)?.panel === panel) {
+      owner.popups.delete(display);
+      tab.actionPopup = false;
+    }
     display.window.removeEventListener("unload", cleanup);
     panel.remove();
   };
@@ -892,7 +896,7 @@ global.dngShowActionPopup = function dngShowActionPopup(owner, tab, url) {
   panel.addEventListener("popupshown", () => {
     // The content size may have arrived while the panel was still opening:
     // place it again so its right edge stays inside the page area.
-    panel.moveToAnchor(display.stack, "overlap", offsetX(), POPUP_MARGIN);
+    panel.moveToAnchor(display.stack, "overlap", offsetX(), offsetY);
     browser.focus();
   }, { once: true });
   display.window.addEventListener("unload", cleanup, { once: true });
@@ -904,6 +908,7 @@ global.dngShowActionPopup = function dngShowActionPopup(owner, tab, url) {
   browser.addEventListener("oop-browser-crashed", close);
   panel.appendChild(browser);
   owner.popups.set(display, { tab, panel });
+  tab.actionPopup = true;  // in the tab's state report
   let loaded = false;
   const loadPopup = () => {
     if (loaded || owner.popups.get(display)?.panel !== panel || !browser.messageManager) return;
@@ -920,7 +925,7 @@ global.dngShowActionPopup = function dngShowActionPopup(owner, tab, url) {
         height = Math.min(Math.ceil(h), maxHeight);
         applySize();
         if (panel.state === "open" || panel.state === "showing")
-          panel.moveToAnchor(display.stack, "overlap", offsetX(), POPUP_MARGIN);
+          panel.moveToAnchor(display.stack, "overlap", offsetX(), offsetY);
       });
       mm.addMessageListener("Extension:BrowserBackgroundChanged", ({ data }) => {
         const background = typeof data?.background === "string" ? data.background : "";
@@ -943,7 +948,7 @@ global.dngShowActionPopup = function dngShowActionPopup(owner, tab, url) {
   try {
     document.documentElement.appendChild(panel);
     if (owner.popups.get(display)?.panel === panel) {
-      panel.openPopup(display.stack, "overlap", offsetX(), POPUP_MARGIN);
+      panel.openPopup(display.stack, "overlap", offsetX(), offsetY);
       if (browser.messageManager) loadPopup();
     }
   } catch (error) {

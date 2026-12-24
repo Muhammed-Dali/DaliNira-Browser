@@ -1,5 +1,7 @@
 #include "tiling/tile_overlay.h"
 
+#include "layout/auto_hide.h"
+
 #include <QApplication>
 #include <QMouseEvent>
 #include <QPalette>
@@ -41,6 +43,7 @@ QWidget *TileOverlay::strip(QVector<QPointer<QWidget>> &pool, int index, const Q
     w->setAttribute(Qt::WA_NativeWindow);
     w->setAttribute(Qt::WA_DontCreateNativeAncestors);
     w->setProperty("daliniraNativeOverlay", true);
+    w->setProperty(dalinira::layout::kPageOverlayProperty, true);
     w->setAutoFillBackground(true);
     w->installEventFilter(this);
     pool[index] = w;

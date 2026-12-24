@@ -1,6 +1,8 @@
 #include "desktop_tabs/tab_strip_widget.h"
 #include "tor/tor_binary_locator.h"
 #include "tor/tor_browser_service.h"
+#include "tor/tor_directory_cache.h"
+#include "i18n/i18n.h"
 #include "tor/tor_ipc_guard.h"
 #include "tor/tor_new_tab_page.h"
 #include "tor/tor_ui_widgets.h"
@@ -567,10 +569,10 @@ void testServiceAndUiLifecycle(const QString &fakeTorPath) {
         "f6.service.tor_loss_triggers_fail_closed_no_direct_fallback", failClosedMsg);
   check(!popup->alertCard()->isHidden() &&
             !popup->alertLabel()->text().trimmed().isEmpty() &&
-            popup->alertLabel()->text().contains(failClosedMsg),
+            popup->alertDetailLabel()->text().contains(failClosedMsg),
         "f6.ui.fail_closed_alert_shown_no_direct_fallback", popup->alertLabel()->text());
   check(!popup->newTorTabButton()->isEnabled(), "f6.ui.fail_closed_disables_new_tor_tab");
-  check(banner.statusLabel()->text().contains(QStringLiteral("FAIL-CLOSED")),
+  check(banner.statusLabel()->text().contains(dalinira::i18n::LanguageManager::instance().translate(QStringLiteral("tor.banner_fail_closed"))),
         "f6.ui.banner_shows_fail_closed_state", banner.statusLabel()->text());
 
   // Disable Tor -> full process & ephemeral directory cleanup
@@ -610,6 +612,58 @@ void testServiceAndUiLifecycle(const QString &fakeTorPath) {
             popup->alertCard()->isHidden(),
         "f6.service.new_identity_after_reenable_succeeds_cleanly", newIdErr2);
   svc.disableTor();
+
+  // A silent Tor network: a plain message, the reason below it, and a button.
+  const auto text = [](const char *key) { return I18n::text(QLatin1String(key)); };
+  dalinira::tor::TorDirectoryCache::clear();
+  const QString slowRoot = ephParent.path() + QStringLiteral("/tor-slow");
+  opts.ephemeralRootDirectory = slowRoot;
+  opts.testStallTimeoutMs = 400;
+  opts.testEnvironment.insert(QStringLiteral("DALINIRA_FAKE_TOR_MODE"), QStringLiteral("stall"));
+  check(svc.enableTor(opts) && waitFor([&svc]() { return svc.isRetrying(); }, 6000) && !svc.isFailClosed(),
+        "f6.slow.tries_again_by_itself");
+  check(waitFor([&]() { return popup->bootstrapSummaryLabel()->text() == text("tor.retrying").arg(60); }, 3000),
+        "f6.slow.says_that_it_tries_again", popup->bootstrapSummaryLabel()->text());
+  check(waitFor([&svc]() { return svc.isFailClosed(); }, 6000) && svc.failedOnSlowNetwork() && !svc.canOpenTorTab(),
+        "f6.slow.stops_after_the_second_try", svc.lastError());
+  check(popup->alertLabel()->text() == text("tor.alert_slow_network") && !popup->retryButton()->isHidden() &&
+            popup->alertDetailLabel()->text().contains(QLatin1String("60% (loading_descriptors)")),
+        "f6.slow.plain_message_and_button", popup->alertDetailLabel()->text());
+  popup->show();
+  for (const char *language : {"tr", "en", "fr", "ar"}) {
+    dalinira::i18n::LanguageManager::instance().setLanguagePreference(QLatin1String(language));
+    QApplication::processEvents();
+    bool fits = popup->retryButton()->height() >= popup->retryButton()->sizeHint().height();
+    for (QLabel *label : {popup->alertLabel(), popup->alertDetailLabel(), popup->anonymityNoticeLabel(),
+                          popup->bootstrapSummaryLabel()})
+      fits = fits && label->height() >= label->heightForWidth(label->width());
+    QString all;
+    for (const QLabel *label : popup->findChildren<QLabel *>()) all += label->text() + QLatin1Char(' ');
+    check(fits, "f6.slow.nothing_is_cut_off",
+          QStringLiteral("%1 popup %2/%3 button %4/%5 detail %6/%7")
+              .arg(QLatin1String(language))
+              .arg(popup->height())
+              .arg(popup->contentHeight())
+              .arg(popup->retryButton()->height())
+              .arg(popup->retryButton()->sizeHint().height())
+              .arg(popup->alertDetailLabel()->height())
+              .arg(popup->alertDetailLabel()->heightForWidth(popup->alertDetailLabel()->width())));
+    check(!all.contains(QLatin1String("fail-closed"), Qt::CaseInsensitive), "f6.slow.no_jargon", all);
+    if (const QString shots = qEnvironmentVariable("DALINIRA_TOR_SHOTS"); !shots.isEmpty())
+      popup->grab().save(shots + QLatin1Char('/') + QLatin1String(language) + QStringLiteral(".png"));
+  }
+  // The button starts again on the lists of this browser run, without the
+  // earlier entry relays.
+  popup->retryButton()->click();
+  check(svc.isEnabled() && !svc.isFailClosed() && popup->alertCard()->isHidden(), "f6.slow.button_starts_tor");
+  check(QFileInfo::exists(slowRoot + QStringLiteral("/tor-data/cached-microdesc-consensus")) &&
+            !QFileInfo::exists(slowRoot + QStringLiteral("/tor-data/state")),
+        "f6.slow.lists_are_used_again");
+  svc.disableTor();
+  check(!QFileInfo::exists(slowRoot + QStringLiteral("/tor-data")) &&
+            dalinira::tor::TorDirectoryCache::size() > 0,
+        "f6.slow.off_leaves_no_files");
+  dalinira::tor::TorDirectoryCache::clear();
 }
 
 }  // namespace

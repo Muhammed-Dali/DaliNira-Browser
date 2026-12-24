@@ -3,6 +3,7 @@
 #include "i18n/language_manager.h"
 #include <QGuiApplication>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QSet>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -56,11 +57,12 @@ SidePanelBookmarksWidget::SidePanelBookmarksWidget(QWidget *parent) : QWidget(pa
   tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
   tree_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   tree_->setMaximumHeight(220);
+  tree_->viewport()->installEventFilter(this);
   layout->addWidget(tree_);
   connect(tree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item, int) {
     const QUrl url = item->data(0, kUrlRole).toUrl();
     if (url.isValid()) {
-      emit activated(url, QGuiApplication::keyboardModifiers() & (Qt::ControlModifier | Qt::MetaModifier));
+      emit activated(url, QGuiApplication::keyboardModifiers(), false);
     } else {
       item->setExpanded(!item->isExpanded());
     }
@@ -72,6 +74,20 @@ SidePanelBookmarksWidget::SidePanelBookmarksWidget(QWidget *parent) : QWidget(pa
   connect(&dalinira::i18n::LanguageManager::instance(), &dalinira::i18n::LanguageManager::languageChanged, this, translate);
   translate();
   hide();
+}
+
+bool SidePanelBookmarksWidget::eventFilter(QObject *watched, QEvent *event) {
+  if (watched == tree_->viewport() &&
+      (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease)) {
+    auto *mouse = static_cast<QMouseEvent *>(event);
+    if (mouse->button() == Qt::MiddleButton) {
+      const auto *item = tree_->itemAt(mouse->position().toPoint());
+      const QUrl url = item ? item->data(0, kUrlRole).toUrl() : QUrl();
+      if (event->type() == QEvent::MouseButtonRelease && url.isValid()) emit activated(url, mouse->modifiers(), true);
+      return true;
+    }
+  }
+  return QWidget::eventFilter(watched, event);
 }
 
 void SidePanelBookmarksWidget::setRoots(const QVector<SidePanelBookmarkNode> &roots) {

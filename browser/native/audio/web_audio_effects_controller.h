@@ -176,6 +176,10 @@ class WebAudioEffectsController final : public QObject {
   void registerEngineView(dalinira::engine::EngineView *view, const QUrl &initialUrl = QUrl());
   void unregisterEngineView(dalinira::engine::EngineView *view);
   void applyToEngineView(dalinira::engine::EngineView *view);
+  // May the local player start now, effects included? True when nothing in
+  // the page has to be prepared: effects off (also for this page), or applied
+  // by the native bridge outside the page. Else asks the page to prepare.
+  bool localPlaybackReady(dalinira::engine::EngineView *view);
   void requestPlatformReduction(dalinira::engine::EngineView *view, bool limiter,
                                 std::function<void(double, bool)> done);
   int registeredPageCount() const;
@@ -323,6 +327,7 @@ class WebAudioEffectsController final : public QObject {
   void limiterReductionChanged(double reductionDb, bool available);
 
  private:
+  void applyEnabled(bool enabled);
   // A registered tab page, whichever engine renders it.
   struct Page {
     QPointer<QObject> object;
@@ -364,7 +369,8 @@ class WebAudioEffectsController final : public QObject {
   void updateAudioPolicyForPage(const Page &page, const QUrl &url);
   void updateStatusFromResult(const QVariant &result);
   dalinira::audio::AudioDspParams buildDspParams() const;
-  void refreshActiveAudibleUrl();
+  void refreshSoundPage();
+  void expectSoundFrom(const Page &page);
   void syncNativePipeWireParams();
   void updateNativePipeWireStatus(bool streaming, int sampleRate);
   // A bridge is attached (for the whole session, connected or not): in-page
@@ -391,7 +397,8 @@ class WebAudioEffectsController final : public QObject {
   QSet<int> pendingEqualizerBands_;
   quint64 masterEnableGeneration_ = 0;
   bool forceFullReapply_ = false;
-  bool enabled_ = true;
+  bool enabled_ = true;         // in effect now
+  bool storedEnabled_ = false;  // the user's setting (simple mode leaves it alone)
   double preampDb_ = 0.0;
   QVector<double> equalizerBands_;
   double bassDb_ = 0.0;
@@ -472,8 +479,10 @@ class WebAudioEffectsController final : public QObject {
   bool persistenceEnabled_ = true;
   QPointer<dalinira::audio::PipeWireAudioBridge> nativePipeWireBridge_;
   dalinira::audio::MicrophoneEffectsController *microphoneEffects_ = nullptr;
-  QPointer<QObject> activeAudiblePage_;
-  QUrl activeAudibleUrl_;
+  // The page whose site profile the native DSP uses: the audible one, or with
+  // none audible the one that is expected to sound next.
+  QPointer<QObject> soundPage_;
+  QUrl soundUrl_;
   friend int main(int argc, char *argv[]);
 };
 

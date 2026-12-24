@@ -191,7 +191,7 @@ QString LocalMediaPlayerPage::playerHtml(const LocalMediaOpenRequest &request,
   }
 
   function togglePlay(){
-    if(media.paused) media.play().catch(()=>{});
+    if(media.paused) media.play().catch(playFailed);
     else media.pause();
   }
 
@@ -601,11 +601,40 @@ body{display:grid;place-items:center}
 .video-mode .title{margin-top:0}
 .video-mode .kind{margin-bottom:16px}
 @media(max-width:900px){.video-mode .art{top:50px;right:14px;width:128px;height:72px}}
-#error{color:#ff9aa5;margin-top:16px}
-</style></head><body class="@@MEDIA_MODE@@">@@HEADER_HTML@@<main class="shell"><div class="art"><img id="cover" @@COVER_IMG_ATTR@@ alt="{{i18n:media_player.album_cover}}" onerror="this.style.display='none';document.getElementById('cover-placeholder').style.display='grid';"><span id="cover-placeholder" @@COVER_PLACEHOLDER_STYLE@@>@@MEDIA_ICON@@</span></div><h1 class="title">@@TITLE@@</h1><p class="kind">@@SUBTITLE@@</p><div class="media-container" id="media-container"><@@ELEMENT@@ id="media" class="@@MEDIA_CLASS@@" src="@@SOURCE@@" autoplay preload="metadata" playsinline @@CONTROLS_ATTR@@></@@ELEMENT@@>@@CUSTOM_CONTROLS_HTML@@</div><p id="error" hidden>{{i18n:media_player.unsupported_codec}}</p></main><script>
-const m=document.getElementById('media'),e=document.getElementById('error');
+.player-note{color:#ff9aa5;margin:16px 0 0;font-size:14px}
+.external-btn{display:inline-flex;align-items:center;margin:20px 0 24px;background:#242e39;color:#e9f0f7;border:1px solid #354352;border-radius:8px;padding:8px 16px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;transition:all 0.15s ease}
+.external-btn:hover{background:#2d3a47;border-color:#4a5d70;color:#ffffff}
+.external-btn:focus-visible{outline:2px solid #38bdf8;outline-offset:2px}
+.play-failed .external-btn{background:#2476c7;border-color:#2476c7;color:#ffffff}
+.embedded-fullscreen .external-btn{display:none}
+</style></head><body class="@@MEDIA_MODE@@">@@HEADER_HTML@@<main class="shell"><div class="art"><img id="cover" @@COVER_IMG_ATTR@@ alt="{{i18n:media_player.album_cover}}" onerror="this.style.display='none';document.getElementById('cover-placeholder').style.display='grid';"><span id="cover-placeholder" @@COVER_PLACEHOLDER_STYLE@@>@@MEDIA_ICON@@</span></div><h1 class="title">@@TITLE@@</h1><p class="kind">@@SUBTITLE@@</p><div class="media-container" id="media-container"><@@ELEMENT@@ id="media" class="@@MEDIA_CLASS@@" src="@@SOURCE@@" autoplay preload="metadata" playsinline @@CONTROLS_ATTR@@></@@ELEMENT@@>@@CUSTOM_CONTROLS_HTML@@</div><p id="error" class="player-note" role="alert" hidden>{{i18n:media_player.unsupported_codec}}</p><p id="play-error" class="player-note" role="alert" hidden>{{i18n:media_player.play_failed}}</p><p id="no-picture" class="player-note" hidden>{{i18n:media_player.no_picture}}</p></main><script>
+const m=document.getElementById('media'),e=document.getElementById('error'),pe=document.getElementById('play-error');
+function showProblem(unsupported){
+  if(window.daliniraConvert && window.daliniraConvert()) return;
+  e.hidden=!unsupported; pe.hidden=unsupported;
+  document.body.classList.add('play-failed');
+}
+// Play was pressed and nothing plays: say so.
+function playFailed(err){
+  if(err && err.name==='AbortError') return;
+  showProblem(!!m.error || (err && err.name==='NotSupportedError'));
+}
 if(m){
-  m.addEventListener('error',()=>e.hidden=false);
+  m.addEventListener('error',()=>showProblem(true));
+  let stuck=null, from=0;
+  const watch=()=>{
+    clearTimeout(stuck); from=m.currentTime;
+    stuck=setTimeout(()=>{ if(!m.paused && !m.ended && m.currentTime===from) showProblem(!!m.error); },6000);
+  };
+  m.addEventListener('play',watch);
+  m.addEventListener('seeked',()=>{ if(!m.paused) watch(); });
+  m.addEventListener('pause',()=>clearTimeout(stuck));
+  m.addEventListener('timeupdate',()=>{
+    if(m.paused || m.currentTime===from || m.error) return;
+    clearTimeout(stuck);
+    document.getElementById('no-picture').hidden=m.tagName!=='VIDEO' || m.readyState<2 || m.videoWidth>0;
+    e.hidden=pe.hidden=true; document.body.classList.remove('play-failed');
+  });
   m.play().catch(()=>{});
 }
 @@CUSTOM_CONTROLS_SCRIPT@@

@@ -19,7 +19,7 @@ class MprisSettings final : public QObject {
   void enabledChanged(bool enabled);
 
  private:
-  MprisSettings() = default;
+  MprisSettings();
 };
 
 }  // namespace dalinira::media

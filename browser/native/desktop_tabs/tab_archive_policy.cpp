@@ -67,6 +67,13 @@ QString normalizeKeepSite(const QString &text) {
   return host + rest;
 }
 
+bool isIncompleteKeepSite(const QString &text) {
+  const QString site = normalizeKeepSite(text);
+  if (site.isEmpty() || text.contains(QLatin1String("://"))) return false;
+  const QString host = site.left(site.indexOf(QLatin1Char('/')));
+  return host != QLatin1String("localhost") && !host.contains(QLatin1Char('.')) && !host.contains(QLatin1Char(':'));
+}
+
 bool matchesKeepSite(const QUrl &url, const QString &entry) {
   const qsizetype slash = entry.indexOf(QLatin1Char('/'));
   if (!TabPerformanceManager::matchesAllowlistPattern(comparableHost(url.host()), comparableHost(entry.left(slash)))) return false;

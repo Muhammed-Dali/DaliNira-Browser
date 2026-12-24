@@ -26,7 +26,10 @@ class SidePanelBookmarksWidget : public QWidget {
   void setRoots(const QVector<SidePanelBookmarkNode> &roots);
   void setIconForHost(const QUrl &url, const QIcon &icon);
  signals:
-  void activated(const QUrl &url, bool newTab);
+  void activated(const QUrl &url, Qt::KeyboardModifiers modifiers, bool middleButton);
+ protected:
+  // Middle-click opens a bookmark; the tree reports left clicks only.
+  bool eventFilter(QObject *watched, QEvent *event) override;
  private:
   QLabel *heading_ = nullptr;
   QTreeWidget *tree_ = nullptr;

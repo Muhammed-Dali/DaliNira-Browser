@@ -73,7 +73,7 @@ class WebAppQuickLauncherSettings final : public QObject {
   void installedAppsChanged(const QString &profilePath);
 
  private:
-  WebAppQuickLauncherSettings() = default;
+  WebAppQuickLauncherSettings();
 };
 
 }  // namespace dalinira::webapp

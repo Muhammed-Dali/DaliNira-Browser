@@ -2,6 +2,7 @@
 
 #include "browser_layout.h"
 #include "core/browser_icons.h"
+#include "desktop_tabs/tab_appearance.h"
 #include "theme_catalog.h"
 
 #include <QDynamicPropertyChangeEvent>
@@ -152,6 +153,8 @@ void SidePanelIconStrip::refreshAppearance() {
   const QString activeLine = QStringLiteral(
       "#sidePanelIconStripButton[active=\"true\"] { border-%1:3px solid %2; border-top-%1-radius:0;"
       "  border-bottom-%1-radius:0; }").arg(edge, accent);
+  const QString square = desktop_tabs::squareTabsChosen() ? QStringLiteral("#sidePanelIconStripButton { border-radius:0; }")
+                                                          : QString();
   setStyleSheet((dark ? QStringLiteral(
       "#sidePanelIconStrip { background-color:rgba(6, 8, 11, 0.93); border-left:1px solid rgba(255,255,255,0.07);"
       "  border-right:1px solid rgba(255,255,255,0.07); }"
@@ -167,7 +170,7 @@ void SidePanelIconStrip::refreshAppearance() {
       "#sidePanelIconStripButton { background:transparent; border:none; border-radius:8px; }"
       "#sidePanelIconStripButton:hover { background:rgba(0,0,0,0.07); }"
       "#sidePanelIconStripButton[active=\"true\"] { background:rgba(0,0,0,0.12); }"
-      "#sidePanelIconStripSeparator { background:rgba(0,0,0,0.14); }")) + activeLine);
+      "#sidePanelIconStripSeparator { background:rgba(0,0,0,0.14); }")) + square + activeLine);
 }
 
 }  // namespace dalinira::layout

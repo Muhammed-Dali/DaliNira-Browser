@@ -38,7 +38,14 @@ class TorSessionManager : public QObject {
   struct Config {
     TorProcess::Config processConfig;
     int controlReadyTimeoutMs = 15000;
-    int bootstrapTimeoutMs = 90000;
+    // Upper limit for one connection, its automatic retry included.
+    int bootstrapTimeoutMs = 300000;
+    // A connection is given up when nothing moves for this long: neither the
+    // progress nor the received bytes. While the download continues it waits.
+    int bootstrapStallTimeoutMs = 60000;
+    int trafficPollMs = 5000;
+    // After a stall Tor is started again this often by itself.
+    int bootstrapRetries = 1;
     // Optional override for contained unit tests; defaults to probeLinuxNetworkIsolation.
     std::function<bool(QString *reason)> isolationProbe;
   };
@@ -56,6 +63,10 @@ class TorSessionManager : public QObject {
   QString bootstrapSummary() const { return bootstrapSummary_; }
   QString lastError() const { return lastError_; }
   QString torVersion() const { return torVersion_; }
+  // 1 for the first start of this connection, 2 for its automatic retry.
+  int bootstrapAttempt() const { return bootstrapAttempt_; }
+  // The last failure was a network that answers too slowly or not at all.
+  bool failedOnSlowNetwork() const { return state_ == TorSessionState::Failed && slowNetwork_; }
   bool networkLivenessUp() const { return networkLivenessUp_; }
   qint64 torPid() const { return process_.pid(); }
 
@@ -92,6 +103,11 @@ class TorSessionManager : public QObject {
   void onControlProtocolError(const QString &reason);
   void onProcessExited(int exitCode, QProcess::ExitStatus status, bool expected);
   void onBootstrapTimeout();
+  void onBootstrapStalled();
+  void onTrafficRead(qint64 bytes);
+  bool startAttempt(QString *error);
+  void stopTimers();
+  void endRunningTor();
   bool verifySocksSocketPresent(QString *error) const;
 
   TorProcess process_;
@@ -99,11 +115,17 @@ class TorSessionManager : public QObject {
   QTimer readyPollTimer_;
   QTimer controlReadyDeadlineTimer_;
   QTimer bootstrapDeadlineTimer_;
+  QTimer bootstrapStallTimer_;
+  QTimer trafficPollTimer_;
   QTimer socksHealthTimer_;
 
   Config config_;
   TorSessionState state_ = TorSessionState::Disabled;
   int bootstrapProgress_ = 0;
+  int bootstrapBest_ = -1;
+  int bootstrapAttempt_ = 0;
+  qint64 trafficMark_ = 0;
+  bool slowNetwork_ = false;
   QString bootstrapTag_;
   QString bootstrapSummary_;
   QString lastError_;

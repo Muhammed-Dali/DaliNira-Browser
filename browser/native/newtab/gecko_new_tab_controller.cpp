@@ -1,4 +1,5 @@
 #include "newtab/gecko_new_tab_controller.h"
+#include "core/simple_mode.h"
 #include "browser_window.h"
 #include "core/adult_content_protection.h"
 #include "core/browser_profile_service.h"
@@ -479,6 +480,11 @@ QJsonObject GeckoNewTabController::currentVisualState() {
   visual.insert(QStringLiteral("chromeOverlay"),
                 dalinira::layout::currentLayoutMode() !=
                     dalinira::layout::BrowserLayoutMode::Classic);
+  // Simple mode: the search box and the shortcuts only. Shown, not stored.
+  if (dalinira::core::SimpleMode::enabled())
+    for (const char *extra : {"clock", "date", "showDownloadsCard", "showBookmarksWidget", "showRecentWidget",
+                              "showSleepingWidget", "backgroundVisible"})
+      if (visual.contains(QLatin1String(extra))) visual.insert(QLatin1String(extra), false);
   return visual;
 }
 QList<BrowserHistoryEntry> GeckoNewTabController::recentVisitedWidgetEntries(
@@ -759,6 +765,8 @@ void GeckoNewTabController::refresh(bool document) {
       {"suggestionsAllowed", suggestionsAllowed()},
       // "Open link in split tab" in the shortcut and widget menus.
       {"splitTab", window_ && window_->canOpenInNewTile(view_.data())},
+      // Simple mode: no customization button.
+      {"simple", dalinira::core::SimpleMode::enabled()},
       {"removeLabel",
        I18n::text(QStringLiteral("newtab.delete_search_history_item"))
            .left(180)},

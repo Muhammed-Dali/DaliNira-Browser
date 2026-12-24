@@ -1,4 +1,8 @@
 #include "bookmarks/bookmark_visuals.h"
+#include "core/simple_mode.h"
+#include "notes/notes_panel.h"
+#include "notes/notes_settings.h"
+#include "notes/notes_store.h"
 #include "bookmarks/bookmarks_library.h"
 #include "bookmarks/bookmark_editor.h"
 #include <QEventLoopLocker>
@@ -67,6 +71,7 @@
 #include "desktop_tabs/tab_appearance.h"
 #include "layout/bookmark_bar_controller.h"
 #include "layout/browser_layout_controller.h"
+#include "layout/top_bar_auto_hide.h"
 #include "layout/browser_side_panel_controller.h"
 #include "layout/side_panel_icon_strip.h"
 #include "layout/navigation_controls_controller.h"
@@ -160,6 +165,7 @@ using dalinira::i18n::I18n;
 #include "downloads/download_ui_model.h"
 #include "downloads/general_download_manager.h"
 #include "downloads/local_media_delivery.h"
+#include "downloads/media_player_page.h"
 #include "downloads/media_page_url_resolver.h"
 #include "translate/translate_service.h"
 #include "desktop_tabs/find_bar_widget.h"
@@ -892,7 +898,7 @@ void BrowserWindow::setupUi() {
   central->setObjectName(QStringLiteral("centralRoot"));
   central->setMouseTracking(true);
   themeBackdrop_ = new dalinira::theme::ThemeBackdrop(
-      central, [this] { return headerRect(false); }, [this] { return headerRect(true); });
+      central, [this] { return headerRect(centralWidget(), false); }, [this] { return headerRect(centralWidget(), true); });
   auto *rootLayout = new QVBoxLayout(central);
   rootLayout->setContentsMargins(0, 0, 0, 0);
   rootLayout->setSpacing(0);
@@ -1454,7 +1460,9 @@ void BrowserWindow::setupUi() {
     menu->popup(QCursor::pos());
   });
   connect(sidePanel_, &dalinira::layout::BrowserSidePanel::bookmarkActivated, this,
-          [this](const QUrl &url, bool newTab) { openBookmarkUrl(url, newTab); });
+          [this](const QUrl &url, Qt::KeyboardModifiers modifiers, bool middleButton) {
+            openBookmarkUrl(url, linkTargetFor(modifiers, middleButton));
+          });
   connect(sidePanel_, &dalinira::layout::BrowserSidePanel::quickAccessActivated, this, &BrowserWindow::activateQuickAccessSite);
   connect(sidePanel_, &dalinira::layout::BrowserSidePanel::quickAccessRemoveRequested, this, [this](const QUrl &url) {
     if (services_.profileService) services_.profileService->removeQuickAccess(url, currentEngineScope());
@@ -1469,6 +1477,7 @@ void BrowserWindow::setupUi() {
   });
   // After the side panel exists: its workspace row is wired here.
   connectWorkspaceRegistry();
+  connectSimpleMode();
 
   setCentralWidget(central);
 
@@ -1616,7 +1625,7 @@ void BrowserWindow::setupStyle() {
   };
   setStyleSheet(tokens(QStringLiteral(
       "QMainWindow { background-color: #2a2c32; }"
-      "#centralRoot { background-color: #2a2c32; }"
+      "#centralRoot, #topBarOverlay, #topBarOverlayContent { background-color: #2a2c32; }"
       "#topBar { background-color: #2a2c32; }"
       "#tabStrip { background-color: #2a2c32; }"
       "#pageStack { background-color: #07111f; }"
@@ -1805,7 +1814,7 @@ void BrowserWindow::setupStyle() {
   const auto themePalette = dalinira::theme::resolveActiveTheme(isLight);
   if (isLight) {
     setStyleSheet(styleSheet() + tokens(QStringLiteral(
-        "QMainWindow, #centralRoot, #topBar, #tabStrip { background-color:#eef2f7; }"
+        "QMainWindow, #centralRoot, #topBarOverlay, #topBarOverlayContent, #topBar, #tabStrip { background-color:#eef2f7; }"
         "#windowControlsStrip { background-color:#f3f6fa; }"
         "#navBar, #bookmark-bar { background-color:#ffffff; color:#202a36; }"
         "#bookmark-bar { border-bottom:1px solid #d3dbe5; }"
@@ -1851,11 +1860,13 @@ void BrowserWindow::setupStyle() {
         toolbar.setAlpha(140);
       }
       themeBackdrop_->setColors(true, themePalette.windowBg, toolbar);
+      if (topBarBackdrop_) topBarBackdrop_->setColors(true, themePalette.windowBg, toolbar);
     } else if (themeBackdrop_) {
       themeBackdrop_->setColors(false, {}, {});
+      if (topBarBackdrop_) topBarBackdrop_->setColors(false, {}, {});
     }
     setStyleSheet(styleSheet() + QStringLiteral(
-        "QMainWindow, #centralRoot, #topBar, #tabStrip { background-color:%1; }"
+        "QMainWindow, #centralRoot, #topBarOverlay, #topBarOverlayContent, #topBar, #tabStrip { background-color:%1; }"
         "#windowControlsStrip { background-color:%1; }"
         "#navBar, #bookmark-bar { background-color:%2; color:%5; }"
         "#bookmark-bar { border-bottom:1px solid %4; }"
@@ -1890,6 +1901,7 @@ void BrowserWindow::setupStyle() {
   } else {
     dalinira::desktop_tabs::clearThemeTabColors();
     if (themeBackdrop_) themeBackdrop_->setColors(false, {}, {});
+    if (topBarBackdrop_) topBarBackdrop_->setColors(false, {}, {});
   }
   if (tabStrip_) tabStrip_->update();
   if (translateAction_) translateAction_->setIcon(BrowserIcons::icon(BrowserIcon::Language));
@@ -2510,10 +2522,15 @@ void BrowserWindow::switchWorkspace(const QUuid &id) {
 void BrowserWindow::connectWorkspaceRegistry() {
   auto *registry = workspaceRegistry();
   if (!registry) return;
-  connect(registry, &dalinira::core::WorkspaceRegistry::enabledChanged, this, [this](bool) {
-    // On: the first workspace is active, every unassigned tab is in it.
-    // Off: every tab is shown; assignments are kept for the next time.
-    activeWorkspace_ = QUuid();
+  connect(registry, &dalinira::core::WorkspaceRegistry::enabledChanged, this, [this](bool on) {
+    // Off: every tab is shown; assignments are kept for the next time. On: the
+    // first workspace; after simple mode the workspace of the current tab, so
+    // the page on screen stays.
+    const bool afterSimpleMode = on && workspacesOffBySimpleMode_;
+    workspacesOffBySimpleMode_ = !on && dalinira::core::SimpleMode::enabled();
+    const int current = tabStrip_ ? tabStrip_->currentIndex() : -1;
+    activeWorkspace_ =
+        afterSimpleMode && current >= 0 && current < tabs_.size() ? tabs_[current].workspaceId : QUuid();
     lastActiveTabByWorkspace_.clear();
     applyWorkspaceVisibility();
     syncNewTabViews();
@@ -2818,6 +2835,13 @@ int BrowserWindow::addPageTab(const QUrl &url, int insertIndex, bool initiallyPi
                       ? I18n::text(QStringLiteral("settings.home.blank_page"))
                       : I18n::text(QStringLiteral("newtab.title"))))
         : initialTitle.trimmed();
+    // A site is named by its address until the page gives its title: a
+    // background tab called "New Tab" looks like an extra New Tab.
+    if (initialTitle.trimmed().isEmpty() && !loadUrl.host().isEmpty() &&
+        (loadUrl.scheme() == QLatin1String("https") || loadUrl.scheme() == QLatin1String("http"))) {
+      const QString host = loadUrl.host();
+      info.title = host.startsWith(QLatin1String("www.")) ? host.mid(4) : host;
+    }
     info.url = loadUrl;
     info.content = engineView;
     info.engineView = engineView;
@@ -2850,6 +2874,9 @@ int BrowserWindow::addPageTab(const QUrl &url, int insertIndex, bool initiallyPi
     info.uuid = services_.tabManager
         ? services_.tabManager->registerEngineTab(engineView, this, false, info.title, loadUrl)
         : QUuid::createUuid();
+    if (deferLoad)
+      if (auto *performance = services_.tabManager ? services_.tabManager->performanceManager() : nullptr)
+        performance->setTabWaitingToLoad(info.uuid, true);
 
     wireEngineViewSignals(engineView, tabId);
 
@@ -2928,6 +2955,8 @@ int BrowserWindow::addPageTab(const QUrl &url, int insertIndex, bool initiallyPi
 void BrowserWindow::syncBackgroundTabInsertion() {
   if (sidePanel_ && tabStrip_) sidePanel_->setActiveTab(tabStrip_->currentIndex());
   updateSidePanelTabs();
+  // A hidden top bar shows the new tab for a moment.
+  if (topBarAutoHide_) topBarAutoHide_->glance(dalinira::layout::TopBarAutoHideController::kTabGlanceMs);
 }
 
 // The connections and callbacks that tie an engine page to the window
@@ -2943,6 +2972,7 @@ void BrowserWindow::wireEngineViewSignals(dalinira::engine::EngineView *engineVi
       layoutController_->updateWindowControlsForPointer(globalPos);
     }
     if (bookmarkBarController_) bookmarkBarController_->updateForPointer(globalPos);
+    if (topBarAutoHide_) topBarAutoHide_->updateForPointer(globalPos);
   });
 
   connect(engineView, &dalinira::engine::EngineView::iconChanged, this, [this, tabId, engineView](const QIcon &icon) {
@@ -3583,7 +3613,8 @@ void BrowserWindow::closeTabNow(int index, bool rememberClosed, bool keepWindowO
       groupModel_->removeGroup(gid);
     }
   }
-  if (rememberClosed && !webApp_ && !info.isTor && services_.profileService && !info.url.isEmpty() && info.url.isValid()) {
+  // (A player's address ends with its tab, and its title names a file.)
+  if (rememberClosed && !webApp_ && !info.isTor && info.internalId != QLatin1String("local-media-player") && services_.profileService && !info.url.isEmpty() && info.url.isValid()) {
     services_.profileService->rememberClosedTab(info.url, info.title, closedContainer);
   }
   if (services_.tabManager && !info.uuid.isNull()) {
@@ -3741,7 +3772,9 @@ void BrowserWindow::switchTab(int index) {
     langPasswordPopup_->dismiss();
   }
   updateTranslateActionVisibility();
-  if (!info.isTor && info.translator && info.translator->state() == PageTranslator::State::Detected && !info.translationOffered) {
+  if (!info.isTor && info.translator && info.translator->state() == PageTranslator::State::Detected && !info.translationOffered &&
+      services_.profileService && services_.profileService->translateService() &&
+      services_.profileService->translateService()->isEnabled()) {
     const QString offerKey = info.url.host().toLower() + QLatin1Char('|') +
         info.translator->sourceLanguage().toLower();
     if (!dismissedTranslationOffers_.contains(offerKey)) {
@@ -4775,6 +4808,8 @@ void BrowserWindow::navigateFromUserInput(const QString &rawInput, const QString
     if (host == QLatin1String("eq-presets")) { showEqPresetBrowser(); return; }
     if (host == QLatin1String("blocker")) { showSettings(SettingsPage::Category::Privacy); return; }
     if (host == QLatin1String("downloads")) { showMediaDownloads(); return; }
+    // (Typed only: neither a page's link nor a command line opens it.)
+    if (host == QLatin1String("media-player")) { showMediaPlayer(); return; }
     if (host == QLatin1String("listen") || host == QLatin1String("pulse")) { showSongFinder(); return; }
     if (host == QLatin1String("listen-settings")) { showSongFinderSettings(); return; }
     if (host == QLatin1String("newtab") || host == QLatin1String("incognito")) {
@@ -4859,6 +4894,7 @@ void BrowserWindow::navigateCurrentTab(const QUrl &url, bool typed) {
   if (auto *ev = currentEngineView()) {
     if (idx >= 0 && idx < tabs_.size() && tabs_[idx].engineView == ev) markCurrentTab();
     if (layoutController_) layoutController_->releaseKeyboardReveal();
+    if (topBarAutoHide_) topBarAutoHide_->releaseKeyboard();
     ev->setFocus(Qt::OtherFocusReason);
     ev->load(url);
     return;
@@ -4869,11 +4905,33 @@ void BrowserWindow::navigateCurrentTab(const QUrl &url, bool typed) {
     tabs_[newIdx].expectedTypedUrl = typed ? url : QUrl{};
 }
 
-void BrowserWindow::openBookmarkUrl(const QUrl &url, bool newTab) {
+BrowserWindow::LinkTarget BrowserWindow::linkTargetFor(Qt::KeyboardModifiers modifiers, bool middleButton) {
+  const bool shift = modifiers & Qt::ShiftModifier;
+  if (middleButton || (modifiers & (Qt::ControlModifier | Qt::MetaModifier)))
+    return shift ? LinkTarget::ForegroundTab : LinkTarget::BackgroundTab;
+  return shift ? LinkTarget::NewWindow : LinkTarget::CurrentTab;
+}
+
+void BrowserWindow::openBookmarkUrl(const QUrl &url, LinkTarget target) {
   if (!url.isValid() || url.isEmpty()) return;
-  if (newTab && isActiveTabTor()) openTorTab(url);
-  else if (newTab) addNewTab(url);
-  else navigateCurrentTab(url);
+  if (target == LinkTarget::CurrentTab) {
+    navigateCurrentTab(url);
+    return;
+  }
+  // From a Tor tab a bookmark only opens in another Tor tab, never in a
+  // window or tab outside Tor.
+  if (isActiveTabTor()) {
+    addTorTab(url, {}, target != LinkTarget::BackgroundTab);
+    return;
+  }
+  if (target == LinkTarget::NewWindow) {
+    // The same session as this window (a private one stays in its own).
+    auto *window = createWindow(services_, this);
+    window->addNewTab(url);
+    window->show();
+    return;
+  }
+  addNewTab(url, -1, false, QString{}, target == LinkTarget::ForegroundTab);
 }
 
 void BrowserWindow::activateSearchSuggestion(const QString &query) {
@@ -4994,6 +5052,7 @@ void BrowserWindow::updateReloadStopButton(bool isLoading) {
 }
 
 void BrowserWindow::updateOmniboxForCurrentTab(bool force) {
+  updateNotesPanel();
   if (!force && omnibox_->hasFocus() && omnibox_->isModified()) return;
   const int idx = tabStrip_ ? tabStrip_->currentIndex() : -1;
   if (idx >= 0 && idx < tabs_.size() && tabs_[idx].internalId == QLatin1String("local-media-player")) {
@@ -5165,8 +5224,7 @@ void BrowserWindow::showOnboarding() {
                  QStringLiteral("onboarding"));
 }
 
-QRect BrowserWindow::headerRect(bool toolbarsOnly) const {
-  const QWidget *root = centralWidget();
+QRect BrowserWindow::headerRect(const QWidget *root, bool toolbarsOnly) const {
   if (!root) return {};
   QRect rect;
   const auto add = [&](const QWidget *widget) {
@@ -5368,6 +5426,16 @@ void BrowserWindow::applySidePanelIconStripToAllWindows(bool enabled) {
       window->layoutController_->setIconStripEnabled(enabled);
 }
 
+void BrowserWindow::refreshTabStyleInAllWindows() {
+  dalinira::desktop_tabs::TabWindowRegistry::instance().reloadTabAppearances();
+  for (QWidget *widget : QApplication::topLevelWidgets()) {
+    auto *window = qobject_cast<BrowserWindow *>(widget);
+    if (!window) continue;
+    if (window->sidePanel_) window->sidePanel_->refreshAppearance();
+    if (window->iconStrip_) window->iconStrip_->refreshAppearance();
+  }
+}
+
 void BrowserWindow::applySidePanelTranslucencyToAllWindows(bool enabled) {
   dalinira::layout::setSidePanelTranslucentEnabled(enabled);
   if (!enabled) dalinira::layout::setSidePanelWallpaperGlassEnabled(false);
@@ -5436,6 +5504,128 @@ void BrowserWindow::applyCompactTopBarToAllWindows(bool enabled) {
     }
     for (auto *page : window->findChildren<SettingsPage *>()) page->syncLayoutSelection();
   }
+}
+
+void BrowserWindow::applyTopBarAutoHideToAllWindows(bool enabled) {
+  dalinira::layout::setTopBarAutoHideEnabled(enabled);
+  for (QWidget *widget : QApplication::topLevelWidgets()) {
+    auto *window = qobject_cast<BrowserWindow *>(widget);
+    if (!window) continue;
+    window->updateBookmarkBarVisibility();
+    for (auto *page : window->findChildren<SettingsPage *>()) page->syncLayoutSelection();
+  }
+}
+
+bool BrowserWindow::activePageHidesTopBar() const {
+  const auto isWebsite = [this](const BrowserTabInfo &tab) {
+    if (tab.isInternal && !tab.isTransferProxy) return false;
+    return !tab.url.isEmpty() && !isNewTabUrl(tab.url) && tab.url.scheme() != QLatin1String("dalinira") &&
+           tab.url.scheme() != QLatin1String("about");
+  };
+  const int index = tabStrip_ ? tabStrip_->currentIndex() : -1;
+  if (index < 0 || index >= tabs_.size()) return false;
+  const auto group = tiles_ ? tiles_->groupOf(tabs_[index].id) : std::nullopt;
+  const auto *tiled = group ? tiles_->group(*group) : nullptr;
+  if (!tiled) return isWebsite(tabs_[index]);
+  // Split view: one answer for the whole set, so that picking another pane
+  // never relays every pane out.
+  return std::any_of(tabs_.cbegin(), tabs_.cend(), [&](const BrowserTabInfo &tab) {
+    return tiled->tabIds.contains(tab.id) && isWebsite(tab);
+  });
+}
+
+bool BrowserWindow::topBarHeldOpen() const {
+  const auto open = [](const QWidget *widget) { return widget && widget->isVisible(); };
+  if (open(suggestionPopup_) || open(findBar_) || open(siteControlsBubble_) || open(translateBubble_) ||
+      open(downloadPopup_) || open(langPasswordPopup_) || open(webAppPopup_) || open(activePermissionPrompt()))
+    return true;
+  if (dalinira::desktop_tabs::TabDragController::instance().isActive()) return true;
+  if (bookmarkBarController_ && (bookmarkBarController_->keyboardSessionActive() ||
+      bookmarkBarController_->presentation() == dalinira::layout::BookmarkBarPresentation::FloatingRevealed))
+    return true;
+  const auto *gecko = qobject_cast<dalinira::engine::GeckoEngineView *>(currentEngineView());
+  return gecko && gecko->isExtensionPopupOpen();
+}
+
+void BrowserWindow::revealTopBar() {
+  if (topBarAutoHide_) topBarAutoHide_->reveal(false);
+}
+
+void BrowserWindow::createTopBarAutoHide() {
+  using dalinira::layout::TopBarState;
+  auto *rootLayout = centralWidget() ? qobject_cast<QBoxLayout *>(centralWidget()->layout()) : nullptr;
+  if (!rootLayout || !topBar_ || !navBar_) return;
+  topBarAutoHide_ = new dalinira::layout::TopBarAutoHideController(this, rootLayout, {topBar_, navBar_}, this);
+  topBarAutoHide_->setNativeOverlay(currentWorkspaceEngine_ == dalinira::engine::EngineType::Gecko);
+  topBarAutoHide_->setHoldProbe([this] { return topBarHeldOpen(); });
+  connect(topBarAutoHide_, &dalinira::layout::TopBarAutoHideController::attachedChanged, this, [this, rootLayout](bool attached) {
+    QWidget *content = topBarAutoHide_->content();
+    if (attached && !topBarBackdrop_) {
+      topBarBackdrop_ = new dalinira::theme::ThemeBackdrop(
+          content, [this, content] { return headerRect(content, false); },
+          [this, content] { return headerRect(content, true); });
+      setupStyle();
+    }
+    if (bookmarkBarController_)
+      bookmarkBarController_->setDock(attached ? topBarAutoHide_->contentLayout() : rootLayout,
+                                      attached ? content : centralWidget());
+    // The load line follows the bar's lower edge.
+    if (progressBar_) {
+      const bool hidden = progressBar_->isHidden();
+      progressBar_->setParent(attached ? content : centralWidget());
+      progressBar_->setVisible(!hidden);
+    }
+  });
+  const auto placeFloatingBookmarks = [this] {
+    if (bookmarkBarController_)
+      bookmarkBarController_->setTopOverlay(topBarAutoHide_->isOverlaying() ? topBarAutoHide_->barHeight() : 0,
+                                            topBarAutoHide_->state() == TopBarState::Revealed);
+  };
+  connect(topBarAutoHide_, &dalinira::layout::TopBarAutoHideController::settled, this, [this, placeFloatingBookmarks] {
+    placeLoadProgressLine();
+    placeFloatingBookmarks();
+    // What is anchored to the address bar follows it, and stays on top.
+    updatePermissionBubblePosition();
+    updateSiteControlsBubblePosition();
+    repositionTranslateBubble();
+    if (findBar_ && findBar_->isVisible()) {
+      updateFindBarPosition();
+      findBar_->raise();
+    }
+  });
+  connect(topBarAutoHide_, &dalinira::layout::TopBarAutoHideController::stateChanged, this, placeFloatingBookmarks);
+  // A dragged tab may be dropped on any window's tab strip.
+  connect(&dalinira::desktop_tabs::TabDragController::instance(),
+          &dalinira::desktop_tabs::TabDragController::dragStarted, topBarAutoHide_, [this] { topBarAutoHide_->reveal(); });
+}
+
+void BrowserWindow::updateTopBarAutoHide() {
+  const bool wanted = !webApp_ && currentLayoutMode() == dalinira::layout::BrowserLayoutMode::Classic &&
+                      dalinira::layout::topBarAutoHideEnabled();
+  if (!wanted && (!topBarAutoHide_ || !topBarAutoHide_->isAttached())) return;
+  if (!topBarAutoHide_) createTopBarAutoHide();
+  if (!topBarAutoHide_) return;
+  topBarAutoHide_->update(wanted, activePageHidesTopBar(), isWebFullScreen_);
+  // Another tab, or another site in it: the user sees where they are.
+  const int index = tabStrip_ ? tabStrip_->currentIndex() : -1;
+  const quint64 tabId = index >= 0 && index < tabs_.size() ? tabs_[index].id : 0;
+  const QUrl url = tabId ? tabs_[index].url : QUrl();
+  const QString site = url.scheme() + QLatin1String("://") + url.authority(QUrl::FullyEncoded);
+  if (tabId != topBarTabId_) topBarAutoHide_->glance(dalinira::layout::TopBarAutoHideController::kTabGlanceMs);
+  else if (site != topBarSite_) topBarAutoHide_->glance(dalinira::layout::TopBarAutoHideController::kAddressGlanceMs);
+  topBarTabId_ = tabId;
+  topBarSite_ = site;
+}
+
+void BrowserWindow::placeLoadProgressLine() {
+  // The load line sits on the last rows of the chrome directly above the
+  // page area; with no chrome above (full screen) it is parked off-screen.
+  if (!progressBar_ || !bodyContainer_ || !centralWidget()) return;
+  const int line = dalinira::ui::BrowserChromeMetrics::progressLineHeight;
+  const bool overlay = topBarAutoHide_ && topBarAutoHide_->isAttached();
+  const int bottom = overlay ? topBarAutoHide_->barHeight() : bodyContainer_->y();
+  progressBar_->setGeometry(0, bottom >= line ? bottom - line : -line, centralWidget()->width(), line);
+  progressBar_->raise();
 }
 
 void BrowserWindow::applySidePanelAutoHideToAllWindows(bool enabled) {
@@ -5612,9 +5802,7 @@ SettingsPage *BrowserWindow::createSettingsPage(SettingsPage::Category category)
   };
   hooks.refreshBookmarks = [this] { renderBookmarks(); };
   hooks.refreshBookmarkBarVisibility = &BrowserWindow::applyBookmarkBarModeToAllWindows;
-  hooks.refreshTabStyle = [] {
-    dalinira::desktop_tabs::TabWindowRegistry::instance().reloadTabAppearances();
-  };
+  hooks.refreshTabStyle = &BrowserWindow::refreshTabStyleInAllWindows;
   hooks.layoutMode = [this] { return dalinira::layout::layoutModeToString(currentLayoutMode()); };
   hooks.setLayoutMode = [this](const QString &modeStr) {
     applyLayoutMode(dalinira::layout::layoutModeFromString(modeStr));
@@ -5627,6 +5815,7 @@ SettingsPage *BrowserWindow::createSettingsPage(SettingsPage::Category category)
   hooks.setSidePanelOpacity = &BrowserWindow::applySidePanelOpacityToAllWindows;
   hooks.setSidePanelBlur = &BrowserWindow::applySidePanelBlurToAllWindows;
   hooks.setCompactTopBar = &BrowserWindow::applyCompactTopBarToAllWindows;
+  hooks.setTopBarAutoHide = &BrowserWindow::applyTopBarAutoHideToAllWindows;
   hooks.reopenOnboarding = [this] {
     dalinira::onboarding::OnboardingManager::instance().reopenOnboarding();
     saveSessionNow();
@@ -5905,6 +6094,7 @@ bool BrowserWindow::isActiveTabTor() const {
 }
 
 void BrowserWindow::updateTorTabVisuals() {
+  updateNotesPanel();
   if (!torBanner_) return;
   const bool activeTor = isActiveTabTor();
   if (omnibox_) omnibox_->setAcceptDrops(!activeTor);
@@ -5914,6 +6104,80 @@ void BrowserWindow::updateTorTabVisuals() {
 
 int BrowserWindow::openTorTab(const QUrl &url) {
   return addTorTab(url, {}, true);
+}
+
+// Without the toolbar button: a Tor tab where Tor is connected, else the
+// button's popup (which connects) under the main menu.
+void BrowserWindow::openTorFromMenu() {
+  auto *tor = torService();
+  if (!tor) return;
+  if (tor->canOpenTorTab()) openTorTab();
+  else if (torButton_ && mainMenuBtn_) torButton_->openPopupUnder(mainMenuBtn_);
+}
+
+// What simple mode changes in this window beyond the features themselves
+// (they announce their own change).
+void BrowserWindow::connectSimpleMode() {
+  dalinira::core::SimpleMode::watch(this, {}, [this] {
+    if (dalinira::core::SimpleMode::enabled()) {
+      dismissTranslateBubble();
+      if (hoverCard_) hoverCard_->hideCard();
+    }
+    updateTranslateActionVisibility();
+    updateInstallAppAction();
+    syncNewTabViews();
+  });
+  connect(&dalinira::notes::NotesSettings::instance(), &dalinira::notes::NotesSettings::enabledChanged, this,
+          [this](bool on) {
+    if (!on && notesPanel_) toggleNotesPanel();
+  });
+}
+
+void BrowserWindow::toggleNotesPanel() {
+  if (notesPanel_) {
+    delete notesPanel_.data();  // writes what is not saved yet
+    if (privateNotes_ && privateNotes_->isEmpty()) privateNotes_.reset();
+    if (torNotes_ && torNotes_->isEmpty()) torNotes_.reset();
+    if (auto *view = currentEngineView()) view->setFocus(Qt::OtherFocusReason);
+    return;
+  }
+  if (webApp_ || !bodyLayout_ || !dalinira::notes::NotesSettings::instance().enabled()) return;
+  auto *panel = new dalinira::notes::NotesPanel(bodyContainer_);
+  notesPanel_ = panel;
+  // Queued: the panel is deleted by it.
+  connect(panel, &dalinira::notes::NotesPanel::closeRequested, this, [this] { if (notesPanel_) toggleNotesPanel(); },
+          Qt::QueuedConnection);
+  // Beside the page on its right, in every layout; a docked right side
+  // panel or icon strip stays at the window's edge.
+  bodyLayout_->insertWidget(bodyLayout_->indexOf(pageStack_) + 1, panel);
+  updateNotesPanel();
+  if (panel->store() && dalinira::notes::NotesStore::siteKey(currentTabUrl()).isEmpty())
+    panel->setSection(dalinira::notes::NotesPanel::Section::General);
+  if (panel->isVisible()) panel->focusFirst();
+}
+
+// The notes that belong to the tab on screen. A private window and a Tor
+// tab have notes of their own, in memory; the saved ones never show there.
+void BrowserWindow::updateNotesPanel() {
+  if (!notesPanel_) return;
+  using dalinira::notes::NotesPanel;
+  using dalinira::notes::NotesStore;
+  notesPanel_->setVisible(!isWebFullScreen_);
+  QUrl page = currentTabUrl();
+  // The document that is there, not an address still on its way.
+  if (auto *gecko = qobject_cast<dalinira::engine::GeckoEngineView *>(currentEngineView());
+      gecko && gecko->documentUrl().isValid() && !gecko->documentUrl().isEmpty())
+    page = gecko->documentUrl();
+  if (isActiveTabTor()) {
+    if (!torNotes_) torNotes_ = std::make_shared<NotesStore>(QString());
+    notesPanel_->setContext(torNotes_, NotesPanel::Privacy::TorTab, NotesStore::siteKey(page));
+  } else if (isIncognito() || !services_.profileService || services_.profileService->isPrivate()) {
+    if (!privateNotes_) privateNotes_ = std::make_shared<NotesStore>(QString());
+    notesPanel_->setContext(privateNotes_, NotesPanel::Privacy::PrivateWindow, NotesStore::siteKey(page));
+  } else {
+    const QString file = QDir(services_.profileService->profilePath()).filePath(QStringLiteral("notes.json"));
+    notesPanel_->setContext(NotesStore::shared(file), NotesPanel::Privacy::Kept, NotesStore::siteKey(page));
+  }
 }
 
 dalinira::engine::GeckoBackend *BrowserWindow::ensureTorBackend(QString *error) {
@@ -6125,6 +6389,7 @@ void BrowserWindow::wireTorViewSignals(dalinira::engine::GeckoEngineView *view, 
 void BrowserWindow::stopTorTabSession(const QString &reason) {
   auto *backend = torBackend_.data();
   torBackend_.clear();
+  torNotes_.reset();  // gone with the Tor session
   if (backend) {
     backend->session()->disconnect(this);
     if (backend->session()->state() != dalinira::engine::GeckoSession::State::Stopped)
@@ -6546,10 +6811,38 @@ void BrowserWindow::resolveActiveMediaPageUrl(
   callback(fallbackUrl);
 }
 
-void BrowserWindow::openLocalMedia(const LocalMediaOpenRequest &request) {
+void BrowserWindow::showMediaPlayer() {
+  if (webApp_) return;
+  const QString id = QStringLiteral("media-player");
+  if (services_.tabManager) {
+    const auto existingId = services_.tabManager->findInternal(this, id);
+    const auto *record = existingId.isNull() ? nullptr : services_.tabManager->record(existingId);
+    const int idx = record && record->content ? pageStack_->indexOf(record->content) : -1;
+    if (idx >= 0) { switchTab(idx); return; }
+  }
+  auto *page = new MediaPlayerPage(services_.mediaDownload, services_.profileService, isIncognito());
+  // The page may have moved to another window with its tab.
+  connect(page, &MediaPlayerPage::openRequested, page, [page](const LocalMediaOpenRequest &request) {
+    auto *owner = qobject_cast<BrowserWindow *>(page->window());
+    if (!owner) return;
+    // One song at a time: the next file takes the place of the last one
+    // opened from here.
+    static constexpr char kFromPage[] = "dalinira-media-player-tab";
+    uint64_t previous = 0;
+    for (const BrowserTabInfo &tab : std::as_const(owner->tabs_))
+      if (tab.engineView && tab.engineView->property(kFromPage).toBool()) previous = tab.id;
+    const int opened = owner->openLocalMedia(request);
+    if (opened < 0) return;
+    owner->tabs_[opened].engineView->setProperty(kFromPage, true);
+    if (previous) owner->closeTab(owner->findIndexByTabId(previous));
+  });
+  openInternalTab(page, I18n::text(QStringLiteral("menu.media_player")), BrowserIcons::icon(BrowserIcon::Play), id);
+}
+
+int BrowserWindow::openLocalMedia(const LocalMediaOpenRequest &request) {
   if (!LocalMediaRouting::isSafeDownloadedFile(request.path, request.allowedRoot)
       || request.playerKind == LocalMediaPlayerKind::External) {
-    return;
+    return -1;
   }
   const QString canonicalPath = QFileInfo(request.path).canonicalFilePath();
   const QString id = QStringLiteral("local-media-player");
@@ -6562,14 +6855,14 @@ void BrowserWindow::openLocalMedia(const LocalMediaOpenRequest &request) {
   if (!delivery->open(request, true)) {
     delete delivery;
     QMessageBox::warning(this, title, I18n::text(QStringLiteral("media_player.unsupported_codec")));
-    return;
+    return -1;
   }
   const QUrl playerUrl = delivery->playerUrl();
   const int index = addNewTab(playerUrl, -1, false, title.left(80));
-  if (index < 0 || index >= tabs_.size()) { delete delivery; return; }
+  if (index < 0 || index >= tabs_.size()) { delete delivery; return -1; }
   auto &tab = tabs_[index];
   QObject *content = tab.engineView.data();
-  if (!content) { delete delivery; return; }
+  if (!content) { delete delivery; return -1; }
   delivery->setParent(content);  // the capability is revoked when its tab closes
   const QPointer<QWidget> playerWidget(qobject_cast<QWidget *>(content));
   const QPointer<QObject> playerContent(content);
@@ -6591,14 +6884,8 @@ void BrowserWindow::openLocalMedia(const LocalMediaOpenRequest &request) {
     auto *owner = playerWidget ? qobject_cast<BrowserWindow *>(playerWidget->window()) : nullptr;
     if (!owner) return false;
     auto *audioEffects = owner->services_.audioEffects;
-    if (!audioEffects || !audioEffects->enabled()) return true;
-    if (playerContent->property("dalinira-audio-graph-active").toBool()) return true;
-    // Gecko's load-finished progress can precede its final document-state
-    // snapshot. Retry from this bounded readiness request once it settles;
-    // waiting for audibility here would deadlock a deliberately gated player.
-    if (auto *view = qobject_cast<dalinira::engine::EngineView *>(playerContent.data()))
-      audioEffects->applyToEngineView(view);
-    return playerContent->property("dalinira-audio-graph-active").toBool();
+    auto *view = qobject_cast<dalinira::engine::EngineView *>(playerContent.data());
+    return !audioEffects || !view || audioEffects->localPlaybackReady(view);
   };
   tab.isInternal = true;
   tab.internalId = id;
@@ -6618,6 +6905,7 @@ void BrowserWindow::openLocalMedia(const LocalMediaOpenRequest &request) {
     services_.tabManager->updateIcon(tab.uuid, icon);
   }
   updateOmniboxForCurrentTab();
+  return index;
 }
 
 PageTranslator *BrowserWindow::getOrCreatePageTranslator(int tabIndex) {
@@ -6706,7 +6994,7 @@ void BrowserWindow::updateInstallAppAction() {
   if (!installAppAction_) return;
   auto *view = currentEngineView();
   if (!view || isActiveTabTor() || !services_.profileService || isIncognito() || webApp_ ||
-      tabs_[tabStrip_->currentIndex()].isLoading) {
+      dalinira::core::SimpleMode::enabled() || tabs_[tabStrip_->currentIndex()].isLoading) {
     installAppAction_->setVisible(false);
     return;
   }
@@ -7379,6 +7667,8 @@ void BrowserWindow::loadDeferredTab(int index) {
   const QUrl url = info.deferredUrl;
   const QUuid uuid = info.uuid;
   info.deferredUrl = QUrl();
+  if (auto *performance = services_.tabManager ? services_.tabManager->performanceManager() : nullptr)
+    performance->setTabWaitingToLoad(uuid, false);
   info.engineView->load(url);
   syncTabSleepingIndicator(uuid);
 }
@@ -7793,6 +8083,7 @@ void BrowserWindow::mouseDoubleClickEvent(QMouseEvent *event) {
 }
 
 int BrowserWindow::titleDragZoneHeight() const {
+  if (topBarAutoHide_ && topBarAutoHide_->state() == dalinira::layout::TopBarState::Collapsed) return 0;
   return topBar_ && !topBar_->isHidden() ? topBar_->height() : 0;
 }
 
@@ -7850,7 +8141,7 @@ void BrowserWindow::mouseMoveEvent(QMouseEvent *event) {
       // The window manager moves the window (X11 _NET_WM_MOVERESIZE, Wayland
       // xdg_toplevel.move): KWin and others then snap, tile, maximize at the
       // top edge and restore a dragged maximized window, as for any window.
-      if (windowHandle() && windowHandle()->startSystemMove()) {
+      if (dalinira::layout::startWindowMove(this)) {
         event->accept();
         return;
       }
@@ -8140,7 +8431,8 @@ void BrowserWindow::createExtensionsToolbar(QLayout *navLayout,
   dalinira::layout::ExtensionsToolbar::Hooks hooks;
   hooks.clickAction = [this](const QString &id) {
     if (auto *gecko = qobject_cast<dalinira::engine::GeckoEngineView *>(currentEngineView()))
-      gecko->clickExtensionAction(id);
+      // An auto-hiding top bar lies over the page: the popup opens under it.
+      gecko->clickExtensionAction(id, topBarAutoHide_ && topBarAutoHide_->isOverlaying() ? topBarAutoHide_->barHeight() : 0);
   };
   hooks.openOptions = [this](const QString &id) { manageExtension(id, QStringLiteral("open_options")); };
   hooks.setEnabled = [this](const QString &id, bool enabled) {
@@ -8191,7 +8483,7 @@ void BrowserWindow::createExtensionsToolbar(QLayout *navLayout,
       toggleLangPasswordPopup();
     } else if (key == QLatin1String(feature::kTor)) {
       if (torButton_ && !torButton_->isHidden()) torButton_->click();
-      else openTorTab();
+      else openTorFromMenu();
     }
   };
   extensionsToolbar_ = new dalinira::layout::ExtensionsToolbar(registry, std::move(hooks), navBar_);
@@ -8406,7 +8698,7 @@ void BrowserWindow::renderBookmarks() {
       showBookmarkContextMenu(bookmark.url, bookmark.title, button->mapToGlobal(pos));
     });
     connect(button, &QToolButton::clicked, this, [this, url = bookmark.url] {
-      openBookmarkUrl(url, QGuiApplication::keyboardModifiers() & (Qt::ControlModifier | Qt::MetaModifier));
+      openBookmarkUrl(url, linkTargetFor(QGuiApplication::keyboardModifiers()));
     });
     bookmarkBar_->addWidget(button);
     if (bookmarkReorder_) bookmarkReorder_->addItem(button, button, bookmark.url);
@@ -8431,7 +8723,7 @@ void BrowserWindow::populateBookmarkFolderMenu(QMenu *menu, const QString &folde
     action->setProperty("dalinira-bookmark-url", item.url);
     action->setToolTip(item.url.toDisplayString());
     connect(action, &QAction::triggered, this, [this, url = item.url] {
-      openBookmarkUrl(url, QGuiApplication::keyboardModifiers() & (Qt::ControlModifier | Qt::MetaModifier));
+      openBookmarkUrl(url, linkTargetFor(QGuiApplication::keyboardModifiers()));
     });
     QPointer<QAction> guard(action);
     requestBookmarkFavicon(item.url, [guard](const QIcon &icon) { if (guard && !icon.isNull()) guard->setIcon(icon); });
@@ -8649,6 +8941,7 @@ void BrowserWindow::applyBookmarkBarPresentation() {
   const auto mode = webApp_ ? dalinira::layout::BookmarkBarMode::Never
                             : dalinira::layout::currentBookmarkBarMode(currentLayoutMode());
   bookmarkBarController_->update(mode, isCurrentTabNewTab(), isWebFullScreen_);
+  updateTopBarAutoHide();
 }
 
 void BrowserWindow::applyBookmarkBarModeToAllWindows() {
@@ -8665,6 +8958,7 @@ void BrowserWindow::applyBookmarkBarModeToAllWindows() {
 }
 
 bool BrowserWindow::focusBookmarkBar() {
+  revealTopBar();
   return bookmarkBarController_ && bookmarkBarController_->focusFromKeyboard();
 }
 
@@ -9027,12 +9321,7 @@ bool BrowserWindow::eventFilter(QObject *watched, QEvent *event) {
   }
   if (progressBar_ && bodyContainer_ && centralWidget() && (watched == bodyContainer_ || watched == centralWidget()) &&
       (event->type() == QEvent::Move || event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
-    // The load line sits on the last rows of the chrome directly above the
-    // page area; with no chrome above (full screen) it is parked off-screen.
-    const int line = dalinira::ui::BrowserChromeMetrics::progressLineHeight;
-    const int y = bodyContainer_->y() >= line ? bodyContainer_->y() - line : -line;
-    progressBar_->setGeometry(0, y, centralWidget()->width(), line);
-    progressBar_->raise();
+    placeLoadProgressLine();
   }
   if (watched == activeContentContextMenu_ && event->type() == QEvent::MouseButtonPress && event->spontaneous()) {
     auto *mouse = static_cast<QMouseEvent *>(event);
@@ -9080,7 +9369,7 @@ bool BrowserWindow::eventFilter(QObject *watched, QEvent *event) {
       static_cast<QMouseEvent *>(event)->button() == Qt::MiddleButton) {
     const QUrl bookmarkUrl = watched->property("dalinira-bookmark-url").toUrl();
     if (bookmarkUrl.isValid()) {
-      openBookmarkUrl(bookmarkUrl, true);
+      openBookmarkUrl(bookmarkUrl, linkTargetFor(static_cast<QMouseEvent *>(event)->modifiers(), true));
       return true;
     }
   }
@@ -10039,6 +10328,7 @@ void BrowserWindow::keepOverlayAboveNativePage(QWidget *overlay) {
 void BrowserWindow::updatePermissionBubblePosition() {
   QWidget *prompt = activePermissionPrompt();
   if (!prompt || !prompt->isVisible() || !omnibox_) return;
+  revealTopBar();  // the site that asks is always in view
   QPoint omniLocal = omnibox_->mapTo(this, QPoint(12, omnibox_->height() + 4));
   if (navigationInSidePanel())
     omniLocal.setX(std::clamp(omniLocal.x(), 10, std::max(10, width() - prompt->width() - 10)));

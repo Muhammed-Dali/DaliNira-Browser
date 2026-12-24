@@ -1,5 +1,7 @@
 #include "core/workspace_registry.h"
 
+#include "core/simple_mode.h"
+
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -44,6 +46,7 @@ std::optional<WorkspaceInfo> parse(const QJsonValue &value) {
 WorkspaceRegistry::WorkspaceRegistry(QSettings *store, QString defaultName, QObject *parent)
     : QObject(parent), store_(store), defaultName_(std::move(defaultName)) {
   load();
+  SimpleMode::watch(this, [this] { return enabled(); }, [this] { emit enabledChanged(enabled()); });
 }
 
 const QStringList &WorkspaceRegistry::colorNames() {
@@ -100,13 +103,15 @@ void WorkspaceRegistry::store() {
 }
 
 bool WorkspaceRegistry::enabled() const {
-  return store_ && store_->value(kEnabledKey, false).toBool();
+  return store_ && SimpleMode::effective(QStringLiteral("workspaces"), store_->value(kEnabledKey, false).toBool());
 }
 
 void WorkspaceRegistry::setEnabled(bool enabled) {
   if (!store_ || this->enabled() == enabled) return;
-  store_->setValue(kEnabledKey, enabled);
-  store_->sync();
+  if (!SimpleMode::capture(QStringLiteral("workspaces"), enabled)) {
+    store_->setValue(kEnabledKey, enabled);
+    store_->sync();
+  }
   emit enabledChanged(enabled);
 }
 

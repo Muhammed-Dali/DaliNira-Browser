@@ -56,6 +56,11 @@ struct ReopenedTabs;
 class TabArchiver;
 }
 
+namespace dalinira::notes {
+class NotesPanel;
+class NotesStore;
+}
+
 namespace dalinira::tiling {
 class TileController;
 }
@@ -80,6 +85,7 @@ class WebAppQuickLauncher;
 
 namespace dalinira::layout {
 class BookmarkBarController;
+class TopBarAutoHideController;
 class BrowserLayoutController;
 class BrowserSidePanel;
 class BrowserSidePanelController;
@@ -444,6 +450,9 @@ public:
   int openTorTab(const QUrl &url = QUrl());
   dalinira::engine::GeckoBackend *torGeckoBackend() const;
   void updateTorTabVisuals();
+  void openTorFromMenu();
+  void connectSimpleMode();
+  void updateNotesPanel();
   // Whether local search/history data belongs to this window's profile.
   bool usesPersistentProfile() const {
     return services_.profileService && !isIncognito();
@@ -555,8 +564,18 @@ public:
   // Loads an already-resolved URL in the current tab (a new tab only when the
   // current tab is an internal Qt page).
   void navigateCurrentTab(const QUrl &url, bool typed = false);
-  // Bookmark/quick-access activation: current tab unless `newTab` is requested.
-  void openBookmarkUrl(const QUrl &url, bool newTab);
+  // Where a click opens a bookmark; the New Tab page follows the same rule
+  // (DaliNiraNewTabChild): Ctrl or the middle button opens a background tab
+  // and keeps the current one, with Shift the new tab is selected, Shift alone
+  // opens a window.
+  enum class LinkTarget { CurrentTab, BackgroundTab, ForegroundTab, NewWindow };
+  static LinkTarget linkTargetFor(Qt::KeyboardModifiers modifiers, bool middleButton = false);
+  // Bookmark/quick-access activation.
+  void openBookmarkUrl(const QUrl &url, LinkTarget target);
+  // Current tab unless `newTab` (a selected one) is requested.
+  void openBookmarkUrl(const QUrl &url, bool newTab) {
+    openBookmarkUrl(url, newTab ? LinkTarget::ForegroundTab : LinkTarget::CurrentTab);
+  }
   // A search suggestion is the final query; navigates to its search URL once.
   void activateSearchSuggestion(const QString &query);
   dalinira::core::INavigationCandidateProvider *candidateProvider() const { return candidateProvider_.get(); }
@@ -618,7 +637,11 @@ public:
   void showSongFinderSettings();
   void showMediaDownloads(const QUrl &sourceUrl = {},
                           bool analyzeImmediately = false);
-  void openLocalMedia(const LocalMediaOpenRequest &request);
+  // The player tab of one audio or video file; its index, -1 when refused.
+  int openLocalMedia(const LocalMediaOpenRequest &request);
+  void showMediaPlayer();
+  // The notes column beside the page (Settings › Features "Notes").
+  void toggleNotesPanel();
   void showTranslatePopup();
   void dismissTranslateBubble();
   QPoint translateBubbleAnchorPos() const;
@@ -716,8 +739,14 @@ public:
   static void applySidePanelWallpaperGlassToAllWindows(bool enabled);
   static void applySidePanelOpacityToAllWindows(int percent);
   static void applySidePanelBlurToAllWindows(int percent);
+  // The stored tab style: the strip, the side panel and its icon strip.
+  static void refreshTabStyleInAllWindows();
   // The "Single-row compact top bar" preference (Classic mode only), applied to every window.
   static void applyCompactTopBarToAllWindows(bool enabled);
+  // The "Auto-hide top bar" preference (Classic mode only), applied to every window.
+  static void applyTopBarAutoHideToAllWindows(bool enabled);
+  // Null until the preference is first in effect for this window.
+  dalinira::layout::TopBarAutoHideController *topBarAutoHide() const { return topBarAutoHide_; }
   // Back/forward/reload/add-site/main menu: the side panel's top bar in side
   // layouts, the toolbar (or compact top bar) in the classic layout (never both).
   void placeNavigationControls(bool inSidePanel);
@@ -803,6 +832,7 @@ public:
   // not count; with none left it is the first workspace's).
   bool savedSiteShownIn(const BrowserProfileService::QuickAccessItem &item, const QUuid &workspace) const;
   QUuid activeWorkspace_;
+  bool workspacesOffBySimpleMode_ = false;
   QHash<QUuid, uint64_t> lastActiveTabByWorkspace_;  // the tab to return to
   void applyContainerMark(int index);
   bool containerMenusAvailable(int index) const;
@@ -970,7 +1000,10 @@ private:
   // Paints a worn Firefox theme's frame color, images and toolbar color
   // behind the header (tab strip, toolbar, bookmarks bar).
   dalinira::theme::ThemeBackdrop *themeBackdrop_ = nullptr;
-  QRect headerRect(bool toolbarsOnly) const;
+  // Paints the same behind the header while the auto-hiding top bar holds it.
+  dalinira::theme::ThemeBackdrop *topBarBackdrop_ = nullptr;
+  // The header's rows (toolbarsOnly: without the tab strip) inside `root`.
+  QRect headerRect(const QWidget *root, bool toolbarsOnly) const;
   QToolButton *tabSearchBtn_ = nullptr;
   dalinira::desktop_tabs::TabStripWidget *tabStrip_ = nullptr;
   QPointer<TabHoverCard> hoverCard_;
@@ -1026,6 +1059,21 @@ private:
   QToolBar *bookmarkBar_ = nullptr;
   BookmarkBarReorder *bookmarkReorder_ = nullptr;
   dalinira::layout::BookmarkBarController *bookmarkBarController_ = nullptr;
+  dalinira::layout::TopBarAutoHideController *topBarAutoHide_ = nullptr;
+  // The tab and the site the hidden top bar was last shown for.
+  quint64 topBarTabId_ = 0;
+  QString topBarSite_;
+  // The active tab, layout, setting or full screen may have changed.
+  void updateTopBarAutoHide();
+  void createTopBarAutoHide();
+  // A website (or a split view showing one) is on screen: the bar may hide.
+  bool activePageHidesTopBar() const;
+  // Something the user works with is open: a revealed top bar stays.
+  bool topBarHeldOpen() const;
+  // Brings a hidden top bar back at once, before something is placed under
+  // it or anchored to one of its buttons.
+  void revealTopBar();
+  void placeLoadProgressLine();
   // Places the bookmarks bar for the mode, the active tab and fullscreen.
   void applyBookmarkBarPresentation();
   QToolButton *appsBtn_ = nullptr;
@@ -1036,6 +1084,10 @@ private:
   QProgressBar *progressBar_ = nullptr;
   QWidget *bodyContainer_ = nullptr;
   QBoxLayout *bodyLayout_ = nullptr;
+  QPointer<dalinira::notes::NotesPanel> notesPanel_;  // only while open
+  // Notes of a private window and of Tor tabs: never written anywhere.
+  std::shared_ptr<dalinira::notes::NotesStore> privateNotes_;
+  std::shared_ptr<dalinira::notes::NotesStore> torNotes_;
   dalinira::layout::BrowserSidePanel *sidePanel_ = nullptr;
   dalinira::layout::WorkspaceSwipe *workspaceSwipe_ = nullptr;
   dalinira::layout::SidePanelIconStrip *iconStrip_ = nullptr;

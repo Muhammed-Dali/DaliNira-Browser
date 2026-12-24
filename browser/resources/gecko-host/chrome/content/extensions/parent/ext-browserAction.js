@@ -3,8 +3,11 @@
 const { BrowserActionBase } = ChromeUtils.importESModule(
   "resource://gre/modules/ExtensionActions.sys.mjs"
 );
-const { DaliNiraExtensionPolicy } = ChromeUtils.importESModule(
+const { DaliNiraExtensionPolicy, UBLOCK_ORIGIN_ID } = ChromeUtils.importESModule(
   "chrome://dng/content/DaliNiraExtensionPolicy.sys.mjs"
+);
+const { DaliNiraBlockerGate } = ChromeUtils.importESModule(
+  "chrome://dng/content/DaliNiraBlockerGate.sys.mjs"
 );
 class DngBrowserAction extends BrowserActionBase {
   constructor(extension, api) {
@@ -27,6 +30,8 @@ class DngBrowserAction extends BrowserActionBase {
   }
 
   updateOnChange(target) {
+    // Start-up only: pages wait until the ad blocker's icon says it filters.
+    if (!target && this.extension.id === UBLOCK_ORIGIN_ID) DaliNiraBlockerGate.gate?.iconChanged(this.globals.icon);
     const tabs = DaliNiraHostRegistry.service("DngTabs");
     for (const tab of tabs?.tabs.values() ?? []) {
       if (target && target !== tab && target !== tab.display.window) {
@@ -67,6 +72,7 @@ class DngBrowserAction extends BrowserActionBase {
 
   onShutdown() {
     this.installed = false;
+    if (this.extension.id === UBLOCK_ORIGIN_ID) DaliNiraBlockerGate.stopped?.();
     tabTracker.off("tab-activated", this.onActivate);
     tabTracker.off("tab-removed", this.onRemove);
     for (const { panel } of this.popups.values()) panel.hidePopup();
@@ -85,7 +91,8 @@ class DngBrowserAction extends BrowserActionBase {
     if (popup) popup.panel.hidePopup();
   }
 
-  click(tab) {
+  // topInset: rows of the page area the window covers.
+  click(tab, topInset = 0) {
     const tabs = DaliNiraHostRegistry.service("DngTabs");
     if (!tabs?.isActive(tab) || tab.closing || tab.crashed ||
         !this.extension.tabManager.canAccessTab(tab)) {
@@ -100,7 +107,7 @@ class DngBrowserAction extends BrowserActionBase {
     if (!url?.startsWith(this.extension.baseURI.spec)) {
       return;
     }
-    dngShowActionPopup(this, tab, url);
+    dngShowActionPopup(this, tab, url, topInset);
   }
 
   // commands (_execute_browser_action / _execute_action) and

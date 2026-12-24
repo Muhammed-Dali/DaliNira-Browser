@@ -1,6 +1,7 @@
 #include "tor/tor_session_manager.h"
 #include "tor/torrc_writer.h"
 
+#include <QSignalBlocker>
 #include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
@@ -13,6 +14,11 @@
 #include <unistd.h>
 
 namespace dalinira::tor {
+
+namespace {
+// Fewer received bytes than this are connection attempts, not a download.
+constexpr qint64 kTrafficProgressBytes = 16 * 1024;
+}  // namespace
 
 QString torSessionStateName(TorSessionState state) {
   switch (state) {
@@ -83,6 +89,12 @@ TorSessionManager::TorSessionManager(QObject *parent) : QObject(parent) {
     }
   });
   connect(&bootstrapDeadlineTimer_, &QTimer::timeout, this, &TorSessionManager::onBootstrapTimeout);
+  bootstrapStallTimer_.setSingleShot(true);
+  connect(&bootstrapStallTimer_, &QTimer::timeout, this, &TorSessionManager::onBootstrapStalled);
+  connect(&trafficPollTimer_, &QTimer::timeout, this, [this] {
+    if (state_ == TorSessionState::Bootstrapping) control_.queryTrafficRead();
+  });
+  connect(&control_, &TorControlClient::trafficReadReceived, this, &TorSessionManager::onTrafficRead);
   connect(&socksHealthTimer_, &QTimer::timeout, this, [this] {
     if (state_ != TorSessionState::Connected) return;
     QString err;
@@ -134,11 +146,21 @@ bool TorSessionManager::enable(const Config &config, QString *error) {
   }
 
   config_ = config;
-  bootstrapProgress_ = 0;
-  bootstrapTag_.clear();
-  bootstrapSummary_.clear();
   lastError_.clear();
   torVersion_.clear();
+  slowNetwork_ = false;
+  bootstrapAttempt_ = 0;
+  if (config_.bootstrapTimeoutMs > 0) bootstrapDeadlineTimer_.start(config_.bootstrapTimeoutMs);
+  return startAttempt(error);
+}
+
+bool TorSessionManager::startAttempt(QString *error) {
+  ++bootstrapAttempt_;
+  bootstrapProgress_ = 0;
+  bootstrapBest_ = -1;
+  trafficMark_ = 0;
+  bootstrapTag_.clear();
+  bootstrapSummary_.clear();
   verifiedSocksSocket_.clear();
   networkLivenessUp_ = false;
   controlConnectIssued_ = false;
@@ -157,13 +179,29 @@ bool TorSessionManager::enable(const Config &config, QString *error) {
   return true;
 }
 
-void TorSessionManager::disable() {
-  if (state_ == TorSessionState::Disabled) return;
-
+void TorSessionManager::stopTimers() {
   readyPollTimer_.stop();
   controlReadyDeadlineTimer_.stop();
   bootstrapDeadlineTimer_.stop();
+  bootstrapStallTimer_.stop();
+  trafficPollTimer_.stop();
   socksHealthTimer_.stop();
+}
+
+// Ends a Tor that still runs. It is asked first, so that the window does not
+// wait for the signal timeouts; a connection that breaks meanwhile is expected
+// and must not be taken for the loss of a session.
+void TorSessionManager::endRunningTor() {
+  const QSignalBlocker quiet(&control_);
+  if (control_.isAuthenticated()) control_.sendShutdown();
+  control_.disconnectFromControl();
+  process_.stop(4000);
+}
+
+void TorSessionManager::disable() {
+  if (state_ == TorSessionState::Disabled) return;
+
+  stopTimers();
   verifiedSocksSocket_.clear();
 
   setState(TorSessionState::Disconnecting);
@@ -175,6 +213,8 @@ void TorSessionManager::disable() {
   process_.stop(4000);
 
   bootstrapProgress_ = 0;
+  bootstrapAttempt_ = 0;
+  slowNetwork_ = false;
   bootstrapTag_.clear();
   bootstrapSummary_.clear();
   lastError_.clear();
@@ -212,10 +252,7 @@ void TorSessionManager::setState(TorSessionState next) {
 }
 
 void TorSessionManager::failClosed(const QString &reason) {
-  readyPollTimer_.stop();
-  controlReadyDeadlineTimer_.stop();
-  bootstrapDeadlineTimer_.stop();
-  socksHealthTimer_.stop();
+  stopTimers();
 
   verifiedSocksSocket_.clear();
   networkLivenessUp_ = false;
@@ -271,8 +308,9 @@ void TorSessionManager::onControlAuthenticated() {
   controlReadyDeadlineTimer_.stop();
 
   setState(TorSessionState::Bootstrapping);
-  if (config_.bootstrapTimeoutMs > 0) {
-    bootstrapDeadlineTimer_.start(config_.bootstrapTimeoutMs);
+  if (config_.bootstrapStallTimeoutMs > 0) {
+    bootstrapStallTimer_.start(config_.bootstrapStallTimeoutMs);
+    trafficPollTimer_.start(config_.trafficPollMs > 0 ? config_.trafficPollMs : 5000);
   }
 
   QString err;
@@ -310,6 +348,10 @@ void TorSessionManager::onBootstrapStatus(int progress, const QString &tag, cons
   bootstrapProgress_ = progress;
   bootstrapTag_ = tag;
   bootstrapSummary_ = summary;
+  if (progress > bootstrapBest_) {
+    bootstrapBest_ = progress;
+    if (bootstrapStallTimer_.isActive()) bootstrapStallTimer_.start();
+  }
   emit bootstrapProgressChanged(progress, tag, summary);
 
   // Never mark Connected if network is disabled (DisableNetwork 1) or verification fails.
@@ -324,6 +366,8 @@ void TorSessionManager::onBootstrapStatus(int progress, const QString &tag, cons
       return;
     }
     bootstrapDeadlineTimer_.stop();
+    bootstrapStallTimer_.stop();
+    trafficPollTimer_.stop();
     verifiedSocksSocket_ = process_.socksSocketPath();
     networkLivenessUp_ = true;
     setState(TorSessionState::Connected);
@@ -364,9 +408,45 @@ void TorSessionManager::onProcessExited(int exitCode, QProcess::ExitStatus statu
   failClosed(QStringLiteral("Tor process %1 (exit code %2)").arg(kind).arg(exitCode));
 }
 
+void TorSessionManager::onTrafficRead(qint64 bytes) {
+  if (state_ != TorSessionState::Bootstrapping || bytes - trafficMark_ < kTrafficProgressBytes) return;
+  trafficMark_ = bytes;
+  if (bootstrapStallTimer_.isActive()) bootstrapStallTimer_.start();
+}
+
+void TorSessionManager::onBootstrapStalled() {
+  if (state_ != TorSessionState::Bootstrapping) return;
+  const QString reason = QStringLiteral("Tor bootstrap made no progress for %1 s at %2% (%3), attempt %4")
+                             .arg(config_.bootstrapStallTimeoutMs / 1000)
+                             .arg(bootstrapProgress_)
+                             .arg(bootstrapTag_)
+                             .arg(bootstrapAttempt_);
+  if (bootstrapAttempt_ > config_.bootstrapRetries) {
+    endRunningTor();
+    slowNetwork_ = true;
+    failClosed(reason);
+    return;
+  }
+  // Start again on the lists downloaded so far. Nothing is reachable between:
+  // the verified SOCKS path stays empty until Tor reports 100% again.
+  readyPollTimer_.stop();
+  controlReadyDeadlineTimer_.stop();
+  bootstrapStallTimer_.stop();
+  trafficPollTimer_.stop();
+  endRunningTor();
+  // Without its state Tor picks other entry relays: the slow one is left, as
+  // when the user switches Tor off and on.
+  QFile::remove(config_.processConfig.dataDirectory + QStringLiteral("/state"));
+  startAttempt(nullptr);
+}
+
 void TorSessionManager::onBootstrapTimeout() {
-  if (state_ == TorSessionState::Bootstrapping) {
-    failClosed(QStringLiteral("Tor bootstrap timed out at %1% (%2)").arg(bootstrapProgress_).arg(bootstrapTag_));
+  if (state_ == TorSessionState::Starting || state_ == TorSessionState::Bootstrapping) {
+    const QString reason =
+        QStringLiteral("Tor bootstrap timed out at %1% (%2)").arg(bootstrapProgress_).arg(bootstrapTag_);
+    endRunningTor();
+    slowNetwork_ = true;
+    failClosed(reason);
   }
 }
 

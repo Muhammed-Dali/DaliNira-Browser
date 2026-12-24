@@ -12,6 +12,7 @@
 #include <QStringList>
 
 #include <functional>
+#include <optional>
 
 namespace dalinira::tor {
 
@@ -42,6 +43,8 @@ class TorBrowserService final : public QObject {
     bool disableNetwork = false;
     bool allowTestEnv = false;
     bool offlinePageFixture = false;
+    // Shorter wait for tests (only with allowTestEnv); 0 is the normal one.
+    int testStallTimeoutMs = 0;
     QMap<QString, QString> testEnvironment;
     std::function<bool(QString *reason)> isolationProbe;
   };
@@ -66,6 +69,9 @@ class TorBrowserService final : public QObject {
   QString bootstrapSummary() const { return controller_.sessionManager()->bootstrapSummary(); }
   QString lastError() const { return lastError_; }
   QString failClosedReason() const { return failClosedReason_; }
+  // The failure came from a slow Tor network; trying again can help.
+  bool failedOnSlowNetwork() const { return controller_.sessionManager()->failedOnSlowNetwork(); }
+  bool isRetrying() const { return controller_.sessionManager()->bootstrapAttempt() > 1; }
   bool isFailClosed() const { return state() == TorSessionState::Failed; }
   quint64 identityGeneration() const { return controller_.identityGeneration(); }
   bool lastNewNymRateLimited() const { return lastNewNymRateLimited_; }
@@ -82,6 +88,8 @@ class TorBrowserService final : public QObject {
   // starts C Tor daemon).
   bool enableTor(const EnableOptions &options, QString *error = nullptr);
   bool enableTor(QString *error = nullptr);
+  // Starts Tor again as it was started last.
+  bool retryTor(QString *error = nullptr);
 
   // Non-empty when this process cannot present Tor tabs (Qt is not on a native
   // Wayland connection): enableTor then refuses before any Tor process starts.
@@ -116,6 +124,7 @@ class TorBrowserService final : public QObject {
 
   TorGeckoController controller_;
   TorBinaryResolution lastBinaryResolution_;
+  std::optional<EnableOptions> lastOptions_;
   QString ephemeralRoot_;
   bool ownsEphemeralRoot_ = false;
   QStringList forbiddenNormalDirs_;

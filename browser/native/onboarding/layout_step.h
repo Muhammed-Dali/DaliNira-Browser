@@ -49,6 +49,8 @@ class LayoutStep final : public OnboardingStep {
   void setSelectedLayoutMode(dalinira::layout::BrowserLayoutMode mode);
   dalinira::layout::AppearanceTheme selectedTheme() const { return selectedTheme_; }
   void setSelectedTheme(dalinira::layout::AppearanceTheme theme);
+  // "Full" (as ever, chosen at first) or "Simple" (core/simple_mode.h).
+  void setSimpleMode(bool simple);
 
  private:
   void setupUi();
@@ -68,6 +70,8 @@ class LayoutStep final : public OnboardingStep {
   QRadioButton *systemThemeRadio_ = nullptr;
   QRadioButton *lightThemeRadio_ = nullptr;
   QRadioButton *darkThemeRadio_ = nullptr;
+  QRadioButton *fullModeRadio_ = nullptr;
+  QRadioButton *simpleModeRadio_ = nullptr;
 
   QLabel *classicTitleLabel_ = nullptr;
   QLabel *classicBadgeLabel_ = nullptr;
@@ -88,6 +92,9 @@ class LayoutStep final : public OnboardingStep {
   QLabel *systemThemeLabel_ = nullptr;
   QLabel *lightThemeLabel_ = nullptr;
   QLabel *darkThemeLabel_ = nullptr;
+  QLabel *modeLabel_ = nullptr;
+  QLabel *fullModeLabel_ = nullptr;
+  QLabel *simpleModeLabel_ = nullptr;
 
   dalinira::layout::BrowserLayoutMode selectedMode_{dalinira::layout::BrowserLayoutMode::Classic};
   dalinira::layout::AppearanceTheme selectedTheme_{dalinira::layout::AppearanceTheme::System};

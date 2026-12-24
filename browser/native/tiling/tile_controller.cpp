@@ -6,6 +6,7 @@
 #include <QTimer>
 #include <QWidget>
 
+#include "core/simple_mode.h"
 #include "engine/gecko/gecko_session.h"
 #include "i18n/i18n.h"
 #include "tiling/tile_overlay.h"
@@ -15,9 +16,19 @@ namespace dalinira::tiling {
 
 TileController::TileController(Host host, QObject *parent) : QObject(parent), host_(std::move(host)) {
   overlay_ = new TileOverlay([this](int index, const QPoint &pos) { dragDivider(index, pos); }, this);
-  // Settings › Features off: every group ends, its tabs stay.
+  // Settings › Features off: every group ends, its tabs stay. In simple mode
+  // the groups only wait, and are there again with tiling.
   connect(&TilingSettings::instance(), &TilingSettings::enabledChanged, this, [this](bool on) {
-    if (!on) untileAll();
+    if (!on) {
+      if (core::SimpleMode::enabled()) parked_ += groups_;
+      untileAll();
+      return;
+    }
+    for (TileGroup g : std::exchange(parked_, {})) {
+      g.tabIds.removeIf([this](quint64 id) { return host_.tileable && !host_.tileable(id); });
+      restoreGroup(g);
+    }
+    if (host_.currentTab) tabActivated(host_.currentTab());
   });
 }
 
@@ -123,6 +134,10 @@ bool TileController::restoreGroup(const TileGroup &group) {
   if (QSet<quint64>(group.tabIds.cbegin(), group.tabIds.cend()).size() != group.tabIds.size()) return false;
   for (quint64 id : group.tabIds)
     if (groupOf(id)) return false;
+  if (core::SimpleMode::enabled() && !TilingSettings::instance().enabled()) {
+    parked_.append(group);
+    return true;
+  }
   TileGroup g = group;
   if (g.id.isNull()) g.id = QUuid::createUuid();
   if (g.layout == TileLayout::Grid && g.tabIds.size() < 3) g.layout = TileLayout::Columns;
@@ -137,6 +152,13 @@ std::optional<QUuid> TileController::groupOf(quint64 tabId) const {
   for (const TileGroup &g : groups_)
     if (g.tabIds.contains(tabId)) return g.id;
   return std::nullopt;
+}
+
+const TileGroup *TileController::savedGroupOf(quint64 tabId) const {
+  for (const auto *list : {&groups_, &parked_})
+    for (const TileGroup &g : *list)
+      if (g.tabIds.contains(tabId)) return &g;
+  return nullptr;
 }
 
 const TileGroup *TileController::group(const QUuid &groupId) const {
@@ -164,6 +186,8 @@ void TileController::tabActivated(quint64 tabId) {
 
 void TileController::tabLeft(quint64 tabId) {
   if (fullscreenTab_ == tabId) fullscreenTab_ = 0;
+  for (qsizetype i = parked_.size() - 1; i >= 0; --i)
+    if (parked_[i].tabIds.contains(tabId) && !removeTab(parked_[i], tabId)) parked_.removeAt(i);
   const std::optional<QUuid> shown = shown_;
   const bool wasActive = shown && group(*shown) && group(*shown)->activeTabId == tabId;
   removeFromGroups(tabId, true);

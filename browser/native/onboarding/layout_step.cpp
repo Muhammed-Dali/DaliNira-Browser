@@ -1,4 +1,5 @@
 #include "layout_step.h"
+#include "core/simple_mode.h"
 #include "modern_radio_button.h"
 #include "onboarding_manager.h"
 #include "i18n/i18n.h"
@@ -1191,7 +1192,45 @@ void LayoutStep::setupUi() {
   themeLayout->addWidget(makeThemeOption(I18n::text(QStringLiteral("settings.appearance.theme_light")), &lightThemeRadio_, &lightThemeLabel_, 1));
   themeLayout->addWidget(makeThemeOption(I18n::text(QStringLiteral("settings.appearance.theme_dark")), &darkThemeRadio_, &darkThemeLabel_, 2));
 
-  rootLayout->addWidget(themeRow, 0, Qt::AlignHCenter);
+  // Full or Simple, beside the theme.
+  auto *modeRow = new QFrame(this);
+  modeRow->setObjectName(QStringLiteral("simpleModeRow"));
+  modeRow->setFixedHeight(32);
+  modeRow->setStyleSheet(QString(themeRow->styleSheet()).replace(QStringLiteral("appearanceThemeRow"), QStringLiteral("simpleModeRow")));
+  auto *modeLayout = new QHBoxLayout(modeRow);
+  modeLayout->setContentsMargins(16, 2, 16, 2);
+  modeLayout->setSpacing(18);
+  modeLabel_ = new QLabel(modeRow);
+  modeLabel_->setStyleSheet(themeLabel->styleSheet());
+  modeLayout->addWidget(modeLabel_);
+  const auto makeModeOption = [this, modeRow](QRadioButton **outRadio, QLabel **outLabel, bool simple) {
+    auto *container = new ClickableRowOption(modeRow);
+    auto *h = new QHBoxLayout(container);
+    h->setContentsMargins(2, 0, 2, 0);
+    h->setSpacing(6);
+    auto *radio = new ModernRadioButton(container, 14);
+    radio->setObjectName(simple ? QStringLiteral("simpleModeRadio") : QStringLiteral("fullModeRadio"));
+    *outRadio = radio;
+    h->addWidget(radio);
+    *outLabel = new QLabel(container);
+    (*outLabel)->setStyleSheet(systemThemeLabel_->styleSheet());
+    h->addWidget(*outLabel);
+    container->onClicked = [this, simple] { setSimpleMode(simple); };
+    connect(radio, &QRadioButton::toggled, this, [this, simple](bool checked) {
+      if (checked && dalinira::core::SimpleMode::enabled() != simple) setSimpleMode(simple);
+    });
+    return container;
+  };
+  modeLayout->addWidget(makeModeOption(&fullModeRadio_, &fullModeLabel_, false));
+  modeLayout->addWidget(makeModeOption(&simpleModeRadio_, &simpleModeLabel_, true));
+
+  auto *choices = new QHBoxLayout;
+  choices->setSpacing(12);
+  choices->addStretch(1);
+  choices->addWidget(themeRow);
+  choices->addWidget(modeRow);
+  choices->addStretch(1);
+  rootLayout->addLayout(choices);
 
   setStyleSheet(QStringLiteral(
       "#classicLayoutCard, #leftLayoutCard, #rightLayoutCard, #floatingLayoutCard {"
@@ -1258,6 +1297,13 @@ void LayoutStep::retranslateUi() {
     darkThemeLabel_->setText(I18n::text(QStringLiteral("settings.appearance.theme_dark")));
   }
 
+  modeLabel_->setText(I18n::text(QStringLiteral("onboarding.mode_label")));
+  fullModeLabel_->setText(I18n::text(QStringLiteral("onboarding.mode_full")));
+  simpleModeLabel_->setText(I18n::text(QStringLiteral("onboarding.mode_simple")));
+  fullModeRadio_->setAccessibleName(fullModeLabel_->text());
+  simpleModeRadio_->setAccessibleName(simpleModeLabel_->text());
+  simpleModeRadio_->parentWidget()->setToolTip(I18n::text(QStringLiteral("settings.simple.desc")));
+
   if (previewWidget_) {
     previewWidget_->retranslateUi();
   }
@@ -1285,6 +1331,11 @@ void LayoutStep::setSelectedTheme(dalinira::layout::AppearanceTheme theme) {
   OnboardingManager::instance().setSelectedTheme(dalinira::layout::appearanceThemeToString(theme));
   dalinira::layout::setPersistedAppearanceTheme(theme);
   dalinira::layout::applyApplicationTheme(qobject_cast<QApplication *>(qApp), theme);
+  updateSelectionVisuals(false);
+}
+
+void LayoutStep::setSimpleMode(bool simple) {
+  dalinira::core::SimpleMode::setEnabled(simple);
   updateSelectionVisuals(false);
 }
 
@@ -1331,6 +1382,10 @@ void LayoutStep::updateSelectionVisuals(bool animated) {
   lightThemeRadio_->setChecked(selectedTheme_ == dalinira::layout::AppearanceTheme::Light);
   darkThemeRadio_->setChecked(selectedTheme_ == dalinira::layout::AppearanceTheme::Dark);
 
+  fullModeRadio_->setChecked(!dalinira::core::SimpleMode::enabled());
+  simpleModeRadio_->setChecked(dalinira::core::SimpleMode::enabled());
+  fullModeRadio_->update();
+  simpleModeRadio_->update();
   systemThemeRadio_->update();
   lightThemeRadio_->update();
   darkThemeRadio_->update();

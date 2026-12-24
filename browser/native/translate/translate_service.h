@@ -27,7 +27,7 @@ class TranslateService : public QObject {
 
   void translateBatch(const QStringList &texts, const QString &sourceLang, const QString &targetLang, TranslationCallback callback);
 
-  bool isEnabled() const { return enabled_; }
+  bool isEnabled() const;
   void setEnabled(bool enabled);
 
   QString defaultTargetLanguage() const { return defaultTargetLanguage_; }
@@ -86,7 +86,7 @@ class TranslateService : public QObject {
   QNetworkAccessManager *network_ = nullptr;
   bool ownsNetwork_ = false;
 
-  bool enabled_ = true;
+  bool enabled_ = true;  // the user's setting; isEnabled() also asks simple mode
   QString defaultTargetLanguage_ = QStringLiteral("tr");
   QStringList autoTranslateLanguages_;
   QStringList neverTranslateLanguages_{QStringLiteral("tr")};

@@ -53,6 +53,8 @@ class TorControlClient : public QObject {
   bool subscribeDefaultEvents(QString *error = nullptr);
   bool queryBootstrapPhase(QString *error = nullptr);
   bool queryVersion(QString *error = nullptr);
+  // Bytes this Tor process has received so far (trafficReadReceived).
+  bool queryTrafficRead(QString *error = nullptr);
   bool sendShutdown(QString *error = nullptr);
   bool sendNewNym(QString *error = nullptr);
 
@@ -70,6 +72,7 @@ class TorControlClient : public QObject {
   void bootstrapStatusReceived(int progress, const QString &tag, const QString &summary);
   void networkLivenessChanged(bool up);
   void torVersionReceived(const QString &version);
+  void trafficReadReceived(qint64 bytes);
   void protocolError(const QString &reason);
   void disconnected(const QString &reason);
 

@@ -1,4 +1,6 @@
 #include "search_suggestion_service.h"
+#include "core/simple_mode.h"
+#include "notes/notes_settings.h"
 #include "settings_page.h"
 
 #include "browser_profile_service.h"
@@ -38,6 +40,7 @@
 #include "layout/theme_catalog.h"
 #include "layout/bookmark_bar_controller.h"
 #include "layout/browser_layout_controller.h"
+#include "layout/top_bar_auto_hide.h"
 #include "layout/browser_side_panel_controller.h"
 #include "layout/toolbar_features.h"
 #include <QProcess>
@@ -421,6 +424,22 @@ QString SettingsPage::selectedLayoutId() const {
                           : dalinira::layout::layoutModeToString(dalinira::layout::currentLayoutMode());
 }
 
+// Only the classic layout has a top bar: elsewhere its auto-hide row is dimmed
+// and says why.
+static void syncTopBarAutoHideRow(QWidget *root, bool classic) {
+  auto *autoHide = root->findChild<QCheckBox *>(QStringLiteral("settings-top-bar-auto-hide"));
+  auto *row = root->findChild<QWidget *>(QStringLiteral("settings-top-bar-auto-hide-row"));
+  if (!autoHide || !row) return;
+  const QSignalBlocker blocker(autoHide);
+  autoHide->setChecked(dalinira::layout::topBarAutoHideEnabled());
+  autoHide->setEnabled(classic);
+  const QString text = I18n::text(classic ? QStringLiteral("settings.appearance.top_bar_auto_hide_desc")
+                                          : QStringLiteral("settings.appearance.top_bar_auto_hide_classic_only"));
+  autoHide->setAccessibleDescription(text);
+  if (auto *title = row->findChild<QLabel *>(QStringLiteral("settings-row-title"))) title->setEnabled(classic);
+  if (auto *description = row->findChild<QLabel *>(QStringLiteral("settings-row-description"))) description->setText(text);
+}
+
 void SettingsPage::syncLayoutSelection() {
   const auto mode = dalinira::layout::layoutModeFromString(selectedLayoutId());
   // Auto-hide (the floating layout) has no card of its own: its side's card.
@@ -483,6 +502,7 @@ void SettingsPage::syncLayoutSelection() {
       row->setVisible(classic);
     }
   }
+  syncTopBarAutoHideRow(this, mode == dalinira::layout::BrowserLayoutMode::Classic);
 }
 
 void SettingsPage::syncBookmarkBarControls() {
@@ -1779,7 +1799,11 @@ QWidget *SettingsPage::createAppearanceSection() {
     { QStringLiteral("floating_pill"),
       I18n::text(QStringLiteral("settings.appearance.tab_style_pill")),
       QString(),
-      I18n::text(QStringLiteral("settings.appearance.tab_style_pill_desc")) }
+      I18n::text(QStringLiteral("settings.appearance.tab_style_pill_desc")) },
+    { QString::fromLatin1(dalinira::desktop_tabs::kSquareTabStyle),
+      I18n::text(QStringLiteral("settings.appearance.tab_style_square")),
+      QString(),
+      I18n::text(QStringLiteral("settings.appearance.tab_style_square_desc")) }
   };
 
   const QString currentStyleStr = dalinira::desktop_tabs::tabStylePreferenceValue(
@@ -1910,6 +1934,24 @@ QWidget *SettingsPage::createAppearanceSection() {
   if (compactTopBarRow->layout()) compactTopBarRow->layout()->setContentsMargins(4, 8, 4, 0);
   compactTopBarRow->setVisible(!sideLayout(currentLayoutStr));
   layoutVBox->addWidget(compactTopBarRow);
+
+  // Auto-hide top bar (Classic horizontal tabs only; dimmed elsewhere).
+  auto *topBarAutoHide = new QCheckBox(layoutContainer);
+  topBarAutoHide->setObjectName(QStringLiteral("settings-top-bar-auto-hide"));
+  topBarAutoHide->setAccessibleName(I18n::text(QStringLiteral("settings.appearance.top_bar_auto_hide")));
+  topBarAutoHide->setChecked(dalinira::layout::topBarAutoHideEnabled());
+  connect(topBarAutoHide, &QCheckBox::toggled, this, [this](bool enabled) {
+    if (hooks_.setTopBarAutoHide) hooks_.setTopBarAutoHide(enabled);
+    else dalinira::layout::setTopBarAutoHideEnabled(enabled);
+  });
+  QWidget *topBarAutoHideRow =
+      settingRow(layoutContainer, I18n::text(QStringLiteral("settings.appearance.top_bar_auto_hide")),
+                 I18n::text(QStringLiteral("settings.appearance.top_bar_auto_hide_desc")), topBarAutoHide);
+  topBarAutoHideRow->setObjectName(QStringLiteral("settings-top-bar-auto-hide-row"));
+  topBarAutoHideRow->setProperty("durationRow", true);  // the style of a row that can be dimmed
+  if (topBarAutoHideRow->layout()) topBarAutoHideRow->layout()->setContentsMargins(4, 8, 4, 0);
+  layoutVBox->addWidget(topBarAutoHideRow);
+  syncTopBarAutoHideRow(layoutContainer, !sideLayout(currentLayoutStr));
 
   // Auto-hide side tabs (Zen-style): the docked side layouts only.
   auto *autoHide = new QCheckBox(layoutContainer);
@@ -2312,7 +2354,8 @@ QWidget *SettingsPage::createAppearanceSection() {
     restore->setEnabled(false);
     if (hooks_.syncNewTabs) hooks_.syncNewTabs();
   });
-  const auto resetAppearance = [this, save, frequent, source, panel, icons, restore, showDownloads, updateTabStyleSelection] {
+  const auto resetAppearance = [this, save, frequent, source, panel, icons, restore, showDownloads, updateTabStyleSelection,
+                                topBarAutoHide] {
     dalinira::ui_profile::removeVisualValue(QStringLiteral("browser/hiddenFrequentSites"));
     if (profileService_)
       profileService_->restoreHiddenFrequentSites(dalinira::engine::engineKey(dalinira::engine::EngineBackend::selectedEngineType()));
@@ -2324,6 +2367,7 @@ QWidget *SettingsPage::createAppearanceSection() {
     showDownloads->setChecked(true);
     save();
     updateTabStyleSelection(0);
+    topBarAutoHide->setChecked(false);  // applied through its own handler
   };
   connect(reset, &QPushButton::clicked, this, resetAppearance); connect(this, &SettingsPage::appearanceResetRequested, this, resetAppearance);
   return section.page;
@@ -3085,6 +3129,11 @@ QFrame *SettingsPage::createFeatureSwitchesCard(QWidget *parent) {
                       [&tiling](bool on) { tiling.setEnabled(on); }, {},
                       watchOf(&tiling, &dalinira::tiling::TilingSettings::enabledChanged)});
 
+  auto &notes = dalinira::notes::NotesSettings::instance();
+  features.push_back({QStringLiteral("notes"), BrowserIcon::Pencil, [&notes] { return notes.enabled(); },
+                      [&notes](bool on) { notes.setEnabled(on); }, {},
+                      watchOf(&notes, &dalinira::notes::NotesSettings::enabledChanged)});
+
   for (const Feature &feature : features) {
     // Literal keys (the catalog audit finds them in the source).
     static const QHash<QString, std::pair<QString, QString>> kKeys = {
@@ -3107,7 +3156,9 @@ QFrame *SettingsPage::createFeatureSwitchesCard(QWidget *parent) {
         {QStringLiteral("quick_launcher"), {QStringLiteral("settings.features.app.quick_launcher"),
                                             QStringLiteral("settings.features.app.quick_launcher_desc")}},
         {QStringLiteral("tiling"), {QStringLiteral("settings.features.app.tiling"),
-                                    QStringLiteral("settings.features.app.tiling_desc")}}};
+                                    QStringLiteral("settings.features.app.tiling_desc")}},
+        {QStringLiteral("notes"), {QStringLiteral("settings.features.app.notes"),
+                                   QStringLiteral("settings.features.app.notes_desc")}}};
     const QString titleKey = kKeys.value(feature.id).first;
     const QString descriptionKey = kKeys.value(feature.id).second;
     auto *control = new QWidget(card);
@@ -3167,6 +3218,28 @@ QWidget *SettingsPage::createFeaturesSection() {
   using namespace dalinira::layout;
   Section section = makeSection(I18n::text(QStringLiteral("settings.category.features")),
                                 I18n::text(QStringLiteral("settings.description.features")));
+  // Simple mode: every extra below off with one switch, and back as it was.
+  auto *simpleCard = makeCard(section.page);
+  simpleCard->setObjectName(QStringLiteral("settings-simple-mode-card"));
+  auto *simple = new GlowToggleSwitch(simpleCard);
+  simple->setObjectName(QStringLiteral("settings-simple-mode-switch"));
+  simple->setAccessibleName(I18n::text(QStringLiteral("settings.simple.title")));
+  dalinira::i18n::bindAccessibleName(simple, QStringLiteral("settings.simple.title"));
+  simple->setChecked(dalinira::core::SimpleMode::enabled());
+  connect(simple, &QCheckBox::toggled, this, [](bool on) { dalinira::core::SimpleMode::setEnabled(on); });
+  dalinira::core::SimpleMode::watch(simple, {}, [this, simple] {
+    const QSignalBlocker blocker(simple);
+    simple->setChecked(dalinira::core::SimpleMode::enabled());
+    syncFeatureSwitches();
+  });
+  auto *simpleRow = settingRow(simpleCard, I18n::text(QStringLiteral("settings.simple.title")),
+                               I18n::text(QStringLiteral("settings.simple.desc")), simple, BrowserIcon::Brush, true);
+  if (auto *title = simpleRow->findChild<QLabel *>(QStringLiteral("settings-row-title")))
+    dalinira::i18n::bindText(title, QStringLiteral("settings.simple.title"));
+  if (auto *description = simpleRow->findChild<QLabel *>(QStringLiteral("settings-row-description")))
+    dalinira::i18n::bindText(description, QStringLiteral("settings.simple.desc"));
+  addRow(simpleCard, simpleRow);
+  section.layout->addWidget(simpleCard);
   section.layout->addWidget(createFeatureSwitchesCard(section.page));
   auto *card = makeCard(section.page, I18n::text(QStringLiteral("settings.features.toolbar_card")));
   struct Feature {
@@ -3799,7 +3872,12 @@ QWidget *SettingsPage::createResetSection() {
   }
   section.layout->addStretch();
 
-  connect(reset, &QPushButton::clicked, this, &SettingsPage::appearanceResetRequested);
+  connect(reset, &QPushButton::clicked, this, [this] {
+    // The Appearance page does the reset; it may not have been opened yet.
+    if (const auto *item = sidebar_->item(categoryIndexes_.value(Category::Appearance, -1)))
+      ensureSection(item->data(Qt::UserRole).toInt());
+    emit appearanceResetRequested();
+  });
   connect(reopenOnboarding, &QPushButton::clicked, this, [this] {
     if (hooks_.reopenOnboarding) hooks_.reopenOnboarding();
   });

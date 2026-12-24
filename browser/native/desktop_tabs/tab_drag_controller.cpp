@@ -1,5 +1,6 @@
 #include "tab_drag_controller.h"
 #include "tab_strip_widget.h"
+#include "layout/auto_hide.h"
 
 #include <QApplication>
 #include <QDataStream>
@@ -754,7 +755,7 @@ void TabDragController::waylandSystemMoveWhenExposed(QWidget *window, quint64 se
       if (attempt < 30) waylandSystemMoveWhenExposed(guard, sessionId, attempt + 1);
       return;  // never configured in ~0.5 s: the window simply stays where it opened
     }
-    if (handle->startSystemMove()) completeDrag(QCursor::pos());
+    if (dalinira::layout::startWindowMove(guard)) completeDrag(QCursor::pos());
   });
 }
 

@@ -28,6 +28,7 @@ class SidePanelQuickAccessWidget : public QWidget {
  public:
   explicit SidePanelQuickAccessWidget(QWidget *parent = nullptr);
   void setItems(const QVector<SidePanelQuickAccessItem> &items);
+  void refreshAppearance();
  signals:
   void activated(const QUrl &url);
   void removeRequested(const QUrl &url);

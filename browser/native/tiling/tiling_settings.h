@@ -19,7 +19,7 @@ class TilingSettings final : public QObject {
   void enabledChanged(bool enabled);
 
  private:
-  TilingSettings() = default;
+  TilingSettings();
 };
 
 }  // namespace dalinira::tiling

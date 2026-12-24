@@ -307,16 +307,28 @@ The complete list, with the features you have to turn on yourself, is in
 - **Themes and appearance:** light, dark or system theme, and a customizable
   New Tab page with backgrounds, shortcuts and an analog clock.
 - **Bookmarks bar:** several visibility modes, including a floating bar.
+- **Auto-hide top bar:** in the classic layout, the tabs, address bar and
+  bookmarks bar can hide together on web pages. Off by default
+  (**Settings → Appearance**).
+- **Square tabs:** a tab style with right-angled corners
+  (**Settings → Appearance**).
+- **Simple mode:** one switch turns off the extra features and their buttons,
+  and brings all your settings back when you turn it off. Off by default
+  (**Settings → Features**, or the first-start screens).
 - **Keyboard shortcuts:** customizable bindings with conflict detection and
   reset (**Settings → Keyboard Shortcuts**).
 - **Tab sleeping:** inactive tabs sleep in two stages to save memory; tabs with
-  unsaved form input are never released automatically.
+  unsaved form input are never released automatically. You choose how long an
+  unused tab waits before full sleep (**Settings → Performance**).
 
 ### Downloads, media and audio
 
 - **Downloads:** segmented parallel downloads with resume and retries, plus
   media analysis and downloads for supported sites (`dalinira://downloads`).
   Media downloads use `yt-dlp` and `ffmpeg` when they are installed.
+- **Media Player** (main menu): plays music and videos from your computer and
+  your downloads. Some formats, such as AVI and WMA, need `ffmpeg` to be
+  installed.
 - **Audio effects** (`dalinira://audio-effects`):
   - **Effects:**
     - a 32-band equalizer with AutoEQ headphone presets;
@@ -338,8 +350,8 @@ The complete list, with the features you have to turn on yourself, is in
 </p>
 
 - **Microphone for meetings:**
-  - Sites can ask for the microphone through a permission prompt; the choice
-    can be remembered per site. The camera and screen sharing stay blocked.
+  - Sites can ask for the microphone or camera through a permission prompt;
+    the choice can be remembered per site. Screen sharing stays blocked.
   - The optional **noise suppression** (Audio Effects → Microphone, off by
     default) removes keyboard, fan and room noise using
     [RNNoise](https://github.com/xiph/rnnoise). It runs locally in a private
@@ -353,6 +365,8 @@ The complete list, with the features you have to turn on yourself, is in
 
 - **Page translation** with Google, Google Cloud, DeepL and LibreTranslate.
 - **Find in page** (**Ctrl+F**), printing and saving pages.
+- **Notes:** plain-text notes beside the page, for one site or in general,
+  kept only on your computer. Off by default (**Settings → Features**).
 
 ### Settings and languages
 
@@ -521,6 +535,7 @@ More detail is in [Architecture](docs/ARCHITECTURE.md).
 ## AI-Assisted Development
 
 DaliNira Browser was started approximately three years ago, before AI tools became part of its development workflow.
+The public history of this repository starts in January 2026. Earlier work was in GitHub accounts that no longer exist.
 In recent development, AI tools have played a significant role in code generation, debugging, refactoring, security analysis, automated testing, and solving complex technical problems.
 AI-generated code is not blindly accepted. Code changes are reviewed by the developer, test results are examined, and changes are evaluated before integration.
 AI serves as a development assistant, while responsibility for technical decisions, code review, testing, and project maintenance remains with the developer.

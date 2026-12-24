@@ -1,4 +1,5 @@
 #include "web_audio_effects_controller.h"
+#include "core/simple_mode.h"
 #include "audio_dsp_engine.h"
 #include "pipewire_audio_bridge.h"
 #include "pipewire_stream_recovery.h"
@@ -354,7 +355,10 @@ WebAudioEffectsController::WebAudioEffectsController(QObject *parent, bool persi
   QSettings settings;
   // Audio processing is opt-in.  Once the user enables it the value is
   // persisted immediately by setEnabled(), including for installed builds.
-  enabled_ = settings.value(QStringLiteral("audioEffects/web/global/enabled"), false).toBool();
+  storedEnabled_ = settings.value(QStringLiteral("audioEffects/web/global/enabled"), false).toBool();
+  const auto inEffect = [this] { return dalinira::core::SimpleMode::effective(QStringLiteral("web_audio"), storedEnabled_); };
+  enabled_ = inEffect();
+  dalinira::core::SimpleMode::watch(this, {}, [this, inEffect] { applyEnabled(inEffect()); });
   preampDb_ = finiteClamped(settings.value(QStringLiteral("audioEffects/web/output/preampDb"), 0.0).toDouble(),
                             kMinPreampDb, kMaxPreampDb, 0.0);
   if (qEnvironmentVariableIntValue("DALINIRA_FEATURE_DIAGNOSTICS") == 1) {
@@ -661,24 +665,24 @@ void WebAudioEffectsController::registerPage(const Page &page, const QUrl &initi
   }
   updateAudioPolicyForPage(page, initialUrl.isEmpty() ? pageUrl(page) : initialUrl);
   if (page.engine && page.engine->isAudible()) {
-    activeAudiblePage_ = object;
-    activeAudibleUrl_ = initialUrl.isEmpty() ? pageUrl(page) : initialUrl;
+    soundPage_ = object;
+    soundUrl_ = initialUrl.isEmpty() ? pageUrl(page) : initialUrl;
     if (isNativePipeWireActive()) syncNativePipeWireParams();
   }
   connect(object, &QObject::destroyed, this, [this, object] {
     bootstrapPages_.remove(object);
-    const bool wasActiveAudible = (activeAudiblePage_ == object);
+    const bool wasActiveAudible = (soundPage_ == object);
     pages_.erase(std::remove_if(pages_.begin(), pages_.end(), [object](const Page &page) {
       return page.object.isNull() || page.object == object;
     }), pages_.end());
     if (wasActiveAudible) {
-      activeAudiblePage_.clear();
-      activeAudibleUrl_.clear();
+      soundPage_.clear();
+      soundUrl_.clear();
       // Defer sibling inspection until after QObject::destroyed / window
       // teardown completes so no half-destroyed EngineView is ever dereferenced.
       QTimer::singleShot(0, this, [this] {
         prunePages();
-        refreshActiveAudibleUrl();
+        refreshSoundPage();
         if (isNativePipeWireActive()) syncNativePipeWireParams();
       });
     }
@@ -691,9 +695,9 @@ void WebAudioEffectsController::registerPage(const Page &page, const QUrl &initi
   const auto onUrlChanged = [this, object](const QUrl &url) {
     if (const Page *known = findPage(object)) {
       updateAudioPolicyForPage(*known, url);
-      if (activeAudiblePage_ == object || (known->engine && known->engine->isAudible())) {
-        activeAudiblePage_ = object;
-        activeAudibleUrl_ = url;
+      if (soundPage_ == object || (known->engine && known->engine->isAudible())) {
+        soundPage_ = object;
+        soundUrl_ = url;
         if (isNativePipeWireActive()) syncNativePipeWireParams();
       }
     }
@@ -708,11 +712,11 @@ void WebAudioEffectsController::registerPage(const Page &page, const QUrl &initi
     }
     const Page *known = findPage(object);
     if (audible && known) {
-      activeAudiblePage_ = object;
-      activeAudibleUrl_ = pageUrl(*known);
+      soundPage_ = object;
+      soundUrl_ = pageUrl(*known);
       if (isNativePipeWireActive()) syncNativePipeWireParams();
-    } else if (!audible && activeAudiblePage_ == object) {
-      refreshActiveAudibleUrl();
+    } else if (!audible && soundPage_ == object) {
+      refreshSoundPage();
       if (isNativePipeWireActive()) syncNativePipeWireParams();
     }
     if (!audible || !enabled_ || !known) return;
@@ -744,14 +748,14 @@ void WebAudioEffectsController::unregisterPage(const QObject *object) {
   if (!object) return;
   disconnect(object, nullptr, this, nullptr);
   bootstrapPages_.remove(object);
-  const bool wasActiveAudible = (activeAudiblePage_ == object);
+  const bool wasActiveAudible = (soundPage_ == object);
   pages_.erase(std::remove_if(pages_.begin(), pages_.end(), [object](const Page &page) {
     return page.object.isNull() || page.object == object;
   }), pages_.end());
   if (wasActiveAudible) {
-    activeAudiblePage_.clear();
-    activeAudibleUrl_.clear();
-    refreshActiveAudibleUrl();
+    soundPage_.clear();
+    soundUrl_.clear();
+    refreshSoundPage();
     if (isNativePipeWireActive()) syncNativePipeWireParams();
   }
 }
@@ -802,6 +806,13 @@ int WebAudioEffectsController::activeGraphViewCount() const {
 }
 
 void WebAudioEffectsController::setEnabled(bool enabled) {
+  if (enabled_ == enabled) return;
+  if (!persistenceEnabled_ || !dalinira::core::SimpleMode::capture(QStringLiteral("web_audio"), enabled))
+    storedEnabled_ = enabled;
+  applyEnabled(enabled);
+}
+
+void WebAudioEffectsController::applyEnabled(bool enabled) {
   if (enabled_ == enabled) return;
   enabled_ = enabled;
   const quint64 generation = ++masterEnableGeneration_;
@@ -1756,7 +1767,7 @@ QString WebAudioEffectsController::siteIdFor(const QUrl &url) const {
 
 // Whitelist mode: only a site of the profile list (built-in or the user's own)
 // keeps its effects; the DaliNira local player is always allowed. An unlisted
-// site, and an empty URL (nothing audible), bypass.
+// site, and an empty URL (no page), bypass.
 QString WebAudioEffectsController::effectiveSiteProfile(const QObject *view, const QUrl &url) const {
   const QString id = siteIdFor(url);
   if (siteWhitelistMode_ && id.isEmpty() && authorizedLocalPlayer(view, url).isEmpty()) return QStringLiteral("off");
@@ -1850,7 +1861,7 @@ void WebAudioEffectsController::applyToAllWebViews() {
 void WebAudioEffectsController::persist() {
   if (!persistenceEnabled_) return;
   QSettings settings;
-  settings.setValue(QStringLiteral("audioEffects/web/global/enabled"), enabled_);
+  settings.setValue(QStringLiteral("audioEffects/web/global/enabled"), storedEnabled_);
   settings.setValue(QStringLiteral("audioEffects/web/output/preampDb"), preampDb_);
   for (int index = 0; index < equalizerBands_.size(); ++index) {
     settings.setValue(QStringLiteral("audioEffects/web/equalizer/band%1").arg(index), equalizerBands_[index]);
@@ -2487,7 +2498,24 @@ void WebAudioEffectsController::requestLimiterReduction() {
 }
 
 void WebAudioEffectsController::applyToEngineView(dalinira::engine::EngineView *view) {
-  if (const Page *page = findPage(view)) applyToPage(*page);
+  const Page *page = findPage(view);
+  if (!page) return;
+  expectSoundFrom(*page);  // the tab the user just opened
+  applyToPage(*page);
+}
+
+bool WebAudioEffectsController::localPlaybackReady(dalinira::engine::EngineView *view) {
+  // With the native bridge no page ever reports a graph: waiting for one
+  // would keep the player silent for good.
+  if (!enabled_ || isNativePipeWireMode()) return true;
+  const Page *page = findPage(view);
+  if (!page || !pageAlive(*page) || effectiveSiteProfile(page->object, pageUrl(*page)) == QLatin1String("off")) return true;
+  const QPointer<QObject> object = page->object;
+  if (object->property("dalinira-audio-graph-active").toBool()) return true;
+  // Gecko's load-finished progress can precede its final document-state
+  // snapshot: ask again until it settles.
+  applyToEngineView(view);
+  return object && object->property("dalinira-audio-graph-active").toBool();
 }
 
 // Records whether a page reports a live DALI graph, from a script result.
@@ -2804,10 +2832,10 @@ dalinira::audio::AudioDspParams WebAudioEffectsController::buildDspParams() cons
   p.limiterLookaheadMs = static_cast<float>(limiterLookaheadMs_);
   p.limiterGainDb = static_cast<float>(limiterGainDb_);
 
-  // Apply per-site profile for the currently audible tab (matching audioConfiguration()).
-  // In whitelist mode nothing audible (an empty URL) bypasses too.
-  if (!activeAudibleUrl_.isEmpty() || siteWhitelistMode_) {
-    const QString profile = effectiveSiteProfile(activeAudiblePage_.data(), activeAudibleUrl_);
+  // Apply per-site profile for the page that sounds, or is expected to next
+  // (matching audioConfiguration()). In whitelist mode no such page bypasses.
+  if (!soundUrl_.isEmpty() || siteWhitelistMode_) {
+    const QString profile = effectiveSiteProfile(soundPage_.data(), soundUrl_);
     if (profile == QLatin1String("off")) {
       p.enabled = false;
     } else if (profile != QLatin1String("general")) {
@@ -2830,18 +2858,25 @@ void WebAudioEffectsController::fireNativeReopenForTest() {
 }
 #endif
 
-void WebAudioEffectsController::refreshActiveAudibleUrl() {
-  // With no audible tab left, no site profile applies: the old site's must
-  // not carry over to the next stream.
-  activeAudiblePage_.clear();
-  activeAudibleUrl_.clear();
+void WebAudioEffectsController::refreshSoundPage() {
+  // Another audible page takes over. Without one the page stays: the engine
+  // reports a new sound only after it began, and the next one is most likely
+  // this page's next video, which must have its effects from the first moment.
   for (const Page &page : std::as_const(pages_)) {
     if (page.object && page.engine && page.engine->isAudible()) {
-      activeAudiblePage_ = page.object;
-      activeAudibleUrl_ = pageUrl(page);
+      soundPage_ = page.object;
+      soundUrl_ = pageUrl(page);
       return;
     }
   }
+}
+
+void WebAudioEffectsController::expectSoundFrom(const Page &page) {
+  const Page *current = findPage(soundPage_);
+  if (current && current->engine && current->engine->isAudible()) return;
+  soundPage_ = page.object;
+  soundUrl_ = pageUrl(page);
+  if (isNativePipeWireActive()) syncNativePipeWireParams();
 }
 
 void WebAudioEffectsController::syncNativePipeWireParams() {

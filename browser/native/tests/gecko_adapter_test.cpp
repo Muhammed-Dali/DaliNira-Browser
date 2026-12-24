@@ -1274,7 +1274,7 @@ void checkTabUse(const QString &base) {
     both.insert("dialogOpen", false);
     CHECK(host.accepted(both));
   }
-  for (const char *key : {"mediaInUse", "dialogOpen"}) {
+  for (const char *key : {"mediaInUse", "dialogOpen", "blockerWait", "actionPopup"}) {
     WindowHost host(base + QStringLiteral("/bad-") + QLatin1String(key), true, true);
     CHECK(host.accepted(tabCreated(tabId, host.primary())));
     CHECK(host.ended(with(key, "yes")));
@@ -1851,6 +1851,10 @@ void checkExtensionStoreProtocol() {
   CHECK(Access::pendingMessage(session, pageClick->id()).value("kind") == QLatin1String("page"));
   GeckoRequest *browserClick = session.clickExtensionAction(tabId, "a@x");
   CHECK(!Access::pendingMessage(session, browserClick->id()).contains("kind"));  // older hosts: unchanged shape
+  CHECK(!Access::pendingMessage(session, browserClick->id()).contains("topInset"));
+  // Under a top bar that lies over the page the popup opens below the bar.
+  GeckoRequest *insetClick = session.clickExtensionAction(tabId, "c@x", false, 120);
+  CHECK(Access::pendingMessage(session, insetClick->id()).value("topInset").toInt() == 120);
   GeckoRequest *sidebar = session.setExtensionSidebar(tabId, "bw@x", true);
   CHECK(Access::pendingMessage(session, sidebar->id()).value("type") == QLatin1String("extension_sidebar") &&
         Access::pendingMessage(session, sidebar->id()).value("open").toBool());

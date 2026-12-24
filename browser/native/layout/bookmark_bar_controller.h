@@ -109,6 +109,13 @@ class BookmarkBarController : public QObject {
   // window sliding from the top would pass over the navigation bar). Null:
   // the overlay parent hosts it.
   void setNativeOverlayHost(QWidget *host);
+  // Moves the docked bar's place: right after `dockAfter` in `layout`, whose
+  // widget is `parent` (the auto-hiding top bar takes the rows and gives them
+  // back).
+  void setDock(QBoxLayout *layout, QWidget *parent);
+  // An auto-hiding top bar over the page (height 0: none). The floating bar
+  // sits under it and is revealed from its lower edge, only while it shows.
+  void setTopOverlay(int height, bool shown);
   QWidget *floatParent() const;
   // The widget that is placed, shown and stacked while floating: the bar, or
   // the plain native container holding it in a native host.
@@ -173,6 +180,8 @@ class BookmarkBarController : public QObject {
   BookmarkBarPresentation presentation_ = BookmarkBarPresentation::Hidden;
   FloatingBookmarkBarOptions options_;
   bool docked_ = true;
+  int topOverlayHeight_ = 0;
+  bool topOverlayShown_ = false;
   bool fullScreen_ = false;
   bool dragging_ = false;
   bool filterInstalled_ = false;

@@ -6,6 +6,7 @@
 #include <QRectF>
 #include <QString>
 
+#include "core/engine_ui_profile.h"
 #include "tab_drag_types.h"
 
 namespace dalinira::desktop_tabs {
@@ -36,6 +37,13 @@ struct TabAppearance {
 };
 
 TabStyle tabStyleFromPreference(const QString &value);
+inline constexpr char kSquareTabStyle[] = "square";
+// The Square style is chosen: the side panel's tabs, site icons and icon strip
+// have square corners too. Inline: the side panel is also built without the strip.
+inline bool squareTabsChosen() {
+  return dalinira::ui_profile::getVisualValue(QStringLiteral("browser/tabStyle"), QString()).toString().trimmed().toLower() ==
+         QLatin1String(kSquareTabStyle);
+}
 QString tabStylePreferenceValue(TabStyle style);
 // The style's appearance for the current theme (light colors under the light
 // application palette; geometry is the same in both).

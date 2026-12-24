@@ -332,7 +332,7 @@ bool TabPerformanceManager::isAggressiveStatePermitted(
 }
 
 bool TabPerformanceManager::canFreeze(TabManager::TabId id) const {
-  if (isTearingDown_ || !automaticLifecycleEnabled() || pendingTransitions_.contains(id)) return false;
+  if (isTearingDown_ || !automaticLifecycleEnabled() || pendingTransitions_.contains(id) || waitingToLoad_.contains(id)) return false;
 
   auto it = metadataMap_.constFind(id);
   if (it == metadataMap_.cend() || it->tabKind != TabManager::TabKind::Web) {
@@ -389,7 +389,7 @@ bool TabPerformanceManager::freezeTab(TabManager::TabId id) {
 }
 
 bool TabPerformanceManager::canDiscard(TabManager::TabId id) const {
-  if (isTearingDown_ || !discardEnabled_ || !automaticLifecycleEnabled() || pendingTransitions_.contains(id) ||
+  if (isTearingDown_ || !discardEnabled_ || !automaticLifecycleEnabled() || pendingTransitions_.contains(id) || waitingToLoad_.contains(id) ||
       unsavedInputChecks_.value(id) == UnsavedInputCheck::Unknown) return false;
 
   auto it = metadataMap_.constFind(id);
@@ -629,7 +629,7 @@ bool TabPerformanceManager::isHardProtected(TabManager::TabId id) const {
 }
 
 bool TabPerformanceManager::canSleepNow(TabManager::TabId id) const {
-  if (isTearingDown_ || pendingTransitions_.contains(id)) return false;
+  if (isTearingDown_ || pendingTransitions_.contains(id) || waitingToLoad_.contains(id)) return false;
   auto it = metadataMap_.constFind(id);
   if (it == metadataMap_.cend() || it->tabKind != TabManager::TabKind::Web) return false;
   if (it->visible || it->lifecycleState == TabLifecycleState::Discarded) return false;
@@ -752,6 +752,10 @@ SleepSummary TabPerformanceManager::sleepSummary() const {
   SleepSummary summary;
   for (auto it = metadataMap_.cbegin(); it != metadataMap_.cend(); ++it) {
     const TabManager::TabId id = it.key();
+    if (waitingToLoad_.contains(id)) {
+      ++summary.waiting;
+      continue;
+    }
     if (it->lifecycleState == TabLifecycleState::Discarded) {
       ++summary.full;
       continue;
@@ -793,6 +797,14 @@ void TabPerformanceManager::setPageDialogActive(TabManager::TabId id, bool activ
   if (it == metadataMap_.end()) return;
   const TabManager::TabRecord *record = tabManager_ ? tabManager_->record(id) : nullptr;
   recomputeProtectedReasons(it.value(), record);
+  scheduleNextDeadlineCheck();
+}
+
+void TabPerformanceManager::setTabWaitingToLoad(TabManager::TabId id, bool waiting) {
+  if (waiting == waitingToLoad_.contains(id) || (waiting && !metadataMap_.contains(id))) return;
+  if (waiting) waitingToLoad_.insert(id);
+  else waitingToLoad_.remove(id);
+  emit sleepSummaryChanged();
   scheduleNextDeadlineCheck();
 }
 
@@ -1125,6 +1137,7 @@ void TabPerformanceManager::onTabRemoved(TabManager::TabId id) {
   unsavedInputChecks_.remove(id);
   unsavedInputAnswers_.remove(id);
   unsavedInputRequestSerial_.remove(id);
+  waitingToLoad_.remove(id);
   forgetRefusals(id);
 
   for (auto it = pageToIdMap_.begin(); it != pageToIdMap_.end();) {
@@ -1436,7 +1449,7 @@ void TabPerformanceManager::scheduleNextDeadlineCheck() {
   for (auto it = metadataMap_.cbegin(); it != metadataMap_.cend(); ++it) {
     const TabManager::TabId id = it.key();
     const TabPerformanceMetadata &meta = it.value();
-    if (pendingTransitions_.contains(id)) continue;
+    if (pendingTransitions_.contains(id) || waitingToLoad_.contains(id)) continue;
     if (meta.tabKind != TabManager::TabKind::Web || meta.visible) continue;
 
     const TabManager::TabRecord *record = tabManager_ ? tabManager_->record(id) : nullptr;
@@ -1488,7 +1501,8 @@ void TabPerformanceManager::onDeadlineTimeout() {
   const int64_t now = currentMonotonicMs();
   const int64_t lightSleepDelayMs = backgroundFreezeDelayMs();
   const int64_t fullDelayMs = fullSleepDelayMs();
-  const QList<TabManager::TabId> ids = metadataMap_.keys();
+  QList<TabManager::TabId> ids = metadataMap_.keys();
+  ids.removeIf([this](const TabManager::TabId &id) { return waitingToLoad_.contains(id); });
 
   // The automatic policy checks a tab for unsaved input before either stage
   // (the answer arrives asynchronously and reschedules); canFreeze() and

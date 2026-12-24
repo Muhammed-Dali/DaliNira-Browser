@@ -266,6 +266,7 @@ BrowserIcon actionIcon(const QString &actionId) {
   if (actionId == QLatin1String("sidepanel.toggle")) return BrowserIcon::Pin;
   if (actionId == QLatin1String("settings.open")) return BrowserIcon::Settings;
   if (actionId == QLatin1String("dalinira.passwords")) return BrowserIcon::Password;
+  if (actionId == QLatin1String("dalinira.media_player")) return BrowserIcon::Play;
   if (actionId == QLatin1String("dalinira.audio_effects")) return BrowserIcon::Audio;
   return BrowserIcon::Keyboard;
 }

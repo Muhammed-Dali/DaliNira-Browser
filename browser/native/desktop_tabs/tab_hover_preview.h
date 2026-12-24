@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/simple_mode.h"
+
 #include <QImage>
 #include <QPixmap>
 #include <QSettings>
@@ -17,8 +19,14 @@ struct TabHoverPreview {
   static constexpr int kCardImageHeight = 166;  // 16:9
   static constexpr int kRefreshAfterMs = 5000;  // an awake page is pictured again on hover after this
 
-  static bool enabled() { return QSettings().value(QLatin1String(kSettingsKey), false).toBool(); }
-  static void setEnabled(bool on) { QSettings().setValue(QLatin1String(kSettingsKey), on); }
+  static bool enabled() {
+    return core::SimpleMode::effective(QStringLiteral("tab_previews"),
+                                       QSettings().value(QLatin1String(kSettingsKey), false).toBool());
+  }
+  static void setEnabled(bool on) {
+    if (!core::SimpleMode::capture(QStringLiteral("tab_previews"), on))
+      QSettings().setValue(QLatin1String(kSettingsKey), on);
+  }
 
   // Chrome shows no image for the tab on screen (you are looking at it), and
   // DaliNira never captures native pages or Tor tabs.

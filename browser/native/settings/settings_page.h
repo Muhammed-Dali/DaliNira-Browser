@@ -81,6 +81,7 @@ class SettingsPage final : public QWidget {
     std::function<void(int)> setSidePanelOpacity;
     std::function<void(int)> setSidePanelBlur;
     std::function<void(bool)> setCompactTopBar;
+    std::function<void(bool)> setTopBarAutoHide;
     std::function<void()> reopenOnboarding;
     std::function<dalinira::TabPerformanceManager *()> performanceManager;
     std::function<bool(const QString &id)> openWebApp;

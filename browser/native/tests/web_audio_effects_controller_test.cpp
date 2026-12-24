@@ -265,7 +265,8 @@ int main(int argc, char *argv[]) {
       controller.unregisterEngineView(&playing);
     }
 
-    // A tab that stops leaves no stale site profile behind.
+    // The next video of a page starts with the page's own profile: the engine
+    // reports a sound only after it began. Another tab does not inherit it.
     controller.setSiteProfile(QStringLiteral("youtube"), QStringLiteral("off"));
     {
       FakeAudiblePage page(youtube);
@@ -273,9 +274,20 @@ int main(int argc, char *argv[]) {
       page.setAudible(true);
       if (controller.nativeDspParamsForTest().enabled) return fail("the audible YouTube tab's off profile applies");
       page.setAudible(false);
+      if (controller.nativeDspParamsForTest().enabled) return fail("between two videos the page keeps its profile");
+      FakeAudiblePage other(QUrl(QStringLiteral("https://example.org/")));
+      controller.registerEngineView(&other, QUrl(QStringLiteral("https://example.org/")));
+      controller.applyToEngineView(&other);
       if (!controller.nativeDspParamsForTest().enabled)
-        return fail("no audible tab: the old site's profile must not stick");
+        return fail("the user opened another tab: the old site's profile must not stick");
+      controller.applyToEngineView(&page);
+      if (controller.nativeDspParamsForTest().enabled) return fail("back on the page: its profile applies before it sounds");
+      other.setAudible(true);
+      controller.applyToEngineView(&page);
+      if (!controller.nativeDspParamsForTest().enabled) return fail("the tab that is heard decides, not the one in front");
+      controller.unregisterEngineView(&other);
       controller.unregisterEngineView(&page);
+      if (!controller.nativeDspParamsForTest().enabled) return fail("a closed page leaves no profile behind");
     }
     bridge.shutdown();
   }
@@ -1761,7 +1773,15 @@ int main(int argc, char *argv[]) {
       if (!ytParams.enabled || ytParams.nightEnabled) return fail("native: night mode follows the general setting");
       controller.setNightEnabled(true);
       ytPage.setAudible(false);
-      if (controller.nativeDspParamsForTest().enabled) return fail("native: nothing audible again bypasses");
+      if (!controller.nativeDspParamsForTest().enabled)
+        return fail("native: the next video on a listed site is processed from its first moment");
+      controller.registerEngineView(&unlistedPage, unlistedUrl);
+      controller.applyToEngineView(&unlistedPage);
+      if (controller.nativeDspParamsForTest().enabled) return fail("native: an unlisted tab in front bypasses");
+      controller.applyToEngineView(&ytPage);
+      if (!controller.nativeDspParamsForTest().enabled)
+        return fail("native: a listed tab in front is processed from its first sound");
+      controller.unregisterEngineView(&unlistedPage);
       controller.unregisterEngineView(&ytPage);
 
       FakeAudiblePage customPage(customUrl);
@@ -1781,6 +1801,10 @@ int main(int argc, char *argv[]) {
       controller.registerEngineView(&playerPage, localPlayerUrl);
       playerPage.setAudible(true);
       if (!controller.nativeDspParamsForTest().enabled) return fail("native: the local player keeps its effects");
+      // Since 9.1.3 the player waited here for a report no page sends any
+      // more, and stayed silent.
+      if (playerPage.property("dalinira-audio-graph-active").toBool() || !controller.localPlaybackReady(&playerPage))
+        return fail("native: the local player may start at once");
       playerPage.setAudible(false);
       controller.unregisterEngineView(&playerPage);
 
@@ -1806,6 +1830,17 @@ int main(int argc, char *argv[]) {
       if (!restored.audioConfiguration(false, localPlayerUrl, &playerPage).value(QStringLiteral("enabled")).toBool())
         return fail("in-page: the local player keeps its effects");
       if (enabledFor(restored, localPlayerUrl)) return fail("in-page: an unmarked loopback page bypasses");
+      restored.registerEngineView(&playerPage, localPlayerUrl);
+      const int asked = playerPage.audioOperations;
+      if (restored.localPlaybackReady(&playerPage) || playerPage.audioOperations == asked)
+        return fail("in-page: the player waits for its effects, and asks for them");
+      playerPage.setProperty("dalinira-audio-graph-active", true);
+      if (!restored.localPlaybackReady(&playerPage)) return fail("in-page: ready once the page reports its effects");
+      playerPage.setProperty("dalinira-audio-graph-active", false);
+      restored.setEnabled(false);
+      if (!restored.localPlaybackReady(&playerPage)) return fail("effects off: nothing to wait for");
+      restored.setEnabled(true);
+      restored.unregisterEngineView(&playerPage);
       wlToggle->click();
       if (restored.siteWhitelistMode()) return fail("the toggle switches the mode off");
       if (!enabledFor(restored, unlistedUrl)) return fail("with the mode off again an unlisted site is processed");

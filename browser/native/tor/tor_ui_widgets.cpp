@@ -155,8 +155,20 @@ void TorControlPopup::setupUi() {
   alertLayout->setContentsMargins(10, 8, 10, 8);
   alertLabel_ = new QLabel(alertCard_);
   alertLabel_->setWordWrap(true);
-  alertLabel_->setStyleSheet(QStringLiteral("font-size: 11.5px; color: #fca5a5;"));
+  alertLabel_->setStyleSheet(QStringLiteral("font-size: 12.5px; font-weight: 600; color: %1;")
+                                 .arg(isLightPalette() ? QStringLiteral("#b91c1c") : QStringLiteral("#fca5a5")));
   alertLayout->addWidget(alertLabel_);
+  retryButton_ = new QPushButton(I18n::text(QStringLiteral("tor.retry")), alertCard_);
+  retryButton_->setObjectName(QStringLiteral("torRetryButton"));
+  retryButton_->setCursor(Qt::PointingHandCursor);
+  connect(retryButton_, &QPushButton::clicked, this, &TorControlPopup::onRetryClicked);
+  alertLayout->addWidget(retryButton_, 0, Qt::AlignLeft);
+  // The technical reason, for a bug report.
+  alertDetailLabel_ = new QLabel(alertCard_);
+  alertDetailLabel_->setTextFormat(Qt::PlainText);
+  alertDetailLabel_->setWordWrap(true);
+  alertDetailLabel_->setStyleSheet(QStringLiteral("font-size: 10.5px; color: #94a3b8;"));
+  alertLayout->addWidget(alertDetailLabel_);
   alertCard_->hide();
   root->addWidget(alertCard_);
 
@@ -241,8 +253,9 @@ void TorControlPopup::refreshState() {
   } else {
     const QString summary = service_ ? service_->bootstrapSummary() : QString();
     bootstrapSummaryLabel_->setText(
-        summary.isEmpty() ? I18n::text(QStringLiteral("tor.bootstrap_progress")).arg(pct)
-                          : QStringLiteral("%1% — %2").arg(pct).arg(summary));
+        service_ && service_->isRetrying() ? I18n::text(QStringLiteral("tor.retrying")).arg(pct)
+        : summary.isEmpty() ? I18n::text(QStringLiteral("tor.bootstrap_progress")).arg(pct)
+                            : QStringLiteral("%1% — %2").arg(pct).arg(summary));
   }
 
   newIdentityButton_->setEnabled(connected);
@@ -260,7 +273,7 @@ void TorControlPopup::refreshState() {
   }
 
   const bool alertWasVisible = !alertCard_->isHidden();
-  const QString previousAlertText = alertLabel_->text();
+  const QString previousAlertText = alertLabel_->text() + alertDetailLabel_->text();
   const QString failReason = service_ ? service_->failClosedReason() : QString();
   const QString err = service_ ? service_->lastError() : QString();
   // On X11/XWayland Tor can never start: say so up front and disable the
@@ -269,26 +282,49 @@ void TorControlPopup::refreshState() {
   enableToggle_->setEnabled(unavailable.isEmpty() || (service_ && service_->isEnabled()));
   if (!unavailable.isEmpty() && st != TorSessionState::Connected) {
     alertLabel_->setText(unavailable);
+    alertDetailLabel_->hide();
+    retryButton_->hide();
     alertCard_->show();
   } else if (st == TorSessionState::Failed || !failReason.isEmpty() || !err.isEmpty()) {
     const QString msg = !failReason.isEmpty() ? failReason : err;
-    alertLabel_->setText(I18n::text(QStringLiteral("tor.alert_fail_closed")).arg(msg));
+    alertLabel_->setText(I18n::text(service_ && service_->failedOnSlowNetwork()
+                                        ? QStringLiteral("tor.alert_slow_network")
+                                        : QStringLiteral("tor.alert_fail_closed")));
+    alertDetailLabel_->setText(msg);
+    alertDetailLabel_->setVisible(!msg.isEmpty());
+    retryButton_->setVisible(service_ && (st == TorSessionState::Failed || st == TorSessionState::Disabled));
     alertCard_->show();
   } else {
     alertLabel_->clear();
+    alertDetailLabel_->clear();
     alertCard_->hide();
   }
   const bool alertNowVisible = !alertCard_->isHidden();
   // Keep popup geometry completely stationary across 0..100% bootstrap updates;
   // only adjust height when an error/fail-closed alert appears, changes, or clears.
-  if (alertNowVisible != alertWasVisible || (alertNowVisible && alertLabel_->text() != previousAlertText)) {
+  if (alertNowVisible != alertWasVisible || (alertNowVisible && alertLabel_->text() + alertDetailLabel_->text() != previousAlertText)) {
     if (layout()) layout()->activate();
-    const int targetHeight = std::max(kTorPopupBaseHeight, sizeHint().height());
+    const int targetHeight = contentHeight();
     if (height() != targetHeight) resize(kTorPopupWidth, targetHeight);
   }
 }
 
+int TorControlPopup::contentHeight() const {
+  // A label just shown or changed is measured with its own style, not the cached size.
+  for (QWidget *widget : std::initializer_list<QWidget *>{alertLabel_, retryButton_, alertDetailLabel_,
+                                                          anonymityNoticeLabel_, alertCard_}) {
+    widget->ensurePolished();
+    widget->updateGeometry();
+  }
+  alertCard_->layout()->invalidate();
+  layout()->invalidate();
+  const int wanted = layout()->hasHeightForWidth() ? layout()->totalHeightForWidth(kTorPopupWidth)
+                                                   : sizeHint().height();
+  return std::max(kTorPopupBaseHeight, wanted);
+}
+
 void TorControlPopup::retranslateUi() {
+  if (retryButton_) retryButton_->setText(I18n::text(QStringLiteral("tor.retry")));
   if (titleLabel_) titleLabel_->setText(I18n::text(QStringLiteral("tor.network_title")));
   if (toggleLabel_) toggleLabel_->setText(I18n::text(QStringLiteral("tor.enable_mode")));
   if (newIdentityButton_) newIdentityButton_->setText(I18n::text(QStringLiteral("tor.new_identity")));
@@ -309,6 +345,13 @@ void TorControlPopup::onToggleClicked(bool checked) {
     autoOpenTorTabOnConnect_ = false;
     service_->disableTor();
   }
+  refreshState();
+}
+
+void TorControlPopup::onRetryClicked() {
+  if (!service_) return;
+  autoOpenTorTabOnConnect_ = true;
+  if (!service_->retryTor()) autoOpenTorTabOnConnect_ = false;
   refreshState();
 }
 
@@ -398,10 +441,15 @@ void TorToolbarButton::togglePopup() {
     hidePopup();
     return;
   }
+  openPopupUnder(this);
+}
+
+void TorToolbarButton::openPopupUnder(QWidget *anchor) {
+  if (!popup_ || !anchor) return;
   popup_->refreshState();
-  popup_->resize(kTorPopupWidth, std::max(kTorPopupBaseHeight, popup_->sizeHint().height()));
-  QPoint below = mapToGlobal(QPoint(width() - popup_->width(), height() + 6));
-  if (const QScreen *s = screen()) {
+  popup_->resize(kTorPopupWidth, popup_->contentHeight());
+  QPoint below = anchor->mapToGlobal(QPoint(anchor->width() - popup_->width(), anchor->height() + 6));
+  if (const QScreen *s = anchor->screen()) {
     // Qt::Popup was clamped by BrowserWindow's popup filter; this window type is not.
     const QRect available = s->availableGeometry();
     below.setX(std::clamp(below.x(), available.left(),
@@ -433,7 +481,7 @@ bool TorToolbarButton::eventFilter(QObject *watched, QEvent *event) {
       // on this button is left to togglePopup().
       const QPoint global = static_cast<QMouseEvent *>(event)->globalPosition().toPoint();
       const bool inPopup = popup_->frameGeometry().contains(global);
-      const bool onButton = QRect(mapToGlobal(QPoint(0, 0)), size()).contains(global);
+      const bool onButton = isVisible() && QRect(mapToGlobal(QPoint(0, 0)), size()).contains(global);
       if (!inPopup && !onButton) hidePopup();
       break;
     }

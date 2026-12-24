@@ -618,7 +618,7 @@ const DngTabs = (() => {
         load_url: ["tabId", "url", "documentId", "discard"], back: ["tabId", "documentId", "discard"], forward: ["tabId", "documentId", "discard"],
         reload: ["tabId", "documentId", "discard"], stop: ["tabId"], list_tabs: [], shutdown: msg.protocol === 3 ? ["discard", "documents"] : [],
         ...(msg.protocol === 3 ? { recover_tab: ["tabId"], cancel_request: ["targetRequestId"], set_shortcuts: ["shortcuts"],
-          extension_action_click: ["tabId", "extensionId", "kind"], extension_action_dismiss: ["tabId", "extensionId"], extension_update_install: ["id"],
+          extension_action_click: ["tabId", "extensionId", "kind", "topInset"], extension_action_dismiss: ["tabId", "extensionId"], extension_update_install: ["id"],
           extension_manage_ubo: ["operation"], extensions_list: [], extension_manage: ["id", "operation"],
           extension_install_prepare: ["file"], extension_install_commit: ["installId", "accept", "allowPrivate"],
           extension_install_answer: ["installRequestId", "accept", "allowPrivate"], extension_policy: ["mode", "autoUpdate"],
@@ -936,7 +936,10 @@ const DngTabs = (() => {
           const action = "extensionId" in msg ? actions.get(msg.extensionId)
             : actions.size === 1 ? actions.values().next().value : null;
           if (!action || !isActive(t)) throw new Error("extension-action-unavailable");
-          action.click(t);
+          // topInset: rows of the page area the window covers (its top bar).
+          if ("topInset" in msg && (!Number.isInteger(msg.topInset) || msg.topInset < 0 || msg.topInset > 400))
+            throw new Error("invalid-argument");
+          action.click(t, msg.topInset || 0);
           break;
         }
         case "extension_menu_click":

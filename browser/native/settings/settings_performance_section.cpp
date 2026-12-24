@@ -337,18 +337,24 @@ QWidget *SettingsPage::createPerformanceSection() {
   auto *obstacleLabel = new QLabel(sleepingRow);
   obstacleLabel->setObjectName(QStringLiteral("settings-sleep-obstacles-label"));
   obstacleLabel->setWordWrap(true);
+  auto *waitingLabel = new QLabel(sleepingRow);
+  waitingLabel->setObjectName(QStringLiteral("settings-waiting-tabs-label"));
+  waitingLabel->setWordWrap(true);
   if (auto *rules = sleepingRow->findChild<QLabel *>(QStringLiteral("settings-row-description")))
     if (auto *lines = qobject_cast<QVBoxLayout *>(rules->parentWidget()->layout())) {
       lines->insertWidget(1, sleepingLabel);
-      lines->insertWidget(2, obstacleLabel);
+      lines->insertWidget(2, waitingLabel);
+      lines->insertWidget(3, obstacleLabel);
     }
-  const auto updateSleeping = [sleepingLabel, obstacleLabel, perfManager] {
+  const auto updateSleeping = [sleepingLabel, waitingLabel, obstacleLabel, perfManager] {
     const auto summary = perfManager ? perfManager->sleepSummary() : dalinira::SleepSummary{};
     sleepingLabel->setText(
         summary.light && summary.full ? I18n::text(QStringLiteral("settings.performance.sleeping_both")).arg(summary.light).arg(summary.full)
         : summary.light ? I18n::text(QStringLiteral("settings.performance.sleeping_light")).arg(summary.light)
         : summary.full  ? I18n::text(QStringLiteral("settings.performance.sleeping_full")).arg(summary.full)
                         : I18n::text(QStringLiteral("settings.performance.no_sleeping_tabs")));
+    waitingLabel->setText(summary.waiting ? I18n::text(QStringLiteral("settings.performance.waiting_tabs")).arg(summary.waiting) : QString());
+    waitingLabel->setVisible(summary.waiting > 0);
     const auto reason = [](dalinira::SleepObstacle obstacle) {
       switch (obstacle) {
         case dalinira::SleepObstacle::Media: return I18n::text(QStringLiteral("settings.performance.awake_media"));

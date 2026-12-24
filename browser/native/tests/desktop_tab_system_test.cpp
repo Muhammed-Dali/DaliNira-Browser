@@ -54,6 +54,8 @@ static void testTabAppearanceAndPersistence() {
          QStringLiteral("chrome_curved"));
   assert(tabStylePreferenceValue(TabStyle::FloatingPill) ==
          QStringLiteral("floating_pill"));
+  assert(tabStyleFromPreference(QStringLiteral("square")) == TabStyle::Square);
+  assert(tabStylePreferenceValue(TabStyle::Square) == QStringLiteral("square"));
 
   const auto &chrome = tabAppearance(TabStyle::ChromeCurved);
   const auto &pill = tabAppearance(TabStyle::FloatingPill);

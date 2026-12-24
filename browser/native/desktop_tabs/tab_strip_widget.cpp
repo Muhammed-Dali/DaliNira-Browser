@@ -5,6 +5,7 @@
 #include "tab_drag_controller.h"
 #include "window_drag_geometry.h"
 #include "core/engine_ui_profile.h"
+#include "layout/auto_hide.h"
 
 #include <QApplication>
 #include <QContextMenuEvent>
@@ -1354,7 +1355,7 @@ void TabStripWidget::mouseMoveEvent(QMouseEvent *event) {
       // xdg_toplevel.move), so it owns edge snapping, tiling, maximize at the
       // top edge, restoring a dragged maximized window and moves between
       // monitors, as with any other window.
-      if (top->windowHandle() && top->windowHandle()->startSystemMove()) {
+      if (dalinira::layout::startWindowMove(top)) {
         event->accept();
         return;
       }

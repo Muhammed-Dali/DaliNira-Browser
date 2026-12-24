@@ -474,6 +474,7 @@
  if(typeof ResizeObserver==='function'){const watch=new ResizeObserver(()=>fitCornerClock());watch.observe(document.documentElement);if($('clock-widget'))watch.observe($('clock-widget'));}
  function render(s){
   state=s;const v=s.visual;
+  document.documentElement.dataset.simple=String(s.simple===true);
   if(pendingShortcut&&s.items.some(item=>item.name===pendingShortcut.name&&new URL(item.url).href===pendingShortcut.url)){pendingShortcut=null;$('shortcut-overlay').hidden=true;}
   $('query').placeholder=s.placeholder;
   if($('engine'))$('engine').value=s.providerId;

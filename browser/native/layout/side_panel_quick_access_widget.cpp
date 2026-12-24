@@ -1,5 +1,6 @@
 #include "side_panel_quick_access_widget.h"
 #include "core/browser_ui_metrics.h"
+#include "desktop_tabs/tab_appearance.h"
 #include "i18n/i18n.h"
 #include "i18n/language_manager.h"
 #include <QApplication>
@@ -40,13 +41,18 @@ SidePanelQuickAccessWidget::SidePanelQuickAccessWidget(QWidget *parent) : QWidge
   };
   connect(&dalinira::i18n::LanguageManager::instance(), &dalinira::i18n::LanguageManager::languageChanged, this, translate);
   translate();
+  refreshAppearance();
+  hide();
+}
+
+void SidePanelQuickAccessWidget::refreshAppearance() {
   setStyleSheet(QStringLiteral(
       "QWidget#sidePanelQuickAccessRows { background:transparent; }"
       "QToolButton#sidePanelQuickAccessButton { padding:0; border:1px solid rgba(125,155,185,0.18);"
       "border-radius:8px; background:rgba(125,155,185,0.08); color:palette(window-text); }"
       "QToolButton#sidePanelQuickAccessButton:hover { background:rgba(125,155,185,0.18); }"
-      "QToolButton#sidePanelQuickAccessButton:checked { background:rgba(80,150,200,0.26); border-color:rgba(90,160,210,0.45); }"));
-  hide();
+      "QToolButton#sidePanelQuickAccessButton:checked { background:rgba(80,150,200,0.26); border-color:rgba(90,160,210,0.45); }") +
+      (desktop_tabs::squareTabsChosen() ? QStringLiteral("QToolButton#sidePanelQuickAccessButton { border-radius:0; }") : QString()));
 }
 
 QToolButton *SidePanelQuickAccessWidget::createButton(const QString &key) {

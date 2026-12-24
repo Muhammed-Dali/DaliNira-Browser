@@ -1,4 +1,5 @@
 #include "tor/tor_browser_service.h"
+#include "tor/tor_directory_cache.h"
 #include "tor/tor_gecko_profile.h"
 #include "tor/torrc_writer.h"
 #include "i18n/i18n.h"
@@ -107,6 +108,12 @@ bool TorBrowserService::enableTor(QString *error) {
   return enableTor(opts, error);
 }
 
+bool TorBrowserService::retryTor(QString *error) {
+  if (!lastOptions_) return enableTor(error);
+  const EnableOptions options = *lastOptions_;
+  return enableTor(options, error);
+}
+
 bool TorBrowserService::enableTor(const EnableOptions &options, QString *error) {
   const TorSessionState cur = state();
   if (cur == TorSessionState::Starting || cur == TorSessionState::Bootstrapping ||
@@ -116,6 +123,7 @@ bool TorBrowserService::enableTor(const EnableOptions &options, QString *error) 
 
   lastError_.clear();
   failClosedReason_.clear();
+  lastOptions_ = options;
 
   // 0. Tor tabs need Qt on native Wayland; refuse before any Tor process runs.
   if (!torTabsUnavailableReason_.isEmpty()) {
@@ -206,6 +214,9 @@ bool TorBrowserService::enableTor(const EnableOptions &options, QString *error) 
     }
   }
 
+  // The relay lists of an earlier connection in this browser run.
+  TorDirectoryCache::restore(torDataDir);
+
   TorSessionManager::Config smCfg;
   smCfg.processConfig.torBinaryPath = lastBinaryResolution_.binaryPath;
   smCfg.processConfig.officialBundleDirectory = lastBinaryResolution_.officialBundleDirectory;
@@ -215,6 +226,10 @@ bool TorBrowserService::enableTor(const EnableOptions &options, QString *error) 
   smCfg.processConfig.allowTestEnv = options.allowTestEnv;
   smCfg.processConfig.testEnvironment = options.testEnvironment;
   smCfg.isolationProbe = options.isolationProbe;
+  if (options.allowTestEnv && options.testStallTimeoutMs > 0) {
+    smCfg.bootstrapStallTimeoutMs = options.testStallTimeoutMs;
+    smCfg.trafficPollMs = 100;
+  }
 
   QString enableErr;
   if (!controller_.sessionManager()->enable(smCfg, &enableErr)) {
@@ -314,6 +329,7 @@ void TorBrowserService::cleanupEphemeralRoot() {
   if (::lstat(QFile::encodeName(root).constData(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid()) {
     return;
   }
+  if (!controller_.sessionManager()->torPid()) TorDirectoryCache::remember(root + QStringLiteral("/tor-data"));
   if (wipeWholeRoot) {
     QDir(root).removeRecursively();
   } else {

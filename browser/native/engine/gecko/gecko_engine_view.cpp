@@ -963,7 +963,9 @@ void GeckoEngineView::bind(GeckoSessionView *view) {
   publishNewTab();
 }
 
-void GeckoEngineView::clickExtensionAction(const QString &extensionId) {
+bool GeckoEngineView::isExtensionPopupOpen() const { return view_ && view_->hasOpenActionPopup(); }
+
+void GeckoEngineView::clickExtensionAction(const QString &extensionId, int topInset) {
   const QJsonObject action = extensionAction(extensionId);
   if (!view_ || !engineActive_ || extensionId.isEmpty() || !action.value(QStringLiteral("enabled")).toBool()) return;
   if (hasFocus()) {
@@ -972,7 +974,7 @@ void GeckoEngineView::clickExtensionAction(const QString &extensionId) {
     setFocus(Qt::PopupFocusReason);
   }
   backend_->session()->clickExtensionAction(view_->tabId(), extensionId,
-                                            action.value(QStringLiteral("kind")) == QLatin1String("page"));
+                                            action.value(QStringLiteral("kind")) == QLatin1String("page"), topInset);
 }
 
 void GeckoEngineView::run(Command command) {

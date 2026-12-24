@@ -192,7 +192,7 @@ class BrowserSidePanel : public QWidget {
   void newTabContextMenuRequested(QPoint globalPosition);
   void bookmarksRequested();
   void quickAccessActivated(const QUrl &url);
-  void bookmarkActivated(const QUrl &url, bool newTab);
+  void bookmarkActivated(const QUrl &url, Qt::KeyboardModifiers modifiers, bool middleButton);
   void quickAccessRemoveRequested(const QUrl &url);
   void quickAccessMenuAboutToShow(const QUrl &url, QMenu *menu);
   void historyRequested();

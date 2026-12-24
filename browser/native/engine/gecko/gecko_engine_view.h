@@ -137,7 +137,9 @@ class GeckoEngineView : public EngineView {
   QHash<QString, QJsonObject> extensionActions() const { return mergeExtensionActions(extensionActions_, pageActions_); }
   QJsonObject extensionAction(const QString &extensionId) const { return extensionActions().value(extensionId); }
   // Clicks that extension's toolbar action (opens its popup) on this page.
-  void clickExtensionAction(const QString &extensionId);
+  // topInset: rows at the top of the page the window covers.
+  void clickExtensionAction(const QString &extensionId, int topInset = 0);
+  bool isExtensionPopupOpen() const;
   // The items extensions added to the context menu opening now
   // ({menuId, groups}; GeckoIpcServer::isValidExtensionMenu), while its
   // document is current; empty otherwise.

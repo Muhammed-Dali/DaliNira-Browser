@@ -249,6 +249,11 @@ const DngPageTools = (() => {
     "privacy.baselineFingerprintingProtection": v => typeof v === "boolean",
     "privacy.resistFingerprinting": v => typeof v === "boolean",
     "privacy.resistFingerprinting.letterboxing": v => typeof v === "boolean",
+    // The texts of the start-up wait for the ad blocker (blocker-wait.js).
+    "dalinira.blockerwait.title": v => typeof v === "string" && v.length <= 160,
+    "dalinira.blockerwait.detail": v => typeof v === "string" && v.length <= 320,
+    "dalinira.blockerwait.light": v => typeof v === "boolean",
+    "dalinira.blockerwait.open": v => typeof v === "string" && v.length <= 80,
     // "Open PDFs in DaliNira" (pdfviewer.js); never in Tor mode.
     "pdfjs.disabled": v => typeof v === "boolean",
   });

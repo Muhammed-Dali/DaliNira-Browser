@@ -347,6 +347,16 @@ function ipcReportState(state, tab = DngTabs.tabForBrowser(gBrowser)) {
   if (!tab) return;
   const bc = tab.browser?.browsingContext;
   const mc = bc?.mediaController;
+  // Sound that starts or stops is reported at once, not at the next poll: the
+  // sound effects follow the page that is heard.
+  if (mc && tab.soundSource !== mc) {
+    tab.soundSource = mc;
+    const changed = () => {
+      if (tab.soundSource === mc && DngTabs.tabs.get(tab.id) === tab) ipcReportState(pageState(tab.browser), tab);
+    };
+    mc.addEventListener("audiblechange", changed);
+    mc.addEventListener("playbackstatechange", changed);
+  }
   const report = {
     url: state.uri?.slice(0, 8192),
     ...DngNewTab.report(tab),
@@ -360,6 +370,8 @@ function ipcReportState(state, tab = DngTabs.tabForBrowser(gBrowser)) {
     mediaPlaying: mc?.isPlaying ?? false,
     mediaAudible: mc?.isAudible ?? false,
     ...DaliNiraTabUse.of(tab),
+    ...(tab.blockerWait && tab.blockerWait === DngTabs.documentId(tab) ? { blockerWait: true } : {}),
+    ...(tab.actionPopup ? { actionPopup: true } : {}),
     progress: tab.progress,
     ...(DngLifecycle.enabled ? { tabLifecycle: DngLifecycle.state(tab),
       lifecycleSerial: tab.lifecycleSerial || 0, presented: DngTabs.isActive(tab) && tab.presented !== false } : {}),

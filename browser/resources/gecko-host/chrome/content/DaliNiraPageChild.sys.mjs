@@ -57,6 +57,9 @@ export class DaliNiraPageChild extends JSWindowActorChild {
     const bootstrap = Services.cpmm.sharedData.get('DaliNiraAudio:' + this.browsingContext.id);
     if (bootstrap?.localMediaUrl === win.location.href &&
         /^http:\/\/127\.0\.0\.1:[0-9]+\/[a-f0-9]{32}\/player$/.test(bootstrap.localMediaUrl)) {
+      // The user opened this file in the browser's own window: it may start
+      // with sound, whatever the autoplay choice for websites is.
+      win.document.notifyUserGestureActivation();
       // Firefox can ignore disablePictureInPicture by preference. Suppress
       // its UA toggle only inside this native-authorized player document.
       const hideToggle = () => {

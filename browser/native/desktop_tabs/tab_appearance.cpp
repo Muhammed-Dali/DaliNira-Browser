@@ -78,6 +78,15 @@ TabAppearance floatingPillAppearance() {
   return result;
 }
 
+// Standard with every corner a right angle, also under the pointer.
+TabAppearance squareAppearance() {
+  TabAppearance result = chromeAppearance();
+  result.topCornerRadius = 0.0;
+  result.bottomCornerRadius = 0.0;
+  result.hoverCornerRadius = 0.0;
+  return result;
+}
+
 } // namespace
 
 TabStyle tabStyleFromPreference(const QString &value) {
@@ -86,6 +95,7 @@ TabStyle tabStyleFromPreference(const QString &value) {
       normalized == QLatin1String("modern_pill")) {
     return TabStyle::FloatingPill;
   }
+  if (normalized == QLatin1String(kSquareTabStyle)) return TabStyle::Square;
   // Standard ("chrome_curved") is the default tab style.
   // Legacy removed styles ("dalinira_signature", "dalinira_connected",
   // "connected", "dalinira_baglantili") and empty/invalid values safely
@@ -97,6 +107,8 @@ QString tabStylePreferenceValue(TabStyle style) {
   switch (style) {
   case TabStyle::FloatingPill:
     return QStringLiteral("floating_pill");
+  case TabStyle::Square:
+    return QLatin1String(kSquareTabStyle);
   case TabStyle::ChromeCurved:
     return QStringLiteral("chrome_curved");
   }
@@ -156,18 +168,22 @@ void clearThemeTabColors() {
 const TabAppearance &tabAppearance(TabStyle style) {
   static const TabAppearance chrome = chromeAppearance();
   static const TabAppearance floatingPill = floatingPillAppearance();
+  static const TabAppearance square = squareAppearance();
   static const TabAppearance lightChrome = lightVariant(chrome, QColor(Qt::transparent), QColor(60, 72, 86, 70), QColor(20, 40, 60, 16));
   static const TabAppearance lightFloatingPill = lightVariant(floatingPill, QColor(24, 115, 209, 70), QColor(60, 72, 86, 60), QColor(20, 40, 60, 16));
+  static const TabAppearance lightSquare = lightVariant(square, lightChrome.outline, lightChrome.separator, lightChrome.hoverFill);
   const TabAppearance *base = &chrome;
   if (tabsUseLightTheme()) {
     switch (style) {
     case TabStyle::FloatingPill: base = &lightFloatingPill; break;
     case TabStyle::ChromeCurved: base = &lightChrome; break;
+    case TabStyle::Square: base = &lightSquare; break;
     }
   } else {
     switch (style) {
     case TabStyle::FloatingPill: base = &floatingPill; break;
     case TabStyle::ChromeCurved: base = &chrome; break;
+    case TabStyle::Square: base = &square; break;
     }
   }
   const auto &ov = customTabColorOverride();

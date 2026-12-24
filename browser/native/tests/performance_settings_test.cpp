@@ -228,6 +228,10 @@ int main(int argc, char **argv) {
   assert(obstacles != nullptr && !obstacles->isVisible());
   assert(page.findChild<QLabel *>(QStringLiteral("settings-sleeping-count-label"))->text() == QStringLiteral("Uyuyan sekme yok"));
 
+  // Restored tabs that were not loaded yet have their own line (tab_archiver_test).
+  auto *waiting = page.findChild<QLabel *>(QStringLiteral("settings-waiting-tabs-label"));
+  assert(waiting != nullptr && waiting->isHidden());
+
   auto *mediaToggle = page.findChild<QCheckBox *>(QStringLiteral("settings-sleep-media-toggle"));
   assert(mediaToggle != nullptr);
   assert(!mediaToggle->isChecked() && !perfManager->sleepMediaTabs());

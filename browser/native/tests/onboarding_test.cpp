@@ -1,3 +1,4 @@
+#include "core/simple_mode.h"
 #include "onboarding/onboarding_manager.h"
 #include "onboarding/onboarding_step.h"
 #include "onboarding/onboarding_view.h"
@@ -692,7 +693,8 @@ static void testRadiosSelectWithoutClick() {
   for (QRadioButton *radio : layout.findChildren<QRadioButton *>()) {
     bool inCard = false;
     for (QWidget *w = radio->parentWidget(); w && w != &layout; w = w->parentWidget())
-      inCard = inCard || w->objectName().endsWith(QLatin1String("LayoutCard"));
+      inCard = inCard || w->objectName().endsWith(QLatin1String("LayoutCard")) ||
+               w->objectName() == QLatin1String("simpleModeRow");  // Full or Simple, not a theme
     if (!inCard) themeRadios.append(radio);
   }
   assert(themeRadios.size() == 3);  // System, Light, Dark
@@ -885,6 +887,21 @@ static void testLayoutStepSelectionAndPreview() {
   step.setSelectedLayoutMode(dalinira::layout::BrowserLayoutMode::RightPanel);
   step.onStepLeaving();
   assert(OnboardingManager::instance().selectedLayout() == QStringLiteral("right_panel"));
+
+  // "Full" (as ever) is chosen at first; "Simple" applies at once, and back.
+  {
+    using dalinira::core::SimpleMode;
+    auto *full = step.findChild<QRadioButton *>(QStringLiteral("fullModeRadio"));
+    auto *simple = step.findChild<QRadioButton *>(QStringLiteral("simpleModeRadio"));
+    assert(full && simple && full->isChecked() && !simple->isChecked() && !SimpleMode::enabled());
+    simple->setChecked(true);
+    assert(SimpleMode::enabled() && !full->isChecked());
+    step.onStepLeaving();
+    step.onStepEntering();
+    assert(SimpleMode::enabled() && simple->isChecked());
+    full->setChecked(true);
+    assert(!SimpleMode::enabled() && !simple->isChecked());
+  }
 
   // Test Arabic translation of layout preview indicators
   dalinira::i18n::LanguageManager::instance().setLanguagePreference(QStringLiteral("ar"));

@@ -5,6 +5,7 @@
 #include "theme_catalog.h"
 #include "core/browser_icons.h"
 #include "core/browser_ui_metrics.h"
+#include "desktop_tabs/tab_appearance.h"
 #include "i18n/i18n.h"
 #include "i18n/language_manager.h"
 
@@ -648,7 +649,9 @@ void BrowserSidePanel::updateStyles() {
       .arg(panelBgCss, borderCss, floatingBorderCss, ink.name(QColor::HexRgb),
            QString::number(Metrics::hoverRadius), QString::number(Metrics::sidePanelButtonSize),
            hoverBg, pressedBg, selectedBg, disabledColor, focusBorder,
-           muted.name(QColor::HexRgb), rowHoverBg));
+           muted.name(QColor::HexRgb), rowHoverBg) +
+      (desktop_tabs::squareTabsChosen() ? QStringLiteral("#sidePanelTabList::item { border-radius:0; }") : QString()));
+  quickAccess_->refreshAppearance();
   backdropCacheKey_.clear();
   updatePinButton();
   for (QToolButton *button : std::as_const(workspaceButtons_)) styleWorkspaceButton(button);

@@ -43,6 +43,7 @@ void BrowserWindow::showFindBar() {
     connect(findBar_, &dalinira::desktop_tabs::FindBarWidget::closeRequested,
             this, &BrowserWindow::hideFindBar);
   }
+  revealTopBar();
   const bool reopening = findBar_->isHidden();
   findBar_->refreshAppearance();
   keepOverlayAboveNativePage(findBar_);
@@ -445,6 +446,7 @@ void BrowserWindow::toggleBrowserFullScreen() {
     if (layoutController_) layoutController_->setFullScreen(false);
     restoreWindowAfterFullScreen();
     updateBookmarkBarVisibility();
+    updateNotesPanel();
     return;
   }
   windowStateBeforeFullScreen_ = windowState();
@@ -452,6 +454,7 @@ void BrowserWindow::toggleBrowserFullScreen() {
   isWebFullScreen_ = true;
   if (topBar_) topBar_->hide();
   if (navBar_) navBar_->hide();
+  updateNotesPanel();
   applyBookmarkBarPresentation();  // isWebFullScreen_: hidden, no floating reveal
   // Fullscreen is never covered: a side panel stays collapsed, no edge reveal.
   if (layoutController_) layoutController_->setFullScreen(true);
@@ -474,6 +477,7 @@ void BrowserWindow::setPageFullScreen(bool on, QWidget *owner) {
       isWebFullScreen_ = true;
       if (topBar_) topBar_->hide();
       if (navBar_) navBar_->hide();
+      updateNotesPanel();
       applyBookmarkBarPresentation();
       if (layoutController_) layoutController_->setFullScreen(true);
       showFullScreen();
@@ -485,6 +489,7 @@ void BrowserWindow::setPageFullScreen(bool on, QWidget *owner) {
       if (navBar_) navBar_->setVisible(!navigationInSidePanel() && !isCompactTopBarActive());
       if (layoutController_) layoutController_->setFullScreen(false);
       updateBookmarkBarVisibility();
+      updateNotesPanel();
       restoreWindowAfterFullScreen();
     }
   }

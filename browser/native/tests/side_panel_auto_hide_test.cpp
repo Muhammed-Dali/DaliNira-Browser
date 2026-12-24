@@ -20,6 +20,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QWindow>
 
 #include <cassert>
 #include <cstdlib>
@@ -332,6 +333,59 @@ void edgeRevealAndHide(BrowserLayoutMode mode) {
   w.point(middle);
   assert(w.state() == SidePanelState::Collapsed);
   std::cout << (left ? "left" : "right") << " edge: reveal over the page, hide after delay, focus kept: ok\n";
+}
+
+// The pointer leaves the window over the panel's own edge, too fast to be seen
+// on the edge band.
+void leavingOverTheEdge(BrowserLayoutMode mode) {
+  Window w;
+  const bool left = mode != BrowserLayoutMode::VerticalTabsRight;
+  w.controller->setAutoHideEnabled(true);
+  w.controller->setLayoutMode(mode, false);
+  w.controller->setNewTabActive(false, false);
+  w.window.activateWindow();
+  w.pageInput->setFocus();
+  wait(40);
+  qint64 stamp = 100000;
+  // Distances from the panel's edge, 8 ms apart; then the pointer is gone and
+  // the last position inside goes stale.
+  const auto leave = [&](std::initializer_list<int> distances) {
+    const auto point = [&](int distance) { return w.bodyPoint(left ? distance : w.body->width() - 1 - distance); };
+    // (Setting the cursor queues a move of its own: delivered before the rest.)
+    QCursor::setPos(point(*(distances.end() - 1)));
+    wait(20);
+    for (int distance : distances) w.controller->updatePanelForPointer(point(distance), stamp += 8);
+    QEvent gone(QEvent::Leave);
+    QApplication::sendEvent(w.window.windowHandle(), &gone);
+    stamp += 1000;
+  };
+#define EXIT_CHECK(condition)                                                                \
+  do {                                                                                       \
+    if (!(condition)) {                                                                      \
+      std::cout << "FAIL line " << __LINE__ << ": " << #condition << std::endl;              \
+      std::_Exit(1);                                                                         \
+    }                                                                                        \
+  } while (false)
+  leave({300, 220, 140, 60});
+  EXIT_CHECK(w.state() == SidePanelState::Revealed);
+  wait(900);
+  EXIT_CHECK(w.state() == SidePanelState::Revealed);
+  wait(kAutoHideExitMs - 900 + 200);
+  EXIT_CHECK(w.state() == SidePanelState::Collapsed);
+  // Back onto the panel: it stays; then the usual rule.
+  leave({300, 220, 140, 60});
+  w.point(left ? 60 : w.body->width() - 61);
+  wait(kAutoHideExitMs + 200);
+  EXIT_CHECK(w.state() == SidePanelState::Revealed);
+  w.point(w.body->width() / 2);
+  EXIT_CHECK(w.state() == SidePanelState::Collapsed);
+  // The opposite edge, and a slow pointer away from the edge: nothing.
+  const int width = w.body->width();
+  leave({width - 300, width - 200, width - 100, width - 20});
+  EXIT_CHECK(w.state() == SidePanelState::Collapsed);
+  leave({64, 63, 62, 61});
+  EXIT_CHECK(w.state() == SidePanelState::Collapsed);
+  std::cout << (left ? "left" : "right") << " edge: leaving the window over it brings the panel: ok\n";
 }
 
 void holds() {
@@ -741,6 +795,8 @@ int main(int argc, char **argv) {
   focusInsidePanel();
   edgeRevealAndHide(BrowserLayoutMode::VerticalTabsLeft);
   edgeRevealAndHide(BrowserLayoutMode::VerticalTabsRight);
+  leavingOverTheEdge(BrowserLayoutMode::VerticalTabsLeft);
+  leavingOverTheEdge(BrowserLayoutMode::VerticalTabsRight);
   holds();
   floatingAndAnimation();
   navigationCollapse();

@@ -57,12 +57,14 @@ class MicrophoneEffectsController final : public QObject {
   void trialChanged(bool active);
 
  private:
+  void applyNoiseSuppression(bool enabled);
   void apply();
   QTimer *trialTimer_ = nullptr;
 
   PipeWireMicrophoneBridge *bridge_ = nullptr;
   bool persistenceEnabled_ = true;
-  bool noiseSuppression_ = false;
+  bool noiseSuppression_ = false;        // in effect now
+  bool storedNoiseSuppression_ = false;  // the user's setting (simple mode leaves it alone)
 };
 
 }  // namespace dalinira::audio

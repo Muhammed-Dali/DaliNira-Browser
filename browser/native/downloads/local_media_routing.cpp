@@ -16,6 +16,18 @@ bool isPlayableMediaMime(const QString &mime, const QString &prefix) {
   return false;
 }
 
+// Matroska and Windows Media files often have a content type that does not say
+// "audio" or "video": then the name decides which of the two.
+QString namedContainer(const QString &mime, const QString &suffix) {
+  if (mime == QLatin1String("application/x-matroska") || mime == QLatin1String("application/matroska"))
+    return suffix.compare(QLatin1String("mka"), Qt::CaseInsensitive) == 0 ? QStringLiteral("audio/x-matroska")
+                                                                          : QStringLiteral("video/x-matroska");
+  if (mime == QLatin1String("application/vnd.ms-asf") || mime == QLatin1String("video/x-ms-asf"))
+    return suffix.compare(QLatin1String("wma"), Qt::CaseInsensitive) == 0 ? QStringLiteral("audio/x-ms-wma")
+                                                                          : QStringLiteral("video/x-ms-wmv");
+  return mime;
+}
+
 }  // namespace
 
 QString LocalMediaRouting::detectedMimeType(const QString &path, const QString &mimeHint) {
@@ -29,7 +41,7 @@ QString LocalMediaRouting::detectedMimeType(const QString &path, const QString &
   QMimeDatabase database;
   const QMimeType content = database.mimeTypeForFile(file, QMimeDatabase::MatchContent);
   if (content.isValid() && content.name() != QLatin1String("application/octet-stream")) {
-    return content.name().toLower();
+    return namedContainer(content.name().toLower(), file.suffix());
   }
   return database.mimeTypeForFile(file, QMimeDatabase::MatchExtension).name().toLower();
 }
@@ -64,4 +76,26 @@ bool LocalMediaRouting::isSafeDownloadedFile(const QString &path, const QString 
   return relative != QLatin1String("..") && !QDir::isAbsolutePath(relative)
       && !relative.startsWith(QStringLiteral("../"))
       && !relative.startsWith(QStringLiteral("..\\"));
+}
+
+std::optional<LocalMediaOpenRequest> LocalMediaRouting::chosenFileRequest(const QString &path) {
+  const QFileInfo file(path);
+  if (!file.isAbsolute() || !file.isFile() || !file.isReadable()) return std::nullopt;
+  const QFileInfo target(file.canonicalFilePath());
+  if (!target.isAbsolute() || !target.isFile()) return std::nullopt;
+  const QMimeType type = QMimeDatabase().mimeTypeForFile(target, QMimeDatabase::MatchContent);
+  const QString mime = namedContainer(type.name().toLower(), target.suffix());
+  // Playlists are lists of other files and addresses, some of them "audio/".
+  if (!type.isValid() || type.inherits(QStringLiteral("text/plain")) || type.inherits(QStringLiteral("application/xml")) ||
+      mime.contains(QLatin1String("url")) || mime.contains(QLatin1String("scpls")) || mime.contains(QLatin1String("asx")))
+    return std::nullopt;
+  LocalMediaOpenRequest request;
+  if (isPlayableMediaMime(mime, QStringLiteral("video/"))) request.playerKind = LocalMediaPlayerKind::Video;
+  else if (isPlayableMediaMime(mime, QStringLiteral("audio/"))) request.playerKind = LocalMediaPlayerKind::Audio;
+  else return std::nullopt;
+  request.path = target.absoluteFilePath();
+  request.allowedRoot = target.absolutePath();
+  request.title = file.completeBaseName();
+  request.mimeType = mime;
+  return request;
 }

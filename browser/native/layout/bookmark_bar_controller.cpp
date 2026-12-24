@@ -1,4 +1,5 @@
 #include "bookmark_bar_controller.h"
+#include "auto_hide.h"
 #include "browser_layout.h"
 
 #include <QApplication>
@@ -346,7 +347,7 @@ QRect BookmarkBarController::floatingRect(bool shown) const {
   // taller and would never be reached.
   const int height = qBound(bar_->minimumHeight(), bar_->sizeHint().height(), qMax(bar_->minimumHeight(), bar_->maximumHeight()));
   const int width = qMax(1, page.width() - kInsetPx * 2);
-  const QRect visible(page.left() + kInsetPx, page.top() + kTopGapPx, width, height);
+  const QRect visible(page.left() + kInsetPx, page.top() + topOverlayHeight_ + kTopGapPx, width, height);
   // Hosted natively it appears in place (no slide), never above its place.
   return shown || nativeHost_ ? visible : visible.translated(0, -(height + kTopGapPx + 2));
 }
@@ -355,6 +356,11 @@ QRect BookmarkBarController::revealBand() const {
   if (!overlayParent_) return {};
   const QWidget *page = pageArea_ && pageArea_->isVisible() ? pageArea_.data() : overlayParent_.data();
   const QRect pageRect(page->mapToGlobal(QPoint(0, 0)), page->size());
+  if (topOverlayHeight_ > 0) {
+    if (!topOverlayShown_) return {};
+    const int bottom = pageRect.top() + topOverlayHeight_;
+    return QRect(QPoint(pageRect.left(), bottom - kRevealNavEdgePx), QPoint(pageRect.right(), bottom + kRevealPageEdgePx - 1));
+  }
   int top = pageRect.top();
   if (dockAfter_ && dockAfter_->isVisible())
     top = dockAfter_->mapToGlobal(QPoint(0, dockAfter_->height())).y() - kRevealNavEdgePx;
@@ -516,7 +522,10 @@ bool BookmarkBarController::eventFilter(QObject *watched, QEvent *event) {
   };
   switch (event->type()) {
     case QEvent::MouseMove:
-      if (belongsToWindow(watched))
+      // Under an auto-hiding top bar the pointer over a Wayland page counts
+      // too: a floating bar that did not notice it leave would keep both open.
+      if (belongsToWindow(watched) ||
+          (topOverlayHeight_ > 0 && isEmbeddedPageWindowOf(overlayParent_, qobject_cast<QWindow *>(watched))))
         updateForPointer(static_cast<QMouseEvent *>(event)->globalPosition().toPoint());
       break;
     case QEvent::Enter:
@@ -594,6 +603,33 @@ void BookmarkBarController::setNativeOverlayHost(QWidget *host) {
     presentation_ = BookmarkBarPresentation::Docked;
     applyPresentation(current);
   }
+}
+
+void BookmarkBarController::setDock(QBoxLayout *layout, QWidget *parent) {
+  if (!layout || !parent || (layout == dockLayout_ && parent == dockParent_)) return;
+  if (docked_ && bar_) {
+    const bool hidden = bar_->isHidden();
+    if (dockLayout_) dockLayout_->removeWidget(bar_);
+    const int after = dockAfter_ ? layout->indexOf(dockAfter_) : -1;
+    layout->insertWidget(after >= 0 ? after + 1 : layout->count(), bar_);
+    bar_->setVisible(!hidden);
+  }
+  dockLayout_ = layout;
+  dockParent_ = parent;
+}
+
+void BookmarkBarController::setTopOverlay(int height, bool shown) {
+  if (topOverlayHeight_ == height && topOverlayShown_ == shown) return;
+  const bool moved = topOverlayHeight_ != height;
+  topOverlayHeight_ = height;
+  topOverlayShown_ = shown;
+  if (!isFloating()) return;
+  // The bar above it went away (a navigation, full screen): so does this one.
+  if (height > 0 && !shown) {
+    revealTimer_->stop();
+    collapse();
+  }
+  if (moved && !slide_) surface()->setGeometry(floatingRect(presentation_ == BookmarkBarPresentation::FloatingRevealed));
 }
 
 bool BookmarkBarController::focusFromKeyboard() {

@@ -1,6 +1,7 @@
 #include "microphone_effects_controller.h"
 
 #include "pipewire_microphone_bridge.h"
+#include "core/simple_mode.h"
 
 #include <QDebug>
 #include <QSettings>
@@ -11,7 +12,12 @@ namespace dalinira::audio {
 MicrophoneEffectsController::MicrophoneEffectsController(PipeWireMicrophoneBridge *bridge, QObject *parent,
                                                          bool persistenceEnabled)
     : QObject(parent), bridge_(bridge), persistenceEnabled_(persistenceEnabled) {
-  if (persistenceEnabled_) noiseSuppression_ = QSettings().value(QLatin1String(kSettingKey), false).toBool();
+  if (persistenceEnabled_) storedNoiseSuppression_ = QSettings().value(QLatin1String(kSettingKey), false).toBool();
+  const auto inEffect = [this] {
+    return core::SimpleMode::effective(QStringLiteral("mic_noise"), storedNoiseSuppression_);
+  };
+  noiseSuppression_ = inEffect();
+  core::SimpleMode::watch(this, {}, [this, inEffect] { applyNoiseSuppression(inEffect()); });
   trialTimer_ = new QTimer(this);
   trialTimer_->setSingleShot(true);
   // Precise: a coarse 10 s timer may run up to 5% long, and the countdown
@@ -39,8 +45,16 @@ MicrophoneEffectsController::MicrophoneEffectsController(PipeWireMicrophoneBridg
 
 void MicrophoneEffectsController::setNoiseSuppression(bool enabled) {
   if (enabled == noiseSuppression_) return;
+  if (!persistenceEnabled_ || !core::SimpleMode::capture(QStringLiteral("mic_noise"), enabled)) {
+    storedNoiseSuppression_ = enabled;
+    if (persistenceEnabled_) QSettings().setValue(QLatin1String(kSettingKey), enabled);
+  }
+  applyNoiseSuppression(enabled);
+}
+
+void MicrophoneEffectsController::applyNoiseSuppression(bool enabled) {
+  if (enabled == noiseSuppression_) return;
   noiseSuppression_ = enabled;
-  if (persistenceEnabled_) QSettings().setValue(QLatin1String(kSettingKey), enabled);
   apply();
   emit noiseSuppressionChanged(enabled);
 }

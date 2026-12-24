@@ -13,6 +13,7 @@
 #include <QAction>
 #include <QDebug>
 #include <QLineEdit>
+#include <QSet>
 #include <QShortcut>
 #include <QToolButton>
 
@@ -46,6 +47,7 @@ void BrowserWindow::setupBrowserShortcuts() {
            setPageFullScreen(false);
          }
          if (layoutController_) layoutController_->revealForKeyboard();
+         revealTopBar();
          omnibox_->setFocus();
          omnibox_->selectAll();
        }},
@@ -135,6 +137,8 @@ void BrowserWindow::setupBrowserShortcuts() {
        }},
       {QStringLiteral("settings.open"), [this] { showSettings(); }},
       {QStringLiteral("dalinira.passwords"), [this] { showPasswords(); }},
+      {QStringLiteral("dalinira.media_player"), [this] { showMediaPlayer(); }},
+      {QStringLiteral("dalinira.notes"), [this] { toggleNotesPanel(); }},
       {QStringLiteral("dalinira.audio_effects"), [this] { showAudioEffects(); }},
   };
 
@@ -190,6 +194,11 @@ void BrowserWindow::updateWorkspaceShortcuts() {
 bool BrowserWindow::triggerBrowserAction(const QString &actionId) {
   const auto handler = browserActions_.value(actionId);
   if (!handler) return false;
+  // These open something at a button of the top bar.
+  static const QSet<QString> anchored{QStringLiteral("tabs.search"), QStringLiteral("tabs.group_new"),
+                                      QStringLiteral("tabs.group_add_tab"), QStringLiteral("downloads.open"),
+                                      QStringLiteral("bookmarks.add_current")};
+  if (anchored.contains(actionId)) revealTopBar();
   handler();
   return true;
 }

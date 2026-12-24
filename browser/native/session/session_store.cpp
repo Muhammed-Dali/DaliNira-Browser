@@ -240,10 +240,9 @@ bool SessionStore::save(const TabManager &tabs, QObject *ownerWindow, const QStr
             tabObj.insert(QStringLiteral("containerId"), container);
           if (!info.workspaceId.isNull()) tabObj.insert(QStringLiteral("workspaceId"), info.workspaceId.toString());
           if (const auto *tiles = bw->tileController())
-            if (const auto group = tiles->groupOf(info.id))
-              if (const auto *g = tiles->group(*group))
-                writeTile(tabObj, g->id, int(g->tabIds.indexOf(info.id)), dalinira::tiling::layoutName(g->layout),
-                          g->ratios, g->activeTabId == info.id);
+            if (const auto *g = tiles->savedGroupOf(info.id))
+              writeTile(tabObj, g->id, int(g->tabIds.indexOf(info.id)), dalinira::tiling::layoutName(g->layout),
+                        g->ratios, g->activeTabId == info.id);
           if (info.groupId.has_value() && !info.groupId->isNull()) {
             tabObj.insert(QStringLiteral("groupId"), info.groupId->toString());
             const auto optGroup = bw->groupForTab(info.id);

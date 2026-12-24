@@ -6,6 +6,7 @@
 
 #include <QCoreApplication>
 #include <QFile>
+#include <QFileInfo>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QRandomGenerator>
@@ -266,6 +267,31 @@ int main(int argc, char *argv[]) {
             sock->write("250 OK\r\n");
           } else if (line == QLatin1String("GETINFO version")) {
             sock->write("250-version=0.4.9.17-fake\r\n250 OK\r\n");
+          } else if (line == QLatin1String("GETINFO traffic/read")) {
+            // "slow": bytes keep coming at 60%; "stall": the network is silent.
+            static qint64 received = 0;
+            if (mode.startsWith(QLatin1String("slow"))) received += 20000;
+            else received += 100;
+            sock->write("250-traffic/read=" + QByteArray::number(received) + "\r\n250 OK\r\n");
+          } else if (line == QLatin1String("GETINFO status/bootstrap-phase") &&
+                     (mode.startsWith(QLatin1String("slow")) || mode.startsWith(QLatin1String("stall")))) {
+            // Like Tor, the first start leaves its lists and its state behind.
+            const QString data = QFileInfo(cfg.controlPath).absolutePath() + QStringLiteral("/../tor-data");
+            const QString consensus = data + QStringLiteral("/cached-microdesc-consensus");
+            const bool kept = QFileInfo::exists(consensus);
+            const bool sameRelays = QFileInfo::exists(data + QStringLiteral("/state"));
+            for (const QString &path : {consensus, data + QStringLiteral("/state")}) {
+              QFile file(path);
+              if (!kept && file.open(QIODevice::WriteOnly)) file.write("list");
+            }
+            sock->write("250-status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=60 TAG=loading_descriptors SUMMARY=\"Loading\"\r\n250 OK\r\n");
+            const int wait = mode == QLatin1String("slow-then-done") ? 1500
+                             : mode == QLatin1String("stall-once") && kept && !sameRelays ? 50 : -1;
+            if (wait >= 0)
+              QTimer::singleShot(wait, sock, [sock] {
+                sock->write("650 STATUS_CLIENT NOTICE BOOTSTRAP PROGRESS=100 TAG=done SUMMARY=\"Done\"\r\n");
+                sock->flush();
+              });
           } else if (line == QLatin1String("GETINFO status/bootstrap-phase")) {
             if (mode == QLatin1String("offline-stay-0") || cfg.disableNetwork) {
               sock->write("250-status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS=0 TAG=starting SUMMARY=\"Starting\"\r\n250 OK\r\n");

@@ -71,7 +71,17 @@ QWidget *GeckoWaylandPresentationAdapter::attach(qint64 pid, const QString &titl
             if (page->hasSurface() && (id == windowId || (!session_->supportsMultiWindow() && id.isEmpty())))
               armSwitchFence();
           });
-  auto checkIdentity = [this, page] {
+  // Two windows are shown without the readiness fence, as nothing would be
+  // sealed for them: a tiled one (its frames carry several documents) and one
+  // whose page waits for the ad blocker (the host's message covers it).
+  const auto updateSealBypass = [this, page, windowId] {
+    if (!session_) return;
+    const bool multi = session_->supportsMultiWindow();
+    const auto *view = session_->view(multi ? session_->activeTabId(windowId_) : session_->activeTabId());
+    page->setSealBypass(session_->isTiled(windowId) || (!multi && session_->isTiled(QString())) ||
+                        (view && view->snapshot().value(QStringLiteral("blockerWait")).toBool()));
+  };
+  auto checkIdentity = [this, page, updateSealBypass] {
     if (!session_ || generation_ != session_->generation()) {
       page->invalidateContent(QStringLiteral("session generation changed"));
       return;
@@ -79,6 +89,7 @@ QWidget *GeckoWaylandPresentationAdapter::attach(qint64 pid, const QString &titl
     const QString tab = session_->supportsMultiWindow() ? session_->activeTabId(windowId_) : session_->activeTabId();
     const auto *view = session_->view(tab);
     const QString document = view ? view->documentId() : QString();
+    updateSealBypass();
     const auto isNewTab = [](const GeckoSessionView *v) {
       return v && (v->url() == QUrl(QStringLiteral("dalinira://newtab/")) ||
                    v->snapshot().value(QStringLiteral("internalPage")).toString() == QLatin1String("newtab"));
@@ -121,16 +132,7 @@ QWidget *GeckoWaylandPresentationAdapter::attach(qint64 pid, const QString &titl
     // loads. Waiting for the load to finish kept slow pages (YouTube) black.
     page->setDocumentSettled(view && !document.isEmpty());
   };
-  // Tab tiling: a tiled window's frames carry several documents and are never
-  // sealed; its page window shows them without the readiness fence.
-  const auto tiledHere = [this, windowId](const QString &id) {
-    return id == windowId || (session_ && !session_->supportsMultiWindow() && id.isEmpty());
-  };
-  page->setSealBypass(session_->isTiled(windowId) ||
-                      (!session_->supportsMultiWindow() && session_->isTiled(QString())));
-  connect(session_, &GeckoSession::tilingChanged, page, [page, tiledHere](const QString &id, bool tiled) {
-    if (tiledHere(id)) page->setSealBypass(tiled);
-  });
+  connect(session_, &GeckoSession::tilingChanged, page, updateSealBypass);
   checkIdentity();
   connect(session_, &GeckoSession::eventReceived, page, checkIdentity);
   // A host that stays silent after a same-document step still gets the
