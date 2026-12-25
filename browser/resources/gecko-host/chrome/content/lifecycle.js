@@ -21,6 +21,9 @@ const DngLifecycle = (() => {
       return { ...live, uri: t.lifecycleSaved.page.uri, title: t.lifecycleSaved.page.title,
         loading: !!t.lifecycleRestoring || !!live.loading };
     }
+    // The page this wake loaded: a restored form in it holds nothing unsaved.
+    t.wokenCleanDocument = t.lifecycleRestoring && t.lifecycleSaved.unsaved === false
+      ? String(t.browser.browsingContext.currentWindowGlobal.innerWindowId) : null;
     t.lifecycleRestoring = false;
     t.lifecycleSaved = null;
     return null;
@@ -204,7 +207,7 @@ const DngLifecycle = (() => {
       const history = SessionHistory.collectFromParent(bc.currentURI.spec, true, bc.sessionHistory);
       if (!history.entries.length || !history.index) throw Error("tab-busy");
       const page = pageState(browser);
-      t.lifecycleSaved = { history, data, page, documentId, key: browser.permanentKey, zoom: bc.fullZoom,
+      t.lifecycleSaved = { history, data, page, documentId, unsaved: forms.value, key: browser.permanentKey, zoom: bc.fullZoom,
         ...(DngKeys.testInput ? { oldContext: bc } : {}) };
       DngNewTab.intent(t, "recover_tab");
       DngCore.endFind(t);

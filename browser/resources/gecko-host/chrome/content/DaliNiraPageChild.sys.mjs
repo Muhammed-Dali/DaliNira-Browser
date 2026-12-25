@@ -180,8 +180,10 @@ export class DaliNiraPageChild extends JSWindowActorChild {
       const principal = win.document.nodePrincipal;
       // The module runs with actor privileges. Apply the content principal's
       // frame access boundary explicitly instead of using privileged access.
+      // Choices are left to DaliNiraTypedTextChild, which knows which of them
+      // the page's own script made.
       const value = checkUnsavedInput(win.document,
-        doc => principal.subsumesConsideringDomain(doc.nodePrincipal));
+        doc => principal.subsumesConsideringDomain(doc.nodePrincipal), false);
       return { documentId, value };
     }
     // Match Chromium/WebKit Find prefill: document selection only. Input and
@@ -373,6 +375,9 @@ export class DaliNiraPageChild extends JSWindowActorChild {
     same.forms[0].reset();
     if (["text", "textarea", "password", "disabled", "hidden"].includes(name))
       doc.getElementById(name).value = "changed";
+    // In a page nobody used, a choice is the script's own: a trusted key first.
+    this.contentWindow.windowUtils.dispatchDOMEventViaPresShellForTesting(doc.body,
+      new this.contentWindow.KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
     if (["checkbox", "radio"].includes(name)) doc.getElementById(name).checked = true;
     if (name === "select") doc.getElementById(name).selectedIndex = 1;
     if (name === "multiple") doc.getElementById(name).options[1].selected = true;

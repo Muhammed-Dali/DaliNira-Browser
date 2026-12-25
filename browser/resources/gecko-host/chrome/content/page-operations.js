@@ -20,23 +20,27 @@ const DngPageOperations = (() => {
         events: { DOMDocElementInserted: {}, resize: { capture: true, mozSystemGroup: true } } },
     });
     // Every document, whatever its address: text can be typed in any frame.
+    // pointerdown and click: only the first action in a document is of interest.
     const capture = { capture: true };
     ChromeUtils.registerWindowActor("DaliNiraTypedText", {
       safeForUntrustedWebProcess: true, allFrames: true, includeChrome: false, messageManagerGroups: ["browsers"],
       child: { esModuleURI: "chrome://dng/content/DaliNiraTypedTextChild.sys.mjs",
-        events: { keydown: capture, beforeinput: capture, input: capture, paste: capture, drop: capture } },
+        events: { keydown: capture, beforeinput: capture, input: capture, paste: capture, drop: capture,
+          pointerdown: capture, click: capture } },
     });
   }
-  // Whether text the user typed is still in the page or one of its frames.
-  // A frame that cannot answer fails the whole question: not known.
-  async function typedTextLeft(top) {
+  // Whether the user's input is still in the page or one of its frames. A
+  // frame that cannot answer fails the whole question: not known.
+  // wokenClean: DaliNira woke this page, and nothing was unsaved in it before.
+  async function inputLeft(top, wokenClean) {
     const frames = top.browsingContext.getAllBrowsingContextsInSubtree().map(bc => bc.currentWindowGlobal);
     const answers = await Promise.all(frames.filter(Boolean).map(frame =>
-      frame.getActor("DaliNiraTypedText").sendQuery("TypedText:Left").catch(error => {
+      frame.getActor("DaliNiraTypedText").sendQuery("TypedText:Left", { wokenClean: wokenClean && frame === top }).catch(error => {
         if (frame.isCurrentGlobal) throw error;
-        return false;  // that document is gone, and its text with it
+        return null;  // that document is gone, and its text with it
       })));
-    return answers.includes(true);
+    return answers.some(answer => answer?.left) ||
+      (answers.some(answer => answer?.used) && answers.some(answer => answer?.ifUsed));
   }
   function configureAudio(t, bootstrap) {
     const { configuration } = ChromeUtils.importESModule("chrome://dng/content/DaliNiraAudio.sys.mjs");
@@ -121,7 +125,8 @@ const DngPageOperations = (() => {
       test ? { documentId: msg.documentId, case: msg.case } : { documentId: msg.documentId, operation: msg.operation,
         ...(translation || audio || reader ? { arguments: msg.arguments } : {}),
         ...(localMediaUrl ? { localMediaUrl } : {}) });
-    if (msg.operation === "unsaved-input" && result?.value === false) result.value = await typedTextLeft(wg);
+    if (msg.operation === "unsaved-input" && result?.value === false)
+      result.value = await inputLeft(wg, t.wokenCleanDocument === msg.documentId);
     if (!current()) throw new Error("stale-document");
     if (test) return { ready: result?.ready === true, opaqueDirty: result?.opaqueDirty === true,
       ...(result?.facts ? { facts: result.facts } : {}) };

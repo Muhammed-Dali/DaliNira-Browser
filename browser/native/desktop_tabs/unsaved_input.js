@@ -1,4 +1,7 @@
-(function (document, canReadFrame = () => true) {
+(function (document, canReadFrame = () => true, countChoices = true) {
+  // countChoices: whether a checkbox, radio button or list that differs from
+  // its default counts. The Gecko host leaves them out here and judges them
+  // itself, as it knows which of them the page's own script made.
   // reCAPTCHA and hCaptcha put their answer in a hidden text area on every page
   // that loads them; nobody typed it.
   const captchaAnswer = (el) =>
@@ -7,6 +10,7 @@
     for (const el of doc.querySelectorAll('input, textarea, select')) {
       if (el.disabled) continue;
       const tag = el.tagName;
+      if (!countChoices && (tag === 'SELECT' || ['checkbox', 'radio'].includes(el.type))) continue;
       if (tag === 'TEXTAREA') {
         if (el.value !== el.defaultValue && !captchaAnswer(el)) return true;
       } else if (tag === 'SELECT') {

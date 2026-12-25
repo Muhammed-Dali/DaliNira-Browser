@@ -1276,6 +1276,10 @@ set(DALINIRA_TEST_LANDLOCK ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/
   add_test(NAME browser-gecko-beforeunload-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_beforeunload_test.mjs)
   set_tests_properties(browser-gecko-beforeunload-unit PROPERTIES LABELS "gecko;unit;security" TIMEOUT 15)
+  # What the user left in a page, and what its script did, before full sleep.
+  add_test(NAME browser-gecko-unsaved-input-unit
+    COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_unsaved_input_test.mjs)
+  set_tests_properties(browser-gecko-unsaved-input-unit PROPERTIES LABELS "gecko;unit" TIMEOUT 15)
   add_test(NAME browser-gecko-audio-boundary-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_audio_boundary_test.mjs)
   add_test(NAME browser-gecko-media-rules-unit
@@ -3793,7 +3797,7 @@ if(NOT DALINIRA_GECKO_TEST_HOOKS)
     browser-gecko-navigation-confirmation-unit browser-gecko-audio-boundary-unit browser-gecko-host-package-no-test-hooks
     browser-gecko-password-policy-unit browser-gecko-password-boundary-unit browser-gecko-login-capture-unit
     browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-media-rules-unit browser-gecko-tab-use-unit browser-gecko-letterbox-unit browser-gecko-tab-url-unit browser-gecko-containers-unit browser-gecko-tiling-unit browser-gecko-blocker-gate-unit browser-gecko-tiling-protocol browser-gecko-late-shutdown browser-gecko-sleeping-tab-switch browser-gecko-automatic-sleep browser-gecko-print-request-protocol browser-gecko-window-print-request browser-gecko-window-close-after-page-gone browser-gecko-window-tiling browser-gecko-window-tiling-ui browser-gecko-host-prefs-unit browser-gecko-pdf-viewer-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
-    browser-gecko-runtime-extraction-unit browser-gecko-low-memory-unit browser-gecko-page-thumbnail-unit
+    browser-gecko-runtime-extraction-unit browser-gecko-low-memory-unit browser-gecko-page-thumbnail-unit browser-gecko-unsaved-input-unit
     browser-gecko-window browser-gecko-web-app-management browser-gecko-web-app-prompt browser-gecko-web-app-identity-protocol
     browser-gecko-web-app-navigation browser-gecko-web-app-navigation-protocol browser-gecko-containers-protocol browser-gecko-window-containers browser-gecko-window-link-clicks browser-gecko-window-media-player browser-gecko-window-simple-notes browser-gecko-local-media-playback browser-gecko-newtab-customize-layout browser-gecko-window-workspaces browser-gecko-window-workspaces-grid browser-gecko-window-workspaces-screenshots
     browser-gecko-settings-offscreen-check browser-gecko-developer-picker-harness-selftest
