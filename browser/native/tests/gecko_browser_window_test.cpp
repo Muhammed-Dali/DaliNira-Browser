@@ -4750,11 +4750,14 @@ int runRealMultiWindow(QApplication &app, GeckoBackend *gecko,
   for (int i = 0; i < 40; ++i)
     QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
   CHECK(a->tabCount() == aBefore && b->tabCount() == bBefore + 1);
-  GeckoEngineView *fromShortcut = current(b);
+  CHECK(current(b) == typing);
+  GeckoEngineView *fromShortcut = geckoView(b, bBefore);
   CHECK(
       fromShortcut &&
       waitUntil([&] { return !fromShortcut->hostTabId().isEmpty(); }, 15000) &&
       session->view(fromShortcut->hostTabId())->windowId() == second);
+  b->switchTab(bBefore);
+  CHECK(selected(b, fromShortcut, second));
   // Its New Tab document replaced the empty one (the baseline below is the
   // committed document).
   CHECK(waitUntil(
@@ -10896,9 +10899,10 @@ int main(int argc, char *argv[]) {
         closeReplies.clear();
         shortcut(tab, QStringLiteral("t"), QStringLiteral("KeyT"));
         CHECK(waitUntil([&] { return window->tabCount() == before + 1; }));
-        auto *created =
-            qobject_cast<GeckoEngineView *>(window->currentEngineView());
+        CHECK(window->currentEngineView() == view);
+        auto *created = geckoView(window, before);
         CHECK(created && created != view);
+        window->switchTab(before);
         CHECK(waitUntil(
             [&] {
               return !created->hostTabId().isEmpty() &&
@@ -11931,22 +11935,27 @@ int main(int argc, char *argv[]) {
   window->switchTab(indexOfHostTab(window, a->hostTabId()));
   CHECK(hostActive(a));
 
-  // Ctrl+T: one new tab, in this window.
+  // Ctrl+T: one more tab each time, in this window; the page stays selected.
   int tabs = window->tabCount();
-  type(QStringLiteral("t"), ctrl);
-  CHECK(waitUntil([&] { return window->tabCount() == tabs + 1; }));
-  settle();
-  CHECK(window->tabCount() == tabs + 1);
-  GeckoEngineView *opened = current();
-  CHECK(opened && opened != a &&
-        waitUntil([&] { return !opened->hostTabId().isEmpty(); }) &&
-        hostActive(opened));
-  // Ctrl+W closes it (and only it).
-  type(QStringLiteral("w"), ctrl);
-  CHECK(waitUntil([&] { return window->tabCount() == tabs; }));
-  settle();
-  CHECK(window->tabCount() == tabs &&
-        indexOfHostTab(window, a->hostTabId()) >= 0);
+  for (int added = 1; added <= 2; ++added) {
+    type(QStringLiteral("t"), ctrl);
+    CHECK(waitUntil([&] { return window->tabCount() == tabs + added; }));
+    settle();
+    CHECK(window->tabCount() == tabs + added && hostActive(a));
+  }
+  // Ctrl+W on each new tab closes it (and only it).
+  for (int added = 2; added >= 1; --added) {
+    window->switchTab(tabs + added - 1);
+    GeckoEngineView *opened = current();
+    CHECK(opened && opened != a &&
+          waitUntil([&] { return !opened->hostTabId().isEmpty(); }) &&
+          hostActive(opened));
+    type(QStringLiteral("w"), ctrl);
+    CHECK(waitUntil([&] { return window->tabCount() == tabs + added - 1; }));
+    settle();
+    CHECK(window->tabCount() == tabs + added - 1 &&
+          indexOfHostTab(window, a->hostTabId()) >= 0);
+  }
   std::cout << "PASS Ctrl+T and Ctrl+W from the page: one action each"
             << std::endl;
 
@@ -12072,6 +12081,8 @@ int main(int argc, char *argv[]) {
   CHECK(waitUntil([&] { return window->tabCount() == tabs + 1; }));
   settle();
   CHECK(window->tabCount() == tabs + 1);
+  CHECK(current() == a);
+  window->switchTab(tabs);
   GeckoEngineView *rebound = current();
   CHECK(rebound && waitUntil([&] { return !rebound->hostTabId().isEmpty(); }) &&
         hostActive(rebound));

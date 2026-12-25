@@ -1113,8 +1113,11 @@ secure_dns_test:
     assert(newTabShortcut != nullptr && locationShortcut != nullptr);
 
     const int before = window.tabCount();
+    auto *const shown = window.currentEngineView();
     Q_EMIT newTabShortcut->activated();
-    assert(window.tabCount() == before + 1);
+    assert(window.tabCount() == before + 1 && window.currentEngineView() == shown);
+    Q_EMIT newTabShortcut->activated();
+    assert(window.tabCount() == before + 2 && window.currentEngineView() == shown);
 
     auto *omnibox = window.findChild<QLineEdit *>(QStringLiteral("omnibox"));
     assert(omnibox != nullptr);
@@ -1122,7 +1125,7 @@ secure_dns_test:
     Q_EMIT locationShortcut->activated();
     assert(omnibox->hasSelectedText());
     assert(omnibox->selectedText() == omnibox->text());
-    std::cout << "     PASS: Ctrl+T creates one tab and Ctrl+L selects the location.\n";
+    std::cout << "     PASS: Ctrl+T adds a tab without switching and Ctrl+L selects the location.\n";
   }
 
   // =========================================================================

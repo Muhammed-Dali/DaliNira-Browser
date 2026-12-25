@@ -525,10 +525,12 @@ int main(int argc, char *argv[]) {
       BrowserWindow *bystander = top == second ? window : second;
       const QString hostWindow = top == second ? secondId : session->primaryWindowId();
       const int tabs = top->tabCount(), others = bystander->tabCount();
+      auto *const shown = top->currentEngineView();
       typeInto(session->activeTabId(hostWindow), QStringLiteral("t"), QStringLiteral("KeyT"));
       CHECK(waitUntil([&] { return top->tabCount() == tabs + 1; }));
       settle();
-      CHECK(top->tabCount() == tabs + 1 && bystander->tabCount() == others);
+      CHECK(top->tabCount() == tabs + 1 && bystander->tabCount() == others && top->currentEngineView() == shown);
+      top->switchTab(tabs);
       auto *opened = qobject_cast<GeckoEngineView *>(top->currentEngineView());
       CHECK(opened && waitUntil([&] { return !opened->hostTabId().isEmpty() && session->activeTabId(hostWindow) == opened->hostTabId(); }));
       CHECK(session->view(opened->hostTabId())->windowId() == hostWindow);
@@ -787,11 +789,13 @@ int main(int argc, char *argv[]) {
   CHECK(waitUntil(pageHasKeyboard, 5000));
   // Ctrl+T from the page: one new tab.
   const int tabs = window->tabCount();
+  auto *const shown = window->currentEngineView();
   type(QStringLiteral("t"), QStringLiteral("KeyT"), {QStringLiteral("Control")});
   CHECK(waitUntil([&] { return window->tabCount() == tabs + 1; }));
   QThread::msleep(300);
   QCoreApplication::processEvents();
-  CHECK(window->tabCount() == tabs + 1);
+  CHECK(window->tabCount() == tabs + 1 && window->currentEngineView() == shown);
+  window->switchTab(tabs);
   auto *opened = qobject_cast<GeckoEngineView *>(window->currentEngineView());
   CHECK(opened && opened != alpha && opened != beta);
   // Ctrl+W from the new tab's page closes it, and only it. On failure the

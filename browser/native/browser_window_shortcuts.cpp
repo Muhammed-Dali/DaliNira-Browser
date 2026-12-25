@@ -52,7 +52,8 @@ void BrowserWindow::setupBrowserShortcuts() {
          omnibox_->selectAll();
        }},
 
-      {QStringLiteral("tabs.new"), [this] { openConfiguredNewTab(); }},
+      // The keyboard adds a tab and stays on the current one.
+      {QStringLiteral("tabs.new"), [this] { openConfiguredNewTab(-1, false); }},
       {QStringLiteral("tabs.close"), [this, currentIndex] {
          const int index = currentIndex();
          if (index >= 0 && index < tabs_.size()) closeTab(index);

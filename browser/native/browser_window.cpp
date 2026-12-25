@@ -2081,9 +2081,10 @@ QUrl BrowserWindow::httpsUpgradeResult(const QList<QUrl> &urls, bool ok) {
   return {};
 }
 
-int BrowserWindow::openConfiguredNewTab(int insertIndex) {
-  if (isActiveTabTor()) return openTorTab();
-  return addNewTab(dalinira::startup::resolveNewTabUrl(QSettings(), isIncognito()), insertIndex);
+int BrowserWindow::openConfiguredNewTab(int insertIndex, bool activate) {
+  if (isActiveTabTor()) return addTorTab(QUrl(), {}, activate);
+  return addNewTab(dalinira::startup::resolveNewTabUrl(QSettings(), isIncognito()), insertIndex,
+                   false, QString{}, activate);
 }
 
 bool BrowserWindow::canOpenInNewTile(const dalinira::engine::EngineView *source) const {

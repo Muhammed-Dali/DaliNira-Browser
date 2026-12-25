@@ -320,8 +320,9 @@ public:
   // "Duplicate": the same address in the same container, right after it.
   int duplicateTab(int index);
   // Opens a new tab using the user's configured New Tab preference
-  // (DaliNira Home, Blank Page, or Custom URL).
-  int openConfiguredNewTab(int insertIndex = -1);
+  // (DaliNira Home, Blank Page, or Custom URL). Without `activate` the current
+  // tab stays selected and keeps the keyboard.
+  int openConfiguredNewTab(int insertIndex = -1, bool activate = true);
   int addInternalTab(QWidget *page, const QString &title, const QIcon &icon,
                      const QString &internalId, int insertIndex = -1);
   // A browser page the user opened from the UI (Settings, Downloads, ...):
