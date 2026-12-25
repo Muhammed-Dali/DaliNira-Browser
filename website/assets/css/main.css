@@ -520,6 +520,11 @@ img, svg {
   flex-direction: column;
 }
 
+/* Thirteen cards: the last one is alone in its row (2 or 3 columns) and fills it. */
+.feature-card:last-child {
+  grid-column: 1 / -1;
+}
+
 .feature-icon-wrapper {
   width: 48px;
   height: 48px;
