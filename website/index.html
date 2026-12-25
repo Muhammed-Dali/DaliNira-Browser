@@ -11,7 +11,7 @@
   <meta name="color-scheme" content="dark light">
 
   <title>DaliNira Browser — Privacy-first browsing for Linux</title>
-  <meta name="description" content="DaliNira Browser is a native Linux desktop browser built on Mozilla Gecko, with bundled uBlock Origin, isolated Tor tabs, installable web apps and Smart Quick Access.">
+  <meta name="description" content="DaliNira Browser is a native Linux desktop browser built on Mozilla Gecko, with split view, side tabs, bundled uBlock Origin, isolated Tor tabs and installable web apps.">
 
   <link rel="canonical" href="https://muhammed-dali.github.io/DaliNira-Browser/">
   <link rel="alternate" hreflang="en" href="https://muhammed-dali.github.io/DaliNira-Browser/">
@@ -22,15 +22,20 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://muhammed-dali.github.io/DaliNira-Browser/">
   <meta property="og:title" content="DaliNira Browser — Privacy-first browsing for Linux">
-  <meta property="og:description" content="A native Qt 6 desktop browser for Linux built on Mozilla Gecko, with bundled uBlock Origin and isolated Tor tabs.">
-  <meta property="og:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/dalinira-new-tab.png">
+  <meta property="og:description" content="A native Linux desktop browser built on Mozilla Gecko, with split view, side tabs, bundled uBlock Origin and isolated Tor tabs.">
+  <meta property="og:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/share-image.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="DaliNira 9.1.5 with side tabs on the left, tab groups, and The Great Wave off Kanagawa open on Wikimedia Commons">
   <meta property="og:site_name" content="DaliNira Browser">
 
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:url" content="https://muhammed-dali.github.io/DaliNira-Browser/">
   <meta name="twitter:title" content="DaliNira Browser — Privacy-first browsing for Linux">
-  <meta name="twitter:description" content="A native Qt 6 desktop browser for Linux built on Mozilla Gecko, with bundled uBlock Origin and isolated Tor tabs.">
-  <meta name="twitter:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/dalinira-new-tab.png">
+  <meta name="twitter:description" content="A native Linux desktop browser built on Mozilla Gecko, with split view, side tabs, bundled uBlock Origin and isolated Tor tabs.">
+  <meta name="twitter:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/share-image.jpg">
+  <meta name="twitter:image:alt" content="DaliNira 9.1.5 with side tabs on the left, tab groups, and The Great Wave off Kanagawa open on Wikimedia Commons">
 
   <link rel="icon" type="image/png" sizes="128x128" href="assets/images/dalinira-logo-128.png">
   <link rel="apple-touch-icon" href="assets/images/dalinira-logo-128.png">
@@ -55,9 +60,9 @@
 
       <nav id="primary-navigation" class="site-nav" aria-label="Main navigation">
         <ul class="nav-links">
+          <li><a href="#screenshots">Screenshots</a></li>
           <li><a href="#features">Features</a></li>
           <li><a href="#engines">Engine</a></li>
-          <li><a href="#screenshots">Screenshots</a></li>
           <li><a href="#privacy">Privacy</a></li>
           <li><a href="#download">Download</a></li>
         </ul>
@@ -98,7 +103,7 @@
           <span class="hero-emphasis">your own.</span>
         </h1>
 
-        <p class="hero-tagline">DaliNira is an open-source Linux browser powered by Mozilla Gecko, with built-in tracker blocking, isolated Tor tabs and installable web apps.</p>
+        <p class="hero-tagline">DaliNira is an open-source Linux browser powered by Mozilla Gecko, with split view, side tabs, built-in ad and tracker blocking, and isolated Tor tabs.</p>
 
         <div class="hero-cta">
           <a href="#download" class="btn btn-primary btn-lg">
@@ -119,150 +124,7 @@
         </div>
 
         <div class="browser-mockup">
-          <img src="assets/images/dalinira-new-tab.png" alt="DaliNira 9.0 New Tab page with the search box, shortcuts, analog clock and toolbar" class="mockup-image" width="1287" height="909" fetchpriority="high">
-        </div>
-      </div>
-    </section>
-
-    <section id="features" class="section">
-      <div class="container">
-        <div class="section-header">
-          <h2 class="section-title">Everything you need in one browser</h2>
-          <p class="section-desc">DaliNira includes the tools many people install as separate extensions, integrated into a native desktop application.</p>
-        </div>
-
-        <div class="features-grid">
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
-            </div>
-            <h3 class="feature-title">Mozilla Gecko</h3>
-            <p class="feature-text">Pages run in a dedicated, sandboxed Gecko host and are accessed through fixed, reviewed actors. DaliNira uses native Wayland when supported by the build and display, with an X11 fallback.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 20 6v5c0 5-3 8-8 10-5-2-8-5-8-10V6Z"/><path d="m8.5 12 2.2 2.2 4.8-5"/></svg>
-            </div>
-            <h3 class="feature-title">Ad and tracker blocking</h3>
-            <p class="feature-text">uBlock Origin is bundled with the Gecko host, and Gecko&#x27;s Enhanced Tracking Protection runs in Strict mode by default. Tracking parameters such as utm_* and fbclid are removed from URLs.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
-            </div>
-            <h3 class="feature-title">Privacy defaults</h3>
-            <p class="feature-text">HTTPS by default, Global Privacy Control, fingerprinting noise and third-party cookie blocking.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 6 6m-7 0 6-6 2-3M2 5h12M7 2h1m14 20-5-10-5 10m2-4h6"/></svg>
-            </div>
-            <h3 class="feature-title">Page translation</h3>
-            <p class="feature-text">Translate pages in place with Google, Google Cloud, DeepL or LibreTranslate. The popup never blocks the page.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
-            </div>
-            <h3 class="feature-title">Tab sleeping</h3>
-            <p class="feature-text">Inactive tabs sleep in two stages to free memory. Tabs with unsaved form input are not released automatically.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M9 9h12"/></svg>
-            </div>
-            <h3 class="feature-title">Side tabs and layouts</h3>
-            <p class="feature-text">Vertical side tabs on the left or right, or a floating sidebar. They stay open on New Tab, slide away on websites and return at the window edge; pin them to keep them open. In English, Turkish, Arabic and French.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
-            </div>
-            <h3 class="feature-title">Downloads and passwords</h3>
-            <p class="feature-text">Segmented parallel downloads with resume, and a password vault encrypted locally with AES-256-GCM.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20M17 5v14M7 9v6M22 8v8M2 11v2"/></svg>
-            </div>
-            <h3 class="feature-title">Audio effects and Pulse</h3>
-            <p class="feature-text">A 32-band and a parametric equalizer, 1,757 AutoEQ headphone presets, night mode and per-site sound profiles for web media, and Pulse song recognition.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
-            </div>
-            <h3 class="feature-title">Keyboard shortcuts</h3>
-            <p class="feature-text">Change browser shortcuts in Settings. Conflicts are detected, defaults can be restored one at a time or all at once, and changes apply immediately.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h10m4 0h2M4 16h2m4 0h10"/><circle cx="16" cy="8" r="2"/><circle cx="8" cy="16" r="2"/></svg>
-            </div>
-            <h3 class="feature-title">Simple mode</h3>
-            <p class="feature-text">One switch turns off the extra features and their buttons, and brings all your settings back when you turn it off. Off by default.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14v12l-6 6H5Z"/><path d="M19 15h-6v6M9 8h6M9 12h4"/></svg>
-            </div>
-            <h3 class="feature-title">Notes</h3>
-            <p class="feature-text">Plain-text notes beside the page, for one site or in general. They stay on your computer, without encryption, and are not saved in private windows or Tor tabs. Off by default.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m10 9 5 3-5 3Z"/></svg>
-            </div>
-            <h3 class="feature-title">Media Player</h3>
-            <p class="feature-text">Play music and videos from your computer and your downloads. Some formats, such as AVI and WMA, need ffmpeg to be installed.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M10 13h4"/></svg>
-            </div>
-            <h3 class="feature-title">Tab archive</h3>
-            <p class="feature-text">Moves tabs you no longer use into a searchable archive, and always asks first. Off by default.</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <section id="engines" class="section">
-      <div class="container">
-        <div class="section-header">
-          <h2 class="section-title">One engine, built for privacy.</h2>
-          <p class="section-desc">The upcoming DaliNira 9.0 release uses Mozilla Gecko as its sole engine. One sandboxed Gecko host replaces the two engines of the 8.0 series.</p>
-        </div>
-
-        <div class="spotlight-wrapper">
-          <div class="spotlight-row">
-            <div class="spotlight-content">
-              <span class="spotlight-pill">Gecko host</span>
-              <h3 class="spotlight-title">A dedicated, sandboxed Gecko host</h3>
-              <p class="spotlight-desc">The Qt interface talks to Gecko over an authenticated local connection. Gecko&#x27;s content sandbox stays on, and the runtime is validated at every start.</p>
-              <ul class="spotlight-bullets">
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>Fixed, reviewed page actors; no arbitrary privileged script evaluation.</span>
-                </li>
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>Native Wayland presentation through DaliNira&#x27;s nested compositor when available. Other builds use X11 or XWayland.</span>
-                </li>
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>Tor tabs run in a separate, jailed Gecko host with a bundled C Tor client. They do not provide Tor Browser-equivalent anonymity.</span>
-                </li>
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>Installable web apps open in their own window, with their own taskbar identity and Smart Quick Access.</span>
-                </li>
-              </ul>
-            </div>
-            <div class="spotlight-preview">
-              <img src="assets/images/dalinira-tor-tab.png" alt="A DaliNira Tor tab connected to the Tor network, with the isolation banner" width="1290" height="914" loading="lazy">
-            </div>
-          </div>
+          <img src="assets/images/browser-window.webp" alt="DaliNira 9.1.5 with side tabs on the left, tab groups, and The Great Wave off Kanagawa open on Wikimedia Commons" class="mockup-image" width="1800" height="1010" fetchpriority="high">
         </div>
       </div>
     </section>
@@ -271,18 +133,222 @@
       <div class="container">
         <div class="section-header">
           <h2 class="section-title">See DaliNira in action</h2>
+          <p class="section-desc">Real screenshots of version 9.1.5.</p>
+        </div>
+
+        <div class="spotlight-wrapper">
+          <div class="spotlight-row wide">
+            <div class="spotlight-content">
+              <span class="spotlight-pill">Split view</span>
+              <h3 class="spotlight-title">Up to four tabs, side by side</h3>
+              <p class="spotlight-desc">Read, compare and write without switching tabs. Tiled tabs share one window, and you can drag the dividers to resize them.</p>
+              <ul class="spotlight-bullets">
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>Right-click a tab and choose Tile, or press Alt+T for a new tiled tab.</span>
+                </li>
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>Open a link beside the page you are reading.</span>
+                </li>
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>Panes you are not using can sleep to save memory; click one to wake it.</span>
+                </li>
+              </ul>
+            </div>
+            <div class="spotlight-preview">
+              <img src="assets/images/split-view.webp" alt="Four tiled tabs in one DaliNira window: two Wikipedia articles, an MDN guide and OpenStreetMap" width="1800" height="1010" loading="lazy">
+            </div>
+          </div>
+
+          <div class="spotlight-row wide reverse">
+            <div class="spotlight-content">
+              <span class="spotlight-pill">Side tabs</span>
+              <h3 class="spotlight-title">Tabs where you want them</h3>
+              <p class="spotlight-desc">Put your tabs on the left, on the right or in a floating panel. Prefer them on top? The classic layout is still there.</p>
+              <ul class="spotlight-bullets">
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>With auto-hide on, the panel leaves websites and slides back at the window edge.</span>
+                </li>
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>Pinned sites sit in a small grid, and tab groups open and close like folders.</span>
+                </li>
+              </ul>
+            </div>
+            <div class="spotlight-preview">
+              <img src="assets/images/side-tabs.webp" alt="DaliNira with side tabs on the right: pinned sites, two tab groups and a Wikipedia article about Mount Fuji" width="1800" height="1010" loading="lazy">
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-title">Add what you need, leave the rest off</h2>
+        </div>
+
+        <div class="features-group">
+          <h3 class="features-heading">New in 9.1.5</h3>
+          <p>Four small additions, to use only if you need them.</p>
+        </div>
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h10m4 0h2M4 16h2m4 0h10"/><circle cx="16" cy="8" r="2"/><circle cx="8" cy="16" r="2"/></svg>
+            </div>
+            <h4 class="feature-title">Simple mode</h4>
+            <p class="feature-text">One switch turns off the extra features and their buttons, and brings all your settings back when you turn it off. Off by default.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m10 9 5 3-5 3Z"/></svg>
+            </div>
+            <h4 class="feature-title">Media Player</h4>
+            <p class="feature-text">Play music and videos from your computer and your downloads. Some formats, such as AVI and WMA, need ffmpeg to be installed.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14v12l-6 6H5Z"/><path d="M19 15h-6v6M9 8h6M9 12h4"/></svg>
+            </div>
+            <h4 class="feature-title">Notes</h4>
+            <p class="feature-text">Plain-text notes beside the page, for one site or in general. They stay on your computer, without encryption, and are not saved in private windows or Tor tabs. Off by default.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M10 13h4"/></svg>
+            </div>
+            <h4 class="feature-title">Tab archive</h4>
+            <p class="feature-text">Moves tabs you no longer use into a searchable archive, and always asks first. Off by default.</p>
+          </article>
+        </div>
+
+        <div class="features-group">
+          <h3 class="features-heading">Also built in</h3>
+        </div>
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 20 6v5c0 5-3 8-8 10-5-2-8-5-8-10V6Z"/><path d="m8.5 12 2.2 2.2 4.8-5"/></svg>
+            </div>
+            <h4 class="feature-title">Ad and tracker blocking</h4>
+            <p class="feature-text">uBlock Origin is bundled with the Gecko host, and Gecko&#x27;s Enhanced Tracking Protection runs in Strict mode by default. Tracking parameters such as utm_* and fbclid are removed from URLs.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+            </div>
+            <h4 class="feature-title">Privacy defaults</h4>
+            <p class="feature-text">HTTPS by default, Global Privacy Control, fingerprinting noise and third-party cookie blocking.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>
+            </div>
+            <h4 class="feature-title">Workspaces and containers</h4>
+            <p class="feature-text">Containers keep two accounts on the same site apart. Workspaces group your tabs, for example Work and Personal. Workspaces are off by default.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+            </div>
+            <h4 class="feature-title">Tab sleeping</h4>
+            <p class="feature-text">Inactive tabs sleep in two stages to free memory. Tabs with unsaved form input are not released automatically.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9m-4 4 3 3"/></svg>
+            </div>
+            <h4 class="feature-title">Password vault</h4>
+            <p class="feature-text">An optional, experimental vault that encrypts your logins on this computer with AES-256-GCM. Nothing is synchronized to a server.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20M17 5v14M7 9v6M22 8v8M2 11v2"/></svg>
+            </div>
+            <h4 class="feature-title">Pulse</h4>
+            <p class="feature-text">Finds the name of the song that is playing. Only an audio fingerprint made on your computer goes to Shazam&#x27;s recognition service, not a recording.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 6 6m-7 0 6-6 2-3M2 5h12M7 2h1m14 20-5-10-5 10m2-4h6"/></svg>
+            </div>
+            <h4 class="feature-title">Page translation</h4>
+            <p class="feature-text">Translate pages in place with Google, Google Cloud, DeepL or LibreTranslate. The popup never blocks the page.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
+            </div>
+            <h4 class="feature-title">Keyboard shortcuts</h4>
+            <p class="feature-text">Change browser shortcuts in Settings. Conflicts are detected, defaults can be restored one at a time or all at once, and changes apply immediately.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="tools" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-title">Tools you would otherwise install</h2>
         </div>
 
         <div class="spotlight-wrapper">
           <div class="spotlight-row">
             <div class="spotlight-content">
-              <span class="spotlight-pill">Smart Quick Access</span>
-              <h3 class="spotlight-title">Your platforms in one window</h3>
-              <p class="spotlight-desc">In an installed web app, a curved shortcut ring on the window edge switches platforms and opens downloads, Pulse, sound effects and settings as panels over the playing page.</p>
+              <span class="spotlight-pill">Sound effects</span>
+              <h3 class="spotlight-title">Tune the sound of the web</h3>
+              <p class="spotlight-desc">A 32-band equalizer, a compressor, night mode and clearer dialogue for music and videos in the browser. Sound effects are off by default.</p>
               <ul class="spotlight-bullets">
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>Platforms keep their own page and history; the media platform you leave is paused.</span>
+                  <span>1,757 AutoEQ headphone presets, including Sony, Sennheiser and AKG.</span>
+                </li>
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>Different sound per site: music, film, speech or off.</span>
+                </li>
+              </ul>
+            </div>
+            <div class="spotlight-preview">
+              <img src="assets/images/sound-effects.webp" alt="Sound effects page with the 32-band equalizer, tone controls and balance" width="1800" height="1010" loading="lazy">
+            </div>
+          </div>
+
+          <div class="spotlight-row reverse">
+            <div class="spotlight-content">
+              <span class="spotlight-pill">Downloads</span>
+              <h3 class="spotlight-title">All downloads in one place</h3>
+              <p class="spotlight-desc">Large files arrive in several parts at once, and stopped downloads can continue where they left off.</p>
+              <ul class="spotlight-bullets">
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>Paste a link, or download the media on the page from supported sites.</span>
+                </li>
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>Active downloads and history on one page.</span>
+                </li>
+              </ul>
+            </div>
+            <div class="spotlight-preview">
+              <img src="assets/images/download-manager.webp" alt="Downloads page with Big Buck Bunny downloading over eight connections and a finished e-book below it" width="1800" height="1010" loading="lazy">
+            </div>
+          </div>
+
+          <div class="spotlight-row">
+            <div class="spotlight-content">
+              <span class="spotlight-pill">Smart Quick Access</span>
+              <h3 class="spotlight-title">Web apps with a shortcut ring</h3>
+              <p class="spotlight-desc">Install a site that supports it and it opens in its own window. A ring at the window edge opens downloads, Pulse, sound effects and more over the page.</p>
+              <ul class="spotlight-bullets">
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>Switch between installed web apps in the same window; the media app you leave is paused.</span>
                 </li>
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
@@ -291,96 +357,41 @@
               </ul>
             </div>
             <div class="spotlight-preview">
-              <img src="assets/images/smart-quick-access-youtube.png" alt="A YouTube web app window with the Smart Quick Access ring open" width="1274" height="847" loading="lazy">
+              <img src="assets/images/quick-access.webp" alt="OpenStreetMap as a web app window with the Smart Quick Access ring open at the right edge" width="1800" height="1010" loading="lazy">
             </div>
           </div>
+        </div>
+      </div>
+    </section>
 
-          <div class="spotlight-row reverse">
-            <div class="spotlight-content">
-              <span class="spotlight-pill">Downloads</span>
-              <h3 class="spotlight-title">All downloads in one place</h3>
-              <p class="spotlight-desc">Segmented parallel downloads with resume and retries, plus media analysis for supported sites.</p>
-              <ul class="spotlight-bullets">
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>Paste a link and analyze it, or download the media on the current page.</span>
-                </li>
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>Active downloads and history on dalinira://downloads.</span>
-                </li>
-              </ul>
-            </div>
-            <div class="spotlight-preview">
-              <img src="assets/images/downloads.png" alt="Downloads page with the link box, active downloads and download history" width="1207" height="839" loading="lazy">
-            </div>
-          </div>
+    <section id="engines" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-title">One engine, built for privacy.</h2>
+          <p class="section-desc">DaliNira runs every page on Mozilla Gecko, the engine Firefox is built on. It is the only engine in the browser.</p>
+        </div>
 
+        <div class="spotlight-wrapper">
           <div class="spotlight-row">
             <div class="spotlight-content">
-              <span class="spotlight-pill">Password vault</span>
-              <h3 class="spotlight-title">Passwords stay on this device</h3>
-              <p class="spotlight-desc">An optional, experimental vault encrypts the logins you approve with AES-256-GCM and a PBKDF2-HMAC-SHA256 key.</p>
-              <ul class="spotlight-bullets">
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>Never synchronized to a server, with no developer back door.</span>
-                </li>
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>Turned on only after you read the notice and agree.</span>
-                </li>
-              </ul>
+              <span class="spotlight-pill">Gecko host</span>
+              <h3 class="spotlight-title">A dedicated, sandboxed Gecko host</h3>
+              <p class="spotlight-desc">The Qt interface talks to Gecko over an authenticated local connection. Gecko&#x27;s content sandbox stays on, and the runtime is validated at every start.</p>
             </div>
-            <div class="spotlight-preview">
-              <img src="assets/images/password-manager.png" alt="Password Manager opt-in screen with the local vault notice" width="1208" height="859" loading="lazy">
-            </div>
-          </div>
-
-          <div class="spotlight-row reverse">
-            <div class="spotlight-content">
-              <span class="spotlight-pill">Audio</span>
-              <h3 class="spotlight-title">Studio tools for web media</h3>
-              <p class="spotlight-desc">Shape web sound with a 32-band and a parametric equalizer, compressor, limiter, night mode, dialogue clarity and quiet-listening compensation, with 1,757 AutoEQ headphone presets.</p>
-              <ul class="spotlight-bullets">
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>Presets for Sony, Sennheiser, Beyerdynamic, AKG, Apple and more.</span>
-                </li>
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>One switch turns sound effects on or off for web media.</span>
-                </li>
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>Per-site sound profiles: music, film, speech or off.</span>
-                </li>
-              </ul>
-            </div>
-            <div class="spotlight-preview">
-              <img src="assets/images/audio-effects.png" alt="Audio Effects page with the 32-band equalizer" width="1207" height="869" loading="lazy">
-            </div>
-          </div>
-
-          <div class="spotlight-row">
-            <div class="spotlight-content">
-              <span class="spotlight-pill">Pulse</span>
-              <h3 class="spotlight-title">Name the song that is playing</h3>
-              <p class="spotlight-desc">Pulse identifies the song playing on your computer. It builds an audio fingerprint locally and sends only that fingerprint to Shazam&#x27;s recognition service.</p>
-              <ul class="spotlight-bullets">
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>System audio, the microphone, or both as the source.</span>
-                </li>
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>A list of the songs Pulse has found.</span>
-                </li>
-              </ul>
-            </div>
-            <div class="spotlight-preview">
-              <img src="assets/images/dalinira-pulse.png" alt="DaliNira Pulse ready to listen, with the audio source selector" width="1210" height="863" loading="lazy">
-            </div>
+            <ul class="spotlight-bullets">
+              <li class="spotlight-bullet">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                <span>Fixed, reviewed page actors; no arbitrary privileged script evaluation.</span>
+              </li>
+              <li class="spotlight-bullet">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                <span>Native Wayland presentation through DaliNira&#x27;s nested compositor when available. Other builds use X11 or XWayland.</span>
+              </li>
+              <li class="spotlight-bullet">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                <span>Tor tabs run in a separate, jailed Gecko host with a bundled C Tor client. They do not provide Tor Browser-equivalent anonymity.</span>
+              </li>
+            </ul>
           </div>
         </div>
       </div>
@@ -423,8 +434,8 @@
             <div class="privacy-item">
               <div class="privacy-item-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg></div>
               <div class="privacy-item-content">
-                <h3>Encrypted password vault</h3>
-                <p>Credentials are encrypted locally with AES-256-GCM and a PBKDF2-HMAC-SHA256 key, and are never synchronized.</p>
+                <h3>Clear about the limits</h3>
+                <p>Notes are saved without encryption, so keep passwords out of them. Tor tabs do not give you the same anonymity as Tor Browser.</p>
               </div>
             </div>
 
@@ -443,11 +454,6 @@
                 <p>The complete source code is public under the GNU General Public License v3.0.</p>
               </div>
             </div>
-          </div>
-
-          <div class="privacy-badge-note">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
-            <span>Pulse sends a locally computed audio fingerprint, not a recording, to Shazam&#x27;s recognition service.</span>
           </div>
         </div>
       </div>
@@ -515,26 +521,26 @@
             </div>
 
             <div class="download-links">
-              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.0/dalinira-browser_9.1.0-1.debian12_amd64.deb" class="btn btn-secondary btn-block" rel="noopener noreferrer">
+              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.5/dalinira-browser_9.1.5-1.debian12_amd64.deb" class="btn btn-secondary btn-block" rel="noopener noreferrer">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
                 <span>Debian 12 — .deb</span>
               </a>
-              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.0/dalinira-browser_9.1.0-1.ubuntu2404_amd64.deb" class="btn btn-secondary btn-block" rel="noopener noreferrer">
+              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.5/dalinira-browser_9.1.5-1.ubuntu2404_amd64.deb" class="btn btn-secondary btn-block" rel="noopener noreferrer">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
                 <span>Ubuntu 24.04 LTS — .deb</span>
               </a>
-              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.0/dalinira-browser-9.1.0-1.fc45.x86_64.rpm" class="btn btn-secondary btn-block" rel="noopener noreferrer">
+              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.5/dalinira-browser-9.1.5-1.fc45.x86_64.rpm" class="btn btn-secondary btn-block" rel="noopener noreferrer">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
                 <span>Fedora — .rpm</span>
               </a>
-              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.0/dalinira-browser-9.1.0-linux-x86_64.tar.zst" class="btn btn-secondary btn-block" rel="noopener noreferrer">
+              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.5/dalinira-browser-9.1.5-linux-x86_64.tar.zst" class="btn btn-secondary btn-block" rel="noopener noreferrer">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
                 <span>Portable archive — .tar.zst</span>
               </a>
             </div>
 
             <div class="download-card-cta">
-              <p class="download-note">Version 9.1.0. <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/latest">All files and SHA-256 sums</a> · <a href="https://github.com/Muhammed-Dali/DaliNira-Browser#installation">Installation guide</a></p>
+              <p class="download-note">Version 9.1.5. <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/latest">All files and SHA-256 sums</a> · <a href="https://github.com/Muhammed-Dali/DaliNira-Browser#installation">Installation guide</a></p>
             </div>
           </div>
 
@@ -591,9 +597,9 @@
         <div class="footer-column">
           <h4>Navigation</h4>
           <ul>
+            <li><a href="#screenshots">Screenshots</a></li>
             <li><a href="#features">Features</a></li>
             <li><a href="#engines">Engine</a></li>
-            <li><a href="#screenshots">Screenshots</a></li>
             <li><a href="#privacy">Privacy</a></li>
             <li><a href="#download">Download</a></li>
           </ul>

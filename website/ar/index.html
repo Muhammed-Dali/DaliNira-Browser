@@ -10,7 +10,7 @@
   <meta name="color-scheme" content="dark light">
 
   <title>متصفح DaliNira — تصفّح يراعي الخصوصية على لينكس</title>
-  <meta name="description" content="DaliNira Browser متصفح أصلي لسطح المكتب على لينكس مبني على Mozilla Gecko، مع uBlock Origin مدمج وتبويبات Tor معزولة وتطبيقات ويب قابلة للتثبيت والوصول السريع الذكي.">
+  <meta name="description" content="DaliNira Browser متصفح أصلي لسطح المكتب على لينكس مبني على Mozilla Gecko، مع عرض مقسّم وعلامات تبويب جانبية وuBlock Origin مدمج وعلامات تبويب Tor معزولة وتطبيقات ويب قابلة للتثبيت.">
 
   <link rel="canonical" href="https://muhammed-dali.github.io/DaliNira-Browser/ar/">
   <link rel="alternate" hreflang="en" href="https://muhammed-dali.github.io/DaliNira-Browser/">
@@ -21,15 +21,20 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://muhammed-dali.github.io/DaliNira-Browser/ar/">
   <meta property="og:title" content="متصفح DaliNira — تصفّح يراعي الخصوصية على لينكس">
-  <meta property="og:description" content="متصفح أصلي لسطح المكتب على لينكس مبني بـ Qt 6 على Mozilla Gecko، مع uBlock Origin مدمج وتبويبات Tor معزولة.">
-  <meta property="og:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/dalinira-new-tab.png">
+  <meta property="og:description" content="متصفح أصلي لسطح المكتب على لينكس مبني على Mozilla Gecko، مع عرض مقسّم وعلامات تبويب جانبية وuBlock Origin مدمج وعلامات تبويب Tor معزولة.">
+  <meta property="og:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/share-image.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="متصفح DaliNira 9.1.5 مع علامات تبويب جانبية على اليسار ومجموعات علامات تبويب، ولوحة الموجة الكبيرة قبالة كاناغاوا مفتوحة في Wikimedia Commons">
   <meta property="og:site_name" content="DaliNira Browser">
 
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:url" content="https://muhammed-dali.github.io/DaliNira-Browser/ar/">
   <meta name="twitter:title" content="متصفح DaliNira — تصفّح يراعي الخصوصية على لينكس">
-  <meta name="twitter:description" content="متصفح أصلي لسطح المكتب على لينكس مبني بـ Qt 6 على Mozilla Gecko، مع uBlock Origin مدمج وتبويبات Tor معزولة.">
-  <meta name="twitter:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/dalinira-new-tab.png">
+  <meta name="twitter:description" content="متصفح أصلي لسطح المكتب على لينكس مبني على Mozilla Gecko، مع عرض مقسّم وعلامات تبويب جانبية وuBlock Origin مدمج وعلامات تبويب Tor معزولة.">
+  <meta name="twitter:image" content="https://muhammed-dali.github.io/DaliNira-Browser/assets/images/share-image.jpg">
+  <meta name="twitter:image:alt" content="متصفح DaliNira 9.1.5 مع علامات تبويب جانبية على اليسار ومجموعات علامات تبويب، ولوحة الموجة الكبيرة قبالة كاناغاوا مفتوحة في Wikimedia Commons">
 
   <link rel="icon" type="image/png" sizes="128x128" href="../assets/images/dalinira-logo-128.png">
   <link rel="apple-touch-icon" href="../assets/images/dalinira-logo-128.png">
@@ -54,9 +59,9 @@
 
       <nav id="primary-navigation" class="site-nav" aria-label="القائمة الرئيسية">
         <ul class="nav-links">
+          <li><a href="#screenshots">لقطات الشاشة</a></li>
           <li><a href="#features">المزايا</a></li>
           <li><a href="#engines">المحرّك</a></li>
-          <li><a href="#screenshots">لقطات الشاشة</a></li>
           <li><a href="#privacy">الخصوصية</a></li>
           <li><a href="#download">التنزيل</a></li>
         </ul>
@@ -97,7 +102,7 @@
           <span class="hero-emphasis">على طريقتك.</span>
         </h1>
 
-        <p class="hero-tagline">DaliNira متصفح مفتوح المصدر لنظام لينكس يعمل بمحرك Mozilla Gecko، مع حجب مدمج للمتعقّبات وتبويبات Tor معزولة وتطبيقات ويب قابلة للتثبيت.</p>
+        <p class="hero-tagline">DaliNira متصفح مفتوح المصدر لنظام لينكس يعمل بمحرك Mozilla Gecko، مع عرض مقسّم وعلامات تبويب جانبية وحظر مدمج للإعلانات والمتتبعات وعلامات تبويب Tor معزولة.</p>
 
         <div class="hero-cta">
           <a href="#download" class="btn btn-primary btn-lg">
@@ -118,150 +123,7 @@
         </div>
 
         <div class="browser-mockup">
-          <img src="../assets/images/dalinira-new-tab.png" alt="صفحة التبويب الجديد في DaliNira 9.0 مع مربع البحث والاختصارات والساعة التناظرية وشريط الأدوات" class="mockup-image" width="1287" height="909" fetchpriority="high">
-        </div>
-      </div>
-    </section>
-
-    <section id="features" class="section">
-      <div class="container">
-        <div class="section-header">
-          <h2 class="section-title">كل ما تحتاجه في متصفح واحد</h2>
-          <p class="section-desc">يضم DaliNira أدوات يثبّتها كثيرون عادةً كإضافات منفصلة، مدمجةً في تطبيق أصلي لسطح المكتب.</p>
-        </div>
-
-        <div class="features-grid">
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
-            </div>
-            <h3 class="feature-title">Mozilla Gecko</h3>
-            <p class="feature-text">تعمل الصفحات في عملية Gecko مخصصة ومعزولة، ويصل إليها DaliNira عبر وحدات ثابتة ومراجَعة. يستخدم عرض Wayland الأصلي عندما تدعمه البنية والشاشة، مع بديل X11.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 20 6v5c0 5-3 8-8 10-5-2-8-5-8-10V6Z"/><path d="m8.5 12 2.2 2.2 4.8-5"/></svg>
-            </div>
-            <h3 class="feature-title">حظر الإعلانات والمتتبعات</h3>
-            <p class="feature-text">يأتي uBlock Origin مدمجًا مع Gecko، وتعمل الحماية المحسّنة من التتبع في Gecko بالوضع الصارم افتراضيًا. وتُزال معاملات التتبع مثل utm_* وfbclid من الروابط.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
-            </div>
-            <h3 class="feature-title">إعدادات خصوصية افتراضية</h3>
-            <p class="feature-text">HTTPS افتراضيًا، وGlobal Privacy Control، وتشويش البصمة الرقمية، وحظر ملفات تعريف الارتباط من الأطراف الثالثة.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 6 6m-7 0 6-6 2-3M2 5h12M7 2h1m14 20-5-10-5 10m2-4h6"/></svg>
-            </div>
-            <h3 class="feature-title">ترجمة الصفحات</h3>
-            <p class="feature-text">ترجم الصفحات في مكانها عبر Google أو Google Cloud أو DeepL أو LibreTranslate، دون أن تحجب النافذة المنبثقة الصفحة.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
-            </div>
-            <h3 class="feature-title">تنويم التبويبات</h3>
-            <p class="feature-text">تُنوَّم التبويبات غير النشطة على مرحلتين لتحرير الذاكرة، ولا تُفرَّغ تلقائيًا التبويبات التي تحتوي على مدخلات نماذج غير محفوظة.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M9 9h12"/></svg>
-            </div>
-            <h3 class="feature-title">علامات التبويب الجانبية والتخطيطات</h3>
-            <p class="feature-text">علامات تبويب جانبية عمودية على اليسار أو اليمين، أو شريط جانبي عائم. تبقى ظاهرة في صفحة علامة التبويب الجديدة، وتختفي في مواقع الويب، وتعود عند حافة النافذة؛ ثبّتها لإبقائها مفتوحة. بالإنجليزية والتركية والعربية والفرنسية.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
-            </div>
-            <h3 class="feature-title">التنزيلات وكلمات المرور</h3>
-            <p class="feature-text">تنزيلات متوازية مجزأة قابلة للاستئناف، وخزنة كلمات مرور مشفّرة محليًا بخوارزمية AES-256-GCM.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20M17 5v14M7 9v6M22 8v8M2 11v2"/></svg>
-            </div>
-            <h3 class="feature-title">المؤثرات الصوتية وPulse</h3>
-            <p class="feature-text">معادل صوت بـ 32 نطاقًا ومعادل بارامتري، و1,757 إعدادًا جاهزًا من AutoEQ للسماعات، ووضع ليلي وملفات صوت خاصة بكل موقع لوسائط الويب، مع التعرف على الأغاني عبر Pulse.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
-            </div>
-            <h3 class="feature-title">اختصارات لوحة المفاتيح</h3>
-            <p class="feature-text">غيّر اختصارات المتصفح من الإعدادات. يُكتشف التعارض، ويمكن استعادة الإعدادات الافتراضية واحدًا تلو الآخر أو دفعة واحدة، وتُطبَّق التغييرات فورًا.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h10m4 0h2M4 16h2m4 0h10"/><circle cx="16" cy="8" r="2"/><circle cx="8" cy="16" r="2"/></svg>
-            </div>
-            <h3 class="feature-title">الوضع البسيط</h3>
-            <p class="feature-text">مفتاح واحد يوقف الميزات الإضافية وأزرارها، ويعيد كل إعداداتك عند إيقافه. متوقف افتراضيًا.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14v12l-6 6H5Z"/><path d="M19 15h-6v6M9 8h6M9 12h4"/></svg>
-            </div>
-            <h3 class="feature-title">الملاحظات</h3>
-            <p class="feature-text">ملاحظات نصية بجانب الصفحة، لموقع واحد أو عامة. تبقى على جهازك دون تشفير، ولا تُحفظ في النوافذ الخاصة أو تبويبات Tor. متوقفة افتراضيًا.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m10 9 5 3-5 3Z"/></svg>
-            </div>
-            <h3 class="feature-title">مشغّل الوسائط</h3>
-            <p class="feature-text">شغّل الموسيقى والفيديو من جهازك ومن تنزيلاتك. تحتاج بعض الصيغ، مثل AVI وWMA، إلى تثبيت ffmpeg.</p>
-          </article>
-          <article class="feature-card">
-            <div class="feature-icon-wrapper">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M10 13h4"/></svg>
-            </div>
-            <h3 class="feature-title">أرشيف التبويبات</h3>
-            <p class="feature-text">ينقل التبويبات التي لم تعد تستخدمها إلى أرشيف قابل للبحث، ويسألك دائمًا أولًا. متوقف افتراضيًا.</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
-    <section id="engines" class="section">
-      <div class="container">
-        <div class="section-header">
-          <h2 class="section-title">محرّك واحد مصمَّم للخصوصية.</h2>
-          <p class="section-desc">يستخدم إصدار DaliNira 9.0 المرتقب Mozilla Gecko محرّكًا وحيدًا. تحلّ عملية Gecko معزولة واحدة محلّ محرّكي سلسلة 8.0.</p>
-        </div>
-
-        <div class="spotlight-wrapper">
-          <div class="spotlight-row">
-            <div class="spotlight-content">
-              <span class="spotlight-pill">عملية Gecko</span>
-              <h3 class="spotlight-title">عملية Gecko مخصصة ومعزولة</h3>
-              <p class="spotlight-desc">تتواصل واجهة Qt مع Gecko عبر اتصال محلي موثّق. يبقى عزل المحتوى في Gecko مفعّلًا، ويُتحقق من بيئة التشغيل عند كل بدء.</p>
-              <ul class="spotlight-bullets">
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>وحدات صفحات ثابتة ومراجَعة، دون تنفيذ نصوص برمجية مميّزة عشوائية.</span>
-                </li>
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>عرض أصلي على Wayland عبر مركّب DaliNira المتداخل عند توفره. تستخدم البنى الأخرى X11 أو XWayland.</span>
-                </li>
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>تعمل تبويبات Tor في عملية Gecko منفصلة ومعزولة مع عميل C Tor مدمج، ولا توفّر إخفاء هوية يعادل Tor Browser.</span>
-                </li>
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>تُفتح تطبيقات الويب القابلة للتثبيت في نافذتها الخاصة، بهوية خاصة في شريط المهام ومع الوصول السريع الذكي.</span>
-                </li>
-              </ul>
-            </div>
-            <div class="spotlight-preview">
-              <img src="../assets/images/dalinira-tor-tab.png" alt="تبويب Tor في DaliNira متصل بشبكة Tor مع شريط العزل" width="1290" height="914" loading="lazy">
-            </div>
-          </div>
+          <img src="../assets/images/browser-window.webp" alt="متصفح DaliNira 9.1.5 مع علامات تبويب جانبية على اليسار ومجموعات علامات تبويب، ولوحة الموجة الكبيرة قبالة كاناغاوا مفتوحة في Wikimedia Commons" class="mockup-image" width="1800" height="1010" fetchpriority="high">
         </div>
       </div>
     </section>
@@ -270,18 +132,222 @@
       <div class="container">
         <div class="section-header">
           <h2 class="section-title">شاهد DaliNira أثناء الاستخدام</h2>
+          <p class="section-desc">لقطات شاشة حقيقية من الإصدار 9.1.5.</p>
+        </div>
+
+        <div class="spotlight-wrapper">
+          <div class="spotlight-row wide">
+            <div class="spotlight-content">
+              <span class="spotlight-pill">العرض المقسّم</span>
+              <h3 class="spotlight-title">حتى أربع علامات تبويب جنبًا إلى جنب</h3>
+              <p class="spotlight-desc">اقرأ وقارن واكتب دون التنقل بين علامات التبويب. تتشارك الصفحات نافذة واحدة، ويمكنك سحب الفواصل بينها لتغيير حجمها.</p>
+              <ul class="spotlight-bullets">
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>انقر علامة التبويب بالزر الأيمن واختر «تجانب»، أو اضغط <bdi dir="ltr">Alt+T</bdi> لفتح واحدة جديدة بجانبها.</span>
+                </li>
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>افتح أي رابط بجانب الصفحة التي تقرؤها.</span>
+                </li>
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>يمكن للأجزاء التي لا تستخدمها أن تنام لتوفير الذاكرة، وتستيقظ بنقرة.</span>
+                </li>
+              </ul>
+            </div>
+            <div class="spotlight-preview">
+              <img src="../assets/images/split-view.webp" alt="أربع صفحات في نافذة DaliNira واحدة: مقالتان من ويكيبيديا ودليل من MDN وخريطة OpenStreetMap" width="1800" height="1010" loading="lazy">
+            </div>
+          </div>
+
+          <div class="spotlight-row wide reverse">
+            <div class="spotlight-content">
+              <span class="spotlight-pill">علامات التبويب الجانبية</span>
+              <h3 class="spotlight-title">علامات التبويب حيث تريدها</h3>
+              <p class="spotlight-desc">ضع علامات التبويب على اليسار أو اليمين أو في لوحة عائمة. وإن كنت تفضّلها في الأعلى، فالتخطيط الكلاسيكي ما زال موجودًا.</p>
+              <ul class="spotlight-bullets">
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>عند تشغيل الإخفاء التلقائي تختفي اللوحة في مواقع الويب، وتعود عندما تصل بالمؤشر إلى حافة النافذة.</span>
+                </li>
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>تظهر المواقع المثبّتة في شبكة صغيرة، وتُفتح مجموعات علامات التبويب وتُطوى كالمجلدات.</span>
+                </li>
+              </ul>
+            </div>
+            <div class="spotlight-preview">
+              <img src="../assets/images/side-tabs.webp" alt="متصفح DaliNira مع علامات تبويب جانبية على اليمين: مواقع مثبّتة ومجموعتا علامات تبويب ومقالة ويكيبيديا عن جبل فوجي" width="1800" height="1010" loading="lazy">
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-title">شغّل ما تحتاجه واترك الباقي متوقفًا</h2>
+        </div>
+
+        <div class="features-group">
+          <h3 class="features-heading">الجديد في الإصدار 9.1.5</h3>
+          <p>أربع إضافات صغيرة، تستخدمها فقط إن احتجت إليها.</p>
+        </div>
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h10m4 0h2M4 16h2m4 0h10"/><circle cx="16" cy="8" r="2"/><circle cx="8" cy="16" r="2"/></svg>
+            </div>
+            <h4 class="feature-title">الوضع البسيط</h4>
+            <p class="feature-text">مفتاح واحد يوقف الميزات الإضافية وأزرارها، ويعيد كل إعداداتك عند إيقافه. متوقف افتراضيًا.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m10 9 5 3-5 3Z"/></svg>
+            </div>
+            <h4 class="feature-title">مشغّل الوسائط</h4>
+            <p class="feature-text">شغّل الموسيقى والفيديو من جهازك ومن تنزيلاتك. تحتاج بعض الصيغ، مثل AVI وWMA، إلى تثبيت ffmpeg.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14v12l-6 6H5Z"/><path d="M19 15h-6v6M9 8h6M9 12h4"/></svg>
+            </div>
+            <h4 class="feature-title">الملاحظات</h4>
+            <p class="feature-text">ملاحظات نصية بجانب الصفحة، لموقع واحد أو عامة. تبقى على جهازك دون تشفير، ولا تُحفظ في النوافذ الخاصة أو علامات تبويب Tor. متوقفة افتراضيًا.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v11h14V9M10 13h4"/></svg>
+            </div>
+            <h4 class="feature-title">أرشيف علامات التبويب</h4>
+            <p class="feature-text">ينقل علامات التبويب التي لم تعد تستخدمها إلى أرشيف قابل للبحث، ويسألك دائمًا أولًا. متوقف افتراضيًا.</p>
+          </article>
+        </div>
+
+        <div class="features-group">
+          <h3 class="features-heading">وتجد فيه أيضًا</h3>
+        </div>
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 20 6v5c0 5-3 8-8 10-5-2-8-5-8-10V6Z"/><path d="m8.5 12 2.2 2.2 4.8-5"/></svg>
+            </div>
+            <h4 class="feature-title">حظر الإعلانات والمتتبعات</h4>
+            <p class="feature-text">يأتي uBlock Origin مدمجًا مع Gecko، وتعمل الحماية المحسّنة من التتبع في Gecko بالوضع الصارم افتراضيًا. وتُزال معاملات التتبع مثل <bdi dir="ltr">utm_*</bdi> وfbclid من الروابط.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+            </div>
+            <h4 class="feature-title">إعدادات خصوصية افتراضية</h4>
+            <p class="feature-text">HTTPS افتراضيًا، وGlobal Privacy Control، وتشويش البصمة الرقمية، وحظر ملفات تعريف الارتباط من الأطراف الثالثة.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>
+            </div>
+            <h4 class="feature-title">مساحات العمل والحاويات</h4>
+            <p class="feature-text">تفصل الحاويات بين حسابين على الموقع نفسه، وتجمع مساحات العمل علامات تبويبك، مثل «العمل» و«الشخصي». مساحات العمل متوقفة افتراضيًا.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+            </div>
+            <h4 class="feature-title">تنويم علامات التبويب</h4>
+            <p class="feature-text">تُنوَّم علامات التبويب غير النشطة على مرحلتين لتحرير الذاكرة، ولا تُفرَّغ تلقائيًا علامات التبويب التي تحتوي على مدخلات نماذج غير محفوظة.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9m-4 4 3 3"/></svg>
+            </div>
+            <h4 class="feature-title">خزنة كلمات المرور</h4>
+            <p class="feature-text">خزنة اختيارية وتجريبية تشفّر بيانات الدخول على جهازك بخوارزمية AES-256-GCM، ولا تُزامَن مع أي خادم.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20M17 5v14M7 9v6M22 8v8M2 11v2"/></svg>
+            </div>
+            <h4 class="feature-title">Pulse</h4>
+            <p class="feature-text">يعرف اسم الأغنية التي تسمعها. لا يُرسَل إلى خدمة التعرّف من Shazam تسجيل صوتي، بل بصمة صوتية تُنشأ على جهازك فقط.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 6 6m-7 0 6-6 2-3M2 5h12M7 2h1m14 20-5-10-5 10m2-4h6"/></svg>
+            </div>
+            <h4 class="feature-title">ترجمة الصفحات</h4>
+            <p class="feature-text">ترجم الصفحات في مكانها عبر Google أو Google Cloud أو DeepL أو LibreTranslate، دون أن تحجب النافذة المنبثقة الصفحة.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon-wrapper">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
+            </div>
+            <h4 class="feature-title">اختصارات لوحة المفاتيح</h4>
+            <p class="feature-text">غيّر اختصارات المتصفح من الإعدادات. يُكتشف التعارض، ويمكن استعادة الإعدادات الافتراضية واحدًا تلو الآخر أو دفعة واحدة، وتُطبَّق التغييرات فورًا.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="tools" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-title">أدوات لا تحتاج إلى تثبيتها منفصلة</h2>
         </div>
 
         <div class="spotlight-wrapper">
           <div class="spotlight-row">
             <div class="spotlight-content">
-              <span class="spotlight-pill">الوصول السريع الذكي</span>
-              <h3 class="spotlight-title">منصاتك في نافذة واحدة</h3>
-              <p class="spotlight-desc">في تطبيق ويب مثبّت، تبدّل حلقة الاختصارات المنحنية على حافة النافذة بين المنصات، وتفتح التنزيلات وPulse والمؤثرات الصوتية والإعدادات كلوحات فوق الصفحة التي تعمل.</p>
+              <span class="spotlight-pill">المؤثرات الصوتية</span>
+              <h3 class="spotlight-title">اضبط صوت الويب كما تحب</h3>
+              <p class="spotlight-desc">معادل بـ 32 نطاقًا وضاغط صوت ووضع ليلي وحوار أوضح للموسيقى والفيديو داخل المتصفح. المؤثرات الصوتية متوقفة افتراضيًا.</p>
               <ul class="spotlight-bullets">
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>تحتفظ كل منصة بصفحتها وسجلها، وتتوقف منصة الوسائط التي تغادرها مؤقتًا.</span>
+                  <span>1,757 إعدادًا جاهزًا من AutoEQ للسماعات، منها Sony وSennheiser وAKG.</span>
+                </li>
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>صوت مختلف لكل موقع: موسيقى أو أفلام أو كلام أو إيقاف.</span>
+                </li>
+              </ul>
+            </div>
+            <div class="spotlight-preview">
+              <img src="../assets/images/sound-effects.webp" alt="صفحة المؤثرات الصوتية مع المعادل بـ 32 نطاقًا وعناصر ضبط النغمة والتوازن" width="1800" height="1010" loading="lazy">
+            </div>
+          </div>
+
+          <div class="spotlight-row reverse">
+            <div class="spotlight-content">
+              <span class="spotlight-pill">التنزيلات</span>
+              <h3 class="spotlight-title">كل التنزيلات في مكان واحد</h3>
+              <p class="spotlight-desc">تُنزَّل الملفات الكبيرة على عدة أجزاء في وقت واحد، ويمكن استئناف التنزيل المتوقف من حيث انتهى.</p>
+              <ul class="spotlight-bullets">
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>الصق رابطًا، أو نزّل الوسائط من الصفحة في المواقع المدعومة.</span>
+                </li>
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>التنزيلات الجارية والسجل في صفحة واحدة.</span>
+                </li>
+              </ul>
+            </div>
+            <div class="spotlight-preview">
+              <img src="../assets/images/download-manager.webp" alt="صفحة التنزيلات وفيها فيلم Big Buck Bunny يُنزَّل عبر ثمانية اتصالات وتحته كتاب إلكتروني مكتمل" width="1800" height="1010" loading="lazy">
+            </div>
+          </div>
+
+          <div class="spotlight-row">
+            <div class="spotlight-content">
+              <span class="spotlight-pill">الوصول السريع الذكي</span>
+              <h3 class="spotlight-title">تطبيقات ويب مع حلقة اختصارات</h3>
+              <p class="spotlight-desc">ثبّت موقعًا يدعم ذلك ليفتح في نافذته الخاصة. تفتح الحلقة عند حافة النافذة التنزيلات وPulse والمؤثرات الصوتية وغيرها فوق الصفحة.</p>
+              <ul class="spotlight-bullets">
+                <li class="spotlight-bullet">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                  <span>بدّل بين تطبيقات الويب المثبّتة في النافذة نفسها، ويتوقف تطبيق الوسائط الذي تغادره مؤقتًا.</span>
                 </li>
                 <li class="spotlight-bullet">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
@@ -290,96 +356,41 @@
               </ul>
             </div>
             <div class="spotlight-preview">
-              <img src="../assets/images/smart-quick-access-youtube.png" alt="نافذة تطبيق YouTube مع حلقة الوصول السريع الذكي مفتوحة" width="1274" height="847" loading="lazy">
+              <img src="../assets/images/quick-access.webp" alt="خريطة OpenStreetMap في نافذة تطبيق ويب مع حلقة الوصول السريع الذكي مفتوحة عند الحافة اليمنى" width="1800" height="1010" loading="lazy">
             </div>
           </div>
+        </div>
+      </div>
+    </section>
 
-          <div class="spotlight-row reverse">
-            <div class="spotlight-content">
-              <span class="spotlight-pill">التنزيلات</span>
-              <h3 class="spotlight-title">كل التنزيلات في مكان واحد</h3>
-              <p class="spotlight-desc">تنزيلات متوازية مجزّأة مع الاستئناف وإعادة المحاولة، وتحليل الوسائط في المواقع المدعومة.</p>
-              <ul class="spotlight-bullets">
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>الصق رابطًا وحلّله، أو نزّل الوسائط من الصفحة الحالية.</span>
-                </li>
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>التنزيلات النشطة والسجل في dalinira://downloads.</span>
-                </li>
-              </ul>
-            </div>
-            <div class="spotlight-preview">
-              <img src="../assets/images/downloads.png" alt="صفحة التنزيلات مع حقل الرابط والتنزيلات النشطة وسجل التنزيلات" width="1207" height="839" loading="lazy">
-            </div>
-          </div>
+    <section id="engines" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2 class="section-title">محرّك واحد مصمَّم للخصوصية.</h2>
+          <p class="section-desc">يفتح DaliNira كل الصفحات بمحرك Mozilla Gecko الذي بُني عليه Firefox أيضًا، ولا يوجد في المتصفح محرك آخر.</p>
+        </div>
 
+        <div class="spotlight-wrapper">
           <div class="spotlight-row">
             <div class="spotlight-content">
-              <span class="spotlight-pill">خزنة كلمات المرور</span>
-              <h3 class="spotlight-title">كلمات المرور تبقى على هذا الجهاز</h3>
-              <p class="spotlight-desc">خزنة اختيارية وتجريبية تشفّر بيانات الدخول التي توافق عليها باستخدام AES-256-GCM ومفتاح PBKDF2-HMAC-SHA256.</p>
-              <ul class="spotlight-bullets">
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>لا تُزامَن مع أي خادم، ولا يوجد باب خلفي للمطوّر.</span>
-                </li>
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>لا تُفعَّل إلا بعد قراءة الإشعار والموافقة عليه.</span>
-                </li>
-              </ul>
+              <span class="spotlight-pill">عملية Gecko</span>
+              <h3 class="spotlight-title">عملية Gecko مخصصة ومعزولة</h3>
+              <p class="spotlight-desc">تتواصل واجهة Qt مع Gecko عبر اتصال محلي موثّق. يبقى عزل المحتوى في Gecko مفعّلًا، ويُتحقق من بيئة التشغيل عند كل بدء.</p>
             </div>
-            <div class="spotlight-preview">
-              <img src="../assets/images/password-manager.png" alt="شاشة تفعيل مدير كلمات المرور مع إشعار الخزنة المحلية" width="1208" height="859" loading="lazy">
-            </div>
-          </div>
-
-          <div class="spotlight-row reverse">
-            <div class="spotlight-content">
-              <span class="spotlight-pill">الصوت</span>
-              <h3 class="spotlight-title">أدوات احترافية لوسائط الويب</h3>
-              <p class="spotlight-desc">شكّل صوت الويب بمعادل من 32 نطاقًا ومعادل بارامتري وضاغط ومحدِّد ووضع ليلي ووضوح الحوار وتعويض الاستماع الهادئ، مع 1,757 إعدادًا جاهزًا من AutoEQ للسماعات.</p>
-              <ul class="spotlight-bullets">
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>إعدادات مسبقة لـ Sony وSennheiser وBeyerdynamic وAKG وApple وغيرها.</span>
-                </li>
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>مفتاح واحد يشغّل المؤثرات الصوتية لوسائط الويب أو يوقفها.</span>
-                </li>
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>ملفات صوت خاصة بكل موقع: موسيقى أو أفلام أو كلام أو إيقاف.</span>
-                </li>
-              </ul>
-            </div>
-            <div class="spotlight-preview">
-              <img src="../assets/images/audio-effects.png" alt="صفحة المؤثرات الصوتية مع المعادل بـ 32 نطاقًا" width="1207" height="869" loading="lazy">
-            </div>
-          </div>
-
-          <div class="spotlight-row">
-            <div class="spotlight-content">
-              <span class="spotlight-pill">Pulse</span>
-              <h3 class="spotlight-title">اعرف اسم الأغنية التي تُشغَّل</h3>
-              <p class="spotlight-desc">يتعرّف Pulse على الأغنية التي تُشغَّل على حاسوبك. يُنشئ بصمة صوتية محليًا ولا يرسل إلى خدمة التعرّف من Shazam سوى هذه البصمة.</p>
-              <ul class="spotlight-bullets">
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>صوت النظام أو الميكروفون أو كلاهما مصدرًا للصوت.</span>
-                </li>
-                <li class="spotlight-bullet">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  <span>قائمة بالأغاني التي تعرّف عليها Pulse.</span>
-                </li>
-              </ul>
-            </div>
-            <div class="spotlight-preview">
-              <img src="../assets/images/dalinira-pulse.png" alt="DaliNira Pulse جاهز للاستماع مع محدِّد مصدر الصوت" width="1210" height="863" loading="lazy">
-            </div>
+            <ul class="spotlight-bullets">
+              <li class="spotlight-bullet">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                <span>وحدات صفحات ثابتة ومراجَعة، دون تنفيذ نصوص برمجية مميّزة عشوائية.</span>
+              </li>
+              <li class="spotlight-bullet">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                <span>عرض أصلي على Wayland عبر مركّب DaliNira المتداخل عند توفره. تستخدم البنى الأخرى X11 أو XWayland.</span>
+              </li>
+              <li class="spotlight-bullet">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                <span>تعمل علامات تبويب Tor في عملية Gecko منفصلة ومعزولة مع عميل C Tor مدمج، ولا توفّر إخفاء هوية يعادل Tor Browser.</span>
+              </li>
+            </ul>
           </div>
         </div>
       </div>
@@ -422,8 +433,8 @@
             <div class="privacy-item">
               <div class="privacy-item-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg></div>
               <div class="privacy-item-content">
-                <h3>خزنة كلمات مرور مشفّرة</h3>
-                <p>تُشفَّر بيانات الاعتماد محليًا بخوارزمية AES-256-GCM ومفتاح PBKDF2-HMAC-SHA256، ولا تُزامَن أبدًا.</p>
+                <h3>وضوح بشأن الحدود</h3>
+                <p>تُحفظ الملاحظات دون تشفير، فلا تكتب فيها كلمات مرور. ولا تمنحك علامات تبويب Tor إخفاء الهوية نفسه الذي يوفّره Tor Browser.</p>
               </div>
             </div>
 
@@ -442,11 +453,6 @@
                 <p>الشيفرة المصدرية كاملة متاحة للجميع بموجب رخصة جنو العمومية العامة الإصدار 3.0.</p>
               </div>
             </div>
-          </div>
-
-          <div class="privacy-badge-note">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
-            <span>يرسل Pulse إلى خدمة التعرّف من Shazam بصمةً صوتية محسوبة محليًا، لا تسجيلًا صوتيًا.</span>
           </div>
         </div>
       </div>
@@ -514,26 +520,26 @@
             </div>
 
             <div class="download-links">
-              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.0/dalinira-browser_9.1.0-1.debian12_amd64.deb" class="btn btn-secondary btn-block" rel="noopener noreferrer">
+              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.5/dalinira-browser_9.1.5-1.debian12_amd64.deb" class="btn btn-secondary btn-block" rel="noopener noreferrer">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
                 <span>Debian 12 — ‎.deb</span>
               </a>
-              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.0/dalinira-browser_9.1.0-1.ubuntu2404_amd64.deb" class="btn btn-secondary btn-block" rel="noopener noreferrer">
+              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.5/dalinira-browser_9.1.5-1.ubuntu2404_amd64.deb" class="btn btn-secondary btn-block" rel="noopener noreferrer">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
                 <span>Ubuntu 24.04 LTS — ‎.deb</span>
               </a>
-              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.0/dalinira-browser-9.1.0-1.fc45.x86_64.rpm" class="btn btn-secondary btn-block" rel="noopener noreferrer">
+              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.5/dalinira-browser-9.1.5-1.fc45.x86_64.rpm" class="btn btn-secondary btn-block" rel="noopener noreferrer">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
                 <span>Fedora — ‎.rpm</span>
               </a>
-              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.0/dalinira-browser-9.1.0-linux-x86_64.tar.zst" class="btn btn-secondary btn-block" rel="noopener noreferrer">
+              <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/download/v9.1.5/dalinira-browser-9.1.5-linux-x86_64.tar.zst" class="btn btn-secondary btn-block" rel="noopener noreferrer">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"/></svg>
                 <span>أرشيف محمول — ‎.tar.zst</span>
               </a>
             </div>
 
             <div class="download-card-cta">
-              <p class="download-note">الإصدار 9.1.0. <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/latest">كل الملفات ومجاميع SHA-256</a> · <a href="https://github.com/Muhammed-Dali/DaliNira-Browser#installation">دليل التثبيت</a></p>
+              <p class="download-note">الإصدار 9.1.5. <a href="https://github.com/Muhammed-Dali/DaliNira-Browser/releases/latest">كل الملفات ومجاميع SHA-256</a> · <a href="https://github.com/Muhammed-Dali/DaliNira-Browser#installation">دليل التثبيت</a></p>
             </div>
           </div>
 
@@ -590,9 +596,9 @@
         <div class="footer-column">
           <h4>التنقل</h4>
           <ul>
+            <li><a href="#screenshots">لقطات الشاشة</a></li>
             <li><a href="#features">المزايا</a></li>
             <li><a href="#engines">المحرّك</a></li>
-            <li><a href="#screenshots">لقطات الشاشة</a></li>
             <li><a href="#privacy">الخصوصية</a></li>
             <li><a href="#download">التنزيل</a></li>
           </ul>
