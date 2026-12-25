@@ -308,6 +308,9 @@ class GeckoSession : public QObject {
     bool drm = true;
     // Disabled in Tor sessions so Linux MPRIS2 never activates in Tor mode.
     bool mediaSession = true;
+    // Explicit opt-in to page-swap-v1 (GeckoIpcServer::setPageSwapEnabled);
+    // never in Tor sessions (TorJailedGeckoHost::startSession).
+    bool pageSwap = false;
     bool testInput = false;  // GeckoHostProcess::Config::testInput (tests only)
     QString testExtensionXpi;  // GeckoHostProcess::Config::testExtensionXpi (tests only)
     QString standardFontsRoot;  // GeckoHostProcess::Config::standardFontsRoot
@@ -353,6 +356,15 @@ class GeckoSession : public QObject {
   bool supportsLoginFill() const;
   bool supportsDrm() const;
   bool supportsMediaSession() const;
+  // page-swap-v1: contentProcessStarted(), contentProcessGone() and
+  // requestSwappableProcesses().
+  bool supportsPageSwap() const;
+  // The page processes that hold only sleeping tabs at the moment the host
+  // answers. `done` runs once, on this thread, later: with an empty list when
+  // the host cannot tell, refuses, is lost or does not have the feature. An
+  // open request is finished by ~GeckoSession too, so `done` may run from
+  // inside it: a caller must guard its own lifetime.
+  void requestSwappableProcesses(std::function<void(QList<qint64>)> done);
   bool supportsPrivateWindows() const;
   bool supportsLifecycleFreeze() const;
   bool supportsLifecycleDiscard() const;
@@ -599,6 +611,12 @@ class GeckoSession : public QObject {
   void drmStatusChanged(const QJsonObject &status);
   // Active media-session snapshot for Linux MPRIS2 (media-session-v1, normal sessions only).
   void mediaSessionChanged(const QJsonObject &state);
+  // page-swap-v1: a page process of the host started or ended. Those born
+  // before the connection are reported right after it, before ready(). Ended
+  // means its connection to the host closed: it may still be exiting. When
+  // the session ends, its processes are not reported one by one.
+  void contentProcessStarted(qint64 pid);
+  void contentProcessGone(qint64 pid);
 
  private:
   std::shared_ptr<GeckoNativeDisplayTransport> nativeDisplay_;

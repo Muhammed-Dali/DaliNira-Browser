@@ -319,7 +319,8 @@ The complete list, with the features you have to turn on yourself, is in
   reset (**Settings → Keyboard Shortcuts**).
 - **Tab sleeping:** inactive tabs sleep in two stages to save memory; tabs with
   unsaved form input are never released automatically. You choose how long an
-  unused tab waits before full sleep (**Settings → Performance**).
+  unused tab waits before full sleep (**Settings → Performance**). Optionally,
+  the memory of sleeping tabs can be compressed (needs zram; off by default).
 
 ### Downloads, media and audio
 

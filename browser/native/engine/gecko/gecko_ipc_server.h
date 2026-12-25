@@ -129,6 +129,14 @@ class GeckoIpcServer : public QObject {
   // Native Linux MPRIS2 media-session bridge (media-session-v1; disabled in Tor).
   void setMediaSessionEnabled(bool enabled) { if (!authenticated_) mediaSessionRequested_ = enabled; }
   bool supportsMediaSession() const { return authenticated_ && mediaSession_; }
+  // The births and deaths of the page processes and which of them hold only
+  // sleeping tabs (page-swap-v1): content-process, content-process-gone,
+  // swappable_processes. Off unless asked for; never in Tor.
+  void setPageSwapEnabled(bool enabled) { if (!authenticated_) pageSwapRequested_ = enabled; }
+  bool supportsPageSwap() const { return authenticated_ && pageSwap_; }
+  static constexpr int kMaxSwappableProcesses = 512;
+  // A page process id: an integer greater than 1 that fits a pid_t.
+  static bool isValidPageProcessId(const QJsonValue &value);
   // Private display windows (private-windows-v1, with multi-window-v1).
   bool supportsPrivateWindows() const { return authenticated_ && privateWindows_; }
   bool supportsLifecycleFreeze() const { return lifecycleFreeze_; }
@@ -328,6 +336,8 @@ class GeckoIpcServer : public QObject {
   bool drmRequested_ = true;
   bool mediaSession_ = false;
   bool mediaSessionRequested_ = true;
+  bool pageSwap_ = false;
+  bool pageSwapRequested_ = false;
   bool privateWindows_ = false;
   bool lifecycleFreeze_ = false;
   bool lifecycleDiscard_ = false;

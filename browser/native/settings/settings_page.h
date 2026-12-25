@@ -6,6 +6,7 @@
 #include <QWidget>
 
 #include "browser_icons.h"
+#include "core/swap_safety.h"
 
 #include <functional>
 #include <vector>
@@ -84,6 +85,9 @@ class SettingsPage final : public QWidget {
     std::function<void(bool)> setTopBarAutoHide;
     std::function<void()> reopenOnboarding;
     std::function<dalinira::TabPerformanceManager *()> performanceManager;
+    // Whether sleeping tabs can be compressed here (tests inject the answer).
+    // Unset: this computer's swap.
+    std::function<dalinira::SwapSafety()> swapSafety;
     std::function<bool(const QString &id)> openWebApp;
     // Decides the Privacy & Security page's "Restore defaults" confirmation
     // (tests inject the answer instead of a modal dialog). Unset: DaliNira's

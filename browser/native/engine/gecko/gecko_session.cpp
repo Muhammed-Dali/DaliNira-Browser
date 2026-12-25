@@ -425,6 +425,7 @@ bool GeckoSession::supportsPageTools() const { return ipc_ && ipc_->supportsPage
 bool GeckoSession::supportsLoginFill() const { return ipc_ && ipc_->supportsLoginFill(); }
 bool GeckoSession::supportsDrm() const { return ipc_ && ipc_->supportsDrm(); }
 bool GeckoSession::supportsMediaSession() const { return ipc_ && ipc_->supportsMediaSession(); }
+bool GeckoSession::supportsPageSwap() const { return ipc_ && ipc_->supportsPageSwap(); }
 
 GeckoRequest *GeckoSession::sendMediaControlAction(const QString &tabId, const QString &action,
                                                    double offsetSec, double positionSec) {
@@ -612,6 +613,7 @@ bool GeckoSession::start(const Config &config, QString *error) {
   ipc_->setLoginCaptureEnabled(config.loginCapture);
   ipc_->setDrmEnabled(config.drm);
   ipc_->setMediaSessionEnabled(config.mediaSession);
+  ipc_->setPageSwapEnabled(config.pageSwap);
   const quint64 generation = generation_;
   connect(ipc_, &GeckoIpcServer::messageReceived, this,
           [this, generation](const QJsonObject &message) { receive(generation, message); });
@@ -830,6 +832,10 @@ GeckoRequest *GeckoSession::submit(const QString &type, QJsonObject fields, int 
       finish(id, QStringLiteral("rejected"), {{"code", "drm-feature-required"}});
       return;
     }
+    if (pending.type == QLatin1String("swappable_processes") && !supportsPageSwap()) {
+      finish(id, QStringLiteral("rejected"), {{"code", "page-swap-feature-required"}});
+      return;
+    }
     if ((pending.type == QLatin1String("set_zoom") || pending.type == QLatin1String("find") ||
          pending.type == QLatin1String("find_clear") || pending.type == QLatin1String("permission_response") ||
          pending.type == QLatin1String("stop_capture")) &&
@@ -1019,6 +1025,20 @@ GeckoRequest *GeckoSession::createView(const QUrl &url, bool activate, const QSt
   if (!windowId.isEmpty() || supportsMultiWindow())
     fields.insert(QStringLiteral("windowId"), windowId.isEmpty() ? primaryWindowId() : windowId);
   return submit(QStringLiteral("create_tab"), fields);
+}
+
+void GeckoSession::requestSwappableProcesses(std::function<void(QList<qint64>)> done) {
+  if (!done) return;
+  connect(submit(QStringLiteral("swappable_processes")), &GeckoRequest::finished, this,
+          [done = std::move(done)](const QString &status, const QJsonObject &result) {
+            QList<qint64> pids;
+            // The IPC server checked the list; a refusal carries none.
+            if (status == QLatin1String("completed")) {
+              const QJsonArray list = result.value(QStringLiteral("data")).toObject().value(QStringLiteral("pids")).toArray();
+              for (const QJsonValue &pid : list) pids.append(pid.toInteger());
+            }
+            done(pids);
+          });
 }
 
 GeckoRequest *GeckoSession::listViews() { return submit(QStringLiteral("list_tabs")); }
@@ -1245,6 +1265,10 @@ void GeckoSession::receive(quint64 generation, const QJsonObject &message) {
     }
   } else if (type == QLatin1String("fullscreen")) {
     if (auto *item = view(id)) emit item->fullScreenChanged(message.value(QStringLiteral("fullscreen")).toBool());
+  } else if (type == QLatin1String("content-process")) {
+    emit contentProcessStarted(message.value(QStringLiteral("pid")).toInteger());
+  } else if (type == QLatin1String("content-process-gone")) {
+    emit contentProcessGone(message.value(QStringLiteral("pid")).toInteger());
   } else if (type == QLatin1String("drm-status")) {
     emit drmStatusChanged(message);
   } else if (type == QLatin1String("media-session")) {

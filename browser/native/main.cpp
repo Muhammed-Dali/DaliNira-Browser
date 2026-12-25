@@ -39,13 +39,17 @@
 #include "core/browser_icons.h"
 #include "core/default_browser_integration.h"
 #include "core/egl_vendor_policy.h"
+#include "core/page_process_groups.h"
 #include "core/performance_diagnostics.h"
 #include "core/single_instance.h"
+#include "core/swap_safety.h"
 #include "i18n/i18n.h"
 #include "core/web_app_installer.h"
 #include "webapp/web_app_quick_launcher_settings.h"
 #include "desktop_tabs/tab_drag_controller.h"
 #include "desktop_tabs/tab_strip_widget.h"
+#include "desktop_tabs/tab_performance_manager.h"
+#include "desktop_tabs/tab_swap_controller.h"
 #include "engine/engine_backend.h"
 #include "engine/engine_storage_manager.h"
 #include "engine/engine_resolver.h"
@@ -638,6 +642,20 @@ int main(int argc, char *argv[]) {
                         << "interface keys," << seeded.newTabKeys << "New Tab keys, background" << seeded.background;
   }
 
+  // Moving the memory of sleeping tabs to zram needs every page process in a
+  // group of its own, inside a scope that DaliNira and all its later children
+  // belong to: before the audio bridge and the Gecko host start. Off by default,
+  // and never a reason not to start.
+  std::unique_ptr<dalinira::PageProcessGroups> pageProcessGroups;
+  if (QSettings().value(QStringLiteral("performance/compressSleepingTabs"), false).toBool()) {
+    const auto swap = dalinira::currentSwapSafety();
+    if (swap != dalinira::SwapSafety::NoSwap && swap != dalinira::SwapSafety::NoZram) {
+      QString reason;
+      pageProcessGroups = dalinira::PageProcessGroups::create(&reason);
+      if (!pageProcessGroups) qWarning().noquote() << "The memory of sleeping tabs is not compressed:" << reason;
+    }
+  }
+
   // The Gecko host starts as soon as its display connection, data directory
   // and engine settings are known: its own start-up (seconds on a new
   // profile) overlaps the interface, policy and profile set-up below instead
@@ -678,9 +696,32 @@ int main(int argc, char *argv[]) {
   }
   auto *microphoneEffects = new dalinira::audio::MicrophoneEffectsController(microphoneBridge, &app);
 
+  geckoConfig.pageSwap = pageProcessGroups != nullptr;
   dalinira::engine::EngineStorageManager engineStorage(dataDir);
   qCInfo(startupMarks) << "DNG-T host-spawn-begin" << QDateTime::currentMSecsSinceEpoch();
   auto geckoBackend = std::make_unique<dalinira::engine::GeckoBackend>(std::move(geckoConfig), &app);
+  // Moves the memory of lightly sleeping tabs to zram; null unless the feature
+  // is on. Declared after the groups, so that its worker ends before they go;
+  // connected before the host starts, because a page process must enter its
+  // group within milliseconds of its birth.
+  std::unique_ptr<dalinira::TabSwapController> tabSwap;
+  if (pageProcessGroups) {
+    using dalinira::TabSwapController;
+    using dalinira::engine::GeckoSession;
+    auto *session = geckoBackend->session();
+    tabSwap = std::make_unique<TabSwapController>(TabSwapController::backendFor(
+        pageProcessGroups.get(),
+        [session = QPointer<GeckoSession>(session)](std::function<void(QList<qint64>)> done) {
+          if (session) session->requestSwappableProcesses(std::move(done));
+          else done({});
+        }));
+    auto *swap = tabSwap.get();
+    QObject::connect(session, &GeckoSession::contentProcessStarted, swap, &TabSwapController::onProcessStarted);
+    QObject::connect(session, &GeckoSession::contentProcessGone, swap, &TabSwapController::onProcessGone);
+    // hostExited also covers a host that was stopped on purpose.
+    QObject::connect(session, &GeckoSession::disconnected, swap, &TabSwapController::onSessionLost);
+    QObject::connect(session, &GeckoSession::hostExited, swap, &TabSwapController::onSessionLost);
+  }
   // The host starts now and is ready later; its tabs wait for it.
   if (!geckoBackend->initialize(engineStorage))
     qWarning().noquote() << "The Gecko host did not start:" << geckoBackend->lastError();
@@ -773,6 +814,29 @@ int main(int argc, char *argv[]) {
   }
 
   TabManager tabManager(&app);
+  if (tabSwap) {
+    using dalinira::TabPerformanceManager;
+    auto *swap = tabSwap.get();
+    auto *performance = tabManager.performanceManager();
+    QObject::connect(performance, &TabPerformanceManager::tabFrozen, swap, [swap, &tabManager](TabManager::TabId id) {
+      const auto *record = tabManager.record(id);
+      swap->onTabFrozen(id, record && record->lifecycle ? record->lifecycle->rendererProcessId() : 0);
+    });
+    // A click on a sleeping tab: tabActivated comes at once, tabResumed only
+    // when the host has answered. Waking without a click has only the latter,
+    // and a page the host woke by itself only the notice that it is active.
+    QObject::connect(&tabManager, &TabManager::tabActivated, swap, &dalinira::TabSwapController::onTabAwake);
+    QObject::connect(performance, &TabPerformanceManager::tabResumed, swap, &dalinira::TabSwapController::onTabAwake);
+    QObject::connect(performance, &TabPerformanceManager::tabRestored, swap, &dalinira::TabSwapController::onTabAwake);
+    QObject::connect(performance, &TabPerformanceManager::tabLifecycleStateChanged, swap,
+                     [swap](TabManager::TabId id, dalinira::TabLifecycleState state) {
+      if (state == dalinira::TabLifecycleState::Active) swap->onTabAwake(id);
+    });
+    // Full sleep wakes the page to save it; a refusal may leave it asleep.
+    QObject::connect(performance, &TabPerformanceManager::tabAboutToSleep, swap, &dalinira::TabSwapController::pause);
+    QObject::connect(performance, &TabPerformanceManager::tabDiscarded, swap, &dalinira::TabSwapController::onTabGone);
+    QObject::connect(&tabManager, &TabManager::tabRemoved, swap, &dalinira::TabSwapController::onTabGone);
+  }
   const QString initialEngineScope = dalinira::engine::engineKey(initialEngine);
   // The first start after the update to Gecko-only carries over the open tabs
   // of the engine the user last ran when Gecko has no workspace yet.
@@ -1495,6 +1559,8 @@ int main(int argc, char *argv[]) {
       exitCode = app.exec();
     }
   }
+  // Nothing is left to move; waits for at most one chunk.
+  tabSwap.reset();
   // The Gecko host is gone: no page can still be recording from DaliNira's
   // virtual microphone, so it can be removed now.
   if (microphoneBridge) microphoneBridge->shutdown();

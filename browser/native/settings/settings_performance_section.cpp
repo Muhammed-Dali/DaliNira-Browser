@@ -323,6 +323,37 @@ QWidget *SettingsPage::createPerformanceSection() {
       BrowserIcon::Audio,
       false));
 
+  // Moving the memory of sleeping tabs to zram. main.cpp reads the choice at
+  // start and needs swap in RAM; the other unsafe states pass while running.
+  const auto swap = hooks_.swapSafety ? hooks_.swapSafety() : dalinira::currentSwapSafety();
+  const bool canCompress = swap != dalinira::SwapSafety::NoSwap && swap != dalinira::SwapSafety::NoZram;
+  auto *compressToggle = new QCheckBox(timingCard);
+  compressToggle->setObjectName(QStringLiteral("settings-compress-sleeping-toggle"));
+  compressToggle->setAccessibleName(I18n::text(QStringLiteral("settings.performance.compress_sleeping_tabs")));
+  compressToggle->setChecked(canCompress
+                             && preferences.value(QStringLiteral("performance/compressSleepingTabs"), false).toBool());
+  compressToggle->setEnabled(canCompress);
+  connect(compressToggle, &QCheckBox::toggled, this, [](bool checked) {
+    QSettings().setValue(QStringLiteral("performance/compressSleepingTabs"), checked);
+  });
+  auto *compressRow = settingRow(
+      timingCard,
+      I18n::text(QStringLiteral("settings.performance.compress_sleeping_tabs")),
+      I18n::text(QStringLiteral("settings.performance.compress_sleeping_tabs_desc")),
+      compressToggle,
+      BrowserIcon::Performance,
+      false);
+  if (!canCompress) {
+    if (auto *description = compressRow->findChild<QLabel *>(QStringLiteral("settings-row-description"))) {
+      auto *why = new QLabel(I18n::text(QStringLiteral("settings.performance.compress_sleeping_tabs_unavailable")),
+                             description->parentWidget());
+      why->setObjectName(QStringLiteral("settings-compress-sleeping-unavailable"));
+      why->setWordWrap(true);
+      description->parentWidget()->layout()->addWidget(why);
+    }
+  }
+  addRow(timingCard, compressRow);
+
   // What sleeps now, and why the others do not.
   auto *sleepingRow = settingRow(
       timingCard,

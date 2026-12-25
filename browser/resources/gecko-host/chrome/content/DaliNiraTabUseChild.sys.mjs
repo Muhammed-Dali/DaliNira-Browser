@@ -46,3 +46,35 @@ export class DaliNiraTabUseChild extends JSWindowActorChild {
     this.sendAsyncMessage("TabUse:State", state);
   }
 }
+
+/* Whether a player of the document runs right now, muted ones included, for
+ * page-swap.js (which registers this actor only with page-swap-v1). A paused
+ * player is not running, however far it got; one that waits for data is.
+ *
+ * Gecko (HTMLMediaElement.cpp, 153.9) queues "play", "pause" or "emptied" at
+ * every change of `paused`, and pauses a player that ends or leaves the page,
+ * so `paused` alone says it. Putting a tab to sleep stops its timers, not its
+ * players or these events.
+ */
+const PLAYING_EVENTS = ["play", "playing", "pause", "emptied"];
+
+export class DaliNiraTabPlayingChild extends JSWindowActorChild {
+  known = new WeakSet();
+  running = new Set();
+  reported = false;
+
+  handleEvent(event) {
+    const media = event.target;
+    if (!this.contentWindow?.HTMLMediaElement.isInstance(media)) return;
+    if (!this.known.has(media)) {
+      this.known.add(media);
+      for (const type of PLAYING_EVENTS) media.addEventListener(type, this, { mozSystemGroup: true });
+    }
+    if (media.paused) this.running.delete(media);
+    else this.running.add(media);
+    const playing = this.running.size > 0;
+    if (playing === this.reported) return;
+    this.reported = playing;
+    this.sendAsyncMessage("TabPlaying:State", { playing });
+  }
+}

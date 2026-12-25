@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 
 #include <QScopeGuard>
 
@@ -67,6 +68,7 @@ const QSet<QString> &hostMessageTypes() {
       QStringLiteral("extension-install"), QStringLiteral("extension-sidebar"),
       QStringLiteral("drm-status"), QStringLiteral("drm-event"),
       QStringLiteral("media-session"), QStringLiteral("containers-changed"),
+      QStringLiteral("content-process"), QStringLiteral("content-process-gone"),
   };
   return types;
 }
@@ -555,6 +557,12 @@ bool GeckoIpcServer::isValidThemeList(const QJsonValue &themes) {
         return false;
   }
   return true;
+}
+
+bool GeckoIpcServer::isValidPageProcessId(const QJsonValue &value) {
+  const qint64 pid = value.toInteger(-1);
+  return value.isDouble() && value.toDouble() == static_cast<double>(pid) && pid > 1 &&
+         pid <= std::numeric_limits<pid_t>::max();
 }
 
 bool GeckoIpcServer::isValidMediaSessionEvent(const QJsonObject &msg) {
@@ -1137,6 +1145,7 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     loginCapture_ = loginCaptureRequested_ && features.contains(QStringLiteral("login-capture-v1"));
     drm_ = drmRequested_ && features.contains(QStringLiteral("drm-v1"));
     mediaSession_ = mediaSessionRequested_ && features.contains(QStringLiteral("media-session-v1"));
+    pageSwap_ = pageSwapRequested_ && features.contains(QStringLiteral("page-swap-v1"));
     lifecycleFreeze_ = pageOperations_ && features.contains(QStringLiteral("lifecycle-freeze-v1"));
     lifecycleDiscard_ = lifecycleFreeze_ && features.contains(QStringLiteral("lifecycle-discard-v1"));
     networkFilter_ = networkFilterRequested_ && features.contains(QStringLiteral("network-filter-v1"));
@@ -1169,6 +1178,7 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     if (loginCapture_) accepted.append(QStringLiteral("login-capture-v1"));
     if (drm_) accepted.append(QStringLiteral("drm-v1"));
     if (mediaSession_) accepted.append(QStringLiteral("media-session-v1"));
+    if (pageSwap_) accepted.append(QStringLiteral("page-swap-v1"));
     if (lifecycleFreeze_) accepted.append(QStringLiteral("lifecycle-freeze-v1"));
     if (lifecycleDiscard_) accepted.append(QStringLiteral("lifecycle-discard-v1"));
     if (networkFilter_) accepted.append(QStringLiteral("network-filter-v1"));
@@ -1592,10 +1602,22 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     valid = valid && drm_ && isValidDrmEvent(msg);
   } else if (type == QLatin1String("media-session")) {
     valid = valid && mediaSession_ && isValidMediaSessionEvent(msg);
+  } else if (type == QLatin1String("content-process") || type == QLatin1String("content-process-gone")) {
+    valid = pageSwap_ && msg.size() == 4 && isValidPageProcessId(msg.value(QStringLiteral("pid")));  // type, sessionId, sequence, pid
   } else if (type == QLatin1String("ack") || type == QLatin1String("error")) {
     valid = msg.value(QStringLiteral("command")).isString();
     if (msg.contains(QStringLiteral("tabId"))) valid = valid && validTabId(msg.value(QStringLiteral("tabId")));
-    if (type == QLatin1String("error")) valid = valid && msg.value(QStringLiteral("code")).isString();
+    if (type == QLatin1String("error")) {
+      valid = valid && msg.value(QStringLiteral("code")).isString();
+    } else if (msg.value(QStringLiteral("command")) == QLatin1String("swappable_processes")) {
+      // page-swap-v1: exactly {command, requestId, data: {pids}}.
+      const QJsonValue data = msg.value(QStringLiteral("data"));
+      const QJsonValue pids = data.toObject().value(QStringLiteral("pids"));
+      const QJsonArray list = pids.toArray();
+      valid = valid && pageSwap_ && msg.size() == 6 && msg.value(QStringLiteral("requestId")).isString() &&
+              data.isObject() && data.toObject().size() == 1 && pids.isArray() && list.size() <= kMaxSwappableProcesses &&
+              std::all_of(list.cbegin(), list.cend(), isValidPageProcessId);
+    }
   }
   valid = valid && validWindowReport(type, msg);
   if (!valid) {

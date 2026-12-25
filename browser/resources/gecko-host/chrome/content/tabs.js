@@ -663,6 +663,7 @@ const DngTabs = (() => {
           ...(DngLogin.enabled ? { fill_login: ["tabId", "documentId", "origin", "username", "password"] } : {}),
           ...(DngDrm.enabled ? { drm_status: [], drm_install_widevine: [], drm_check_updates: ["install"], drm_remove_widevine: [] } : {}),
           ...(DngMediaControl.enabled ? { media_control_action: ["tabId", "action", "offset", "position"] } : {}),
+          ...(DngPageSwap.enabled ? { swappable_processes: [] } : {}),
           ...(DngCore.enabled ? { set_zoom: ["tabId", "zoom"], find: ["tabId", "text", "backwards", "caseSensitive", "again", "findSequence"],
             find_clear: ["tabId"], permission_response: ["tabId", "permissionId", "grant", "remember", "camera", "microphone"],
             stop_capture: ["tabId"] } : {}),
@@ -707,6 +708,7 @@ const DngTabs = (() => {
       }
       if (msg.type.startsWith("container")) { response.data = containerRequest(msg); DngIpc.send("ack", response); return; }
       if (msg.type === "list_tabs") { list(msg.requestId); return; }
+      if (msg.type === "swappable_processes") { response.data = DngPageSwap.swappable(); DngIpc.send("ack", response); return; }
       if (msg.type === "worker_network_response") { DngNetwork.answer(null, msg); DngIpc.send("ack", response); return; }
       if (msg.type === "set_privacy_policy") { response.data = DngPrivacy.set(msg); DngIpc.send("ack", response); return; }
       if (msg.type === "extension_manage_ubo") {

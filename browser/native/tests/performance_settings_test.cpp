@@ -29,6 +29,15 @@ using namespace dalinira;
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
 
+  // Counted, not asserted: an abort would dump core.
+  int failures = 0;
+  const auto check = [&failures](bool ok, const char *what) {
+    if (!ok) {
+      std::cerr << "FAILED: " << what << std::endl;
+      ++failures;
+    }
+  };
+
   QTemporaryDir settingsRoot;
   assert(settingsRoot.isValid());
   QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -57,6 +66,7 @@ int main(int argc, char **argv) {
   hooks.syncNewTabs = [] {};
   hooks.refreshBookmarks = [] {};
   hooks.performanceManager = [&perfManager] { return perfManager; };
+  hooks.swapSafety = [] { return SwapSafety::Safe; };
 
   SettingsPage page(&profileService, std::move(hooks));
   page.resize(960, 700);
@@ -244,6 +254,47 @@ int main(int argc, char **argv) {
   assert(!perfManager->sleepMediaTabs());
   assert(page.findChild<QLabel *>(QStringLiteral("settings-sleeping-count-label")) != nullptr);
 
+  // Compressing the memory of sleeping tabs: off by default, stored on click.
+  const QString compressKey = QStringLiteral("performance/compressSleepingTabs");
+  auto *compressToggle = page.findChild<QCheckBox *>(QStringLiteral("settings-compress-sleeping-toggle"));
+  check(compressToggle != nullptr, "compress toggle exists");
+  if (compressToggle) {
+    check(compressToggle->isEnabled() && !compressToggle->isChecked() && !settings.contains(compressKey),
+          "compress toggle is usable and off by default");
+    check(page.findChild<QLabel *>(QStringLiteral("settings-compress-sleeping-unavailable")) == nullptr,
+          "no reason while it is available");
+    compressToggle->click();
+    check(compressToggle->isChecked() && settings.value(compressKey).toBool(), "turning it on stores true");
+  }
+  // Without swap in RAM: shown as off with the reason, the stored value kept.
+  // Reasons that can pass while running keep the switch usable.
+  for (const SwapSafety safety : {SwapSafety::NoSwap, SwapSafety::NoZram, SwapSafety::DiskPreferred,
+                                  SwapSafety::ZramWriteback, SwapSafety::ZramTooFull}) {
+    const bool unavailable = safety == SwapSafety::NoSwap || safety == SwapSafety::NoZram;
+    settings.setValue(compressKey, true);
+    SettingsPage::Hooks other;
+    other.searchEngine = [] { return QStringLiteral("Google"); };
+    other.setSearchEngine = [](const QString &) {};
+    other.syncNewTabs = [] {};
+    other.refreshBookmarks = [] {};
+    other.performanceManager = [&perfManager] { return perfManager; };
+    other.swapSafety = [safety] { return safety; };
+    SettingsPage otherPage(&profileService, std::move(other));
+    otherPage.resize(960, 700);
+    otherPage.show();
+    otherPage.setCategory(SettingsPage::Category::Performance);
+    QApplication::processEvents();
+    auto *toggle = otherPage.findChild<QCheckBox *>(QStringLiteral("settings-compress-sleeping-toggle"));
+    auto *why = otherPage.findChild<QLabel *>(QStringLiteral("settings-compress-sleeping-unavailable"));
+    check(toggle && toggle->isEnabled() == !unavailable && toggle->isChecked() == !unavailable,
+          "availability follows the swap state");
+    check(unavailable ? why && why->isVisible() && why->text() == QStringLiteral(
+                            "Bu bilgisayarda kullanılamıyor: RAM içinde takas (zram) gerekiyor.")
+                      : why == nullptr,
+          "the reason is shown only when unavailable");
+    check(settings.value(compressKey).toBool(), "the stored value is not changed");
+  }
+
   // --------------------------------------------------------------------------
   // Test 4: Site Exceptions Allowlist Editor
   // --------------------------------------------------------------------------
@@ -381,6 +432,8 @@ int main(int argc, char **argv) {
   perfManager->setDiscardEnabled(false);
   perfManager->setSleepMediaTabs(true);
   perfManager->setFullSleepAfterSeconds(900);
+  if (compressToggle) compressToggle->setChecked(true);
+  settings.setValue(compressKey, true);
   assert(perfManager->policyMode() == PerformancePolicyMode::MemorySaver);
   assert(!perfManager->isDiscardEnabled());
 
@@ -394,6 +447,8 @@ int main(int argc, char **argv) {
   assert(perfManager->sleepAfterMs() == 0);
   assert(perfManager->fullSleepAfterSeconds() == 0 && sleepAfter->currentIndex() == 0 && fullSleep->currentIndex() == 0);
   assert(!perfManager->sleepMediaTabs());
+  check(!settings.contains(compressKey), "restore defaults removes the compress key");
+  check(compressToggle && !compressToggle->isChecked(), "restore defaults shows the switch off");
 
   // --------------------------------------------------------------------------
   // Test 7: Zero Forbidden Technical Terms in UI
@@ -482,5 +537,5 @@ int main(int argc, char **argv) {
     }
   }
 
-  return 0;
+  return failures == 0 ? 0 : 1;
 }

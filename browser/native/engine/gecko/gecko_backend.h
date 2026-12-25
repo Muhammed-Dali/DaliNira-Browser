@@ -65,6 +65,9 @@ class GeckoBackend : public EngineBackend {
     // when isolated=true / Tor); see GeckoHostProcess::Config::cursorTheme.
     QString cursorTheme;
     int cursorSize = 0;
+    // Page processes are reported and may be asked for (page-swap-v1);
+    // never used when isolated=true / Tor.
+    bool pageSwap = false;
     // The caller must start this backend's session with an isolated launcher.
     bool isolated = false;
   };

@@ -78,6 +78,7 @@ bool TorJailedGeckoHost::startSession(TorGeckoController &controller,
   cfg.loginCapture = false;
   cfg.drm = false;
   cfg.mediaSession = false;
+  cfg.pageSwap = false;
   cfg.audioSinkName.clear();
   cfg.microphoneName.clear();
   cfg.cursorTheme.clear();

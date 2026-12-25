@@ -42,6 +42,7 @@ these features are still off. Turn on the ones you want:
 | Simple mode | Off | **Settings → Features → Simple mode** |
 | Notes | Off | **Settings → Features → Notes** |
 | Tab archive | Off | **Settings → Performance → Tab archive → Archive unused tabs** |
+| Compress the memory of sleeping tabs | Off | **Settings → Performance → Sleep timing** (needs zram; takes effect after a restart) |
 | Tab preview images | Off | **Settings → Features → Tab preview images**, or **Settings → Performance** |
 | Translucent side panel | Off | **Settings → Appearance → Translucent side panel** (side layouts) |
 | Icons while the side panel is hidden | Off | **Settings → Appearance → Show icons while hidden (narrow strip)** (needs **Auto-hide side tabs**) |
@@ -114,6 +115,10 @@ the first start.
   (**Alt+Shift+B**).
 - **Tab styles:** rounded, square and other shapes for the tabs at the top and
   in the side panel, under **Settings → Appearance**.
+- **New tab shortcut:** **Ctrl+T** adds a new tab in the background and keeps
+  you on the current page, with its text cursor and full screen; each press adds
+  one. The **+** button and the menus switch to the new tab. In a web app window
+  **Ctrl+T** opens a normal browser window.
 - **Tab groups**, tab search, duplicate and pinned tabs, and reopening closed
   tabs.
 - **Dragging tabs between windows:** on KDE Plasma 6.1 or later (Wayland), a
@@ -291,6 +296,13 @@ anonymity protections.
   **Settings → Performance → Sleep timing**. Tabs with
   unsaved form input are never put to sleep automatically. Sites you add to the
   never-sleep list stay awake.
+- **Compress the memory of sleeping tabs** (off by default, **Settings →
+  Performance → Sleep timing**): tabs in light sleep use less RAM and come back
+  without reloading. It needs zram (swap in RAM), takes effect after a restart
+  and never asks for a password; without zram the switch is unavailable and says
+  why. The tab in use, private windows, Tor tabs, tabs that play audio or video
+  and calls are left alone. If the system does not allow the memory groups,
+  nothing is moved and the browser works as before.
 - At startup only the tab you were on loads; the other tabs load when you open
   them.
 - **Settings → Performance** shows how much memory DaliNira is using.

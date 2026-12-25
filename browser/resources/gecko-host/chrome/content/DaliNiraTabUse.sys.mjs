@@ -2,15 +2,20 @@
  * { mediaInUse, dialogOpen } of the tab's state report. DaliNira's tab archive
  * leaves such a tab open; mediaInUse never influences tab sleeping. */
 const active = new Map();  // actor -> { media, dialog }, only documents with either
+const playing = new Set();  // DaliNiraTabPlaying actors of documents with a running player
 
+// Whether the actor's document is one the tab shows, in any frame.
+function shows(tab, actor) {
+  let windowGlobal = null;
+  try { windowGlobal = actor.manager; } catch (e) {}  // being destroyed
+  const context = windowGlobal?.browsingContext;
+  // Not a document that was left and waits for "back".
+  return !!context && context.currentWindowGlobal === windowGlobal && context.top?.embedderElement === tab.browser;
+}
 function frames(tab) {
   const found = { media: false, dialog: false };
   for (const [actor, state] of active) {
-    let windowGlobal = null;
-    try { windowGlobal = actor.manager; } catch (e) {}  // being destroyed
-    const context = windowGlobal?.browsingContext;
-    // Not a document that was left and waits for "back".
-    if (!context || context.currentWindowGlobal !== windowGlobal || context.top?.embedderElement !== tab.browser) continue;
+    if (!shows(tab, actor)) continue;
     found.media ||= state.media;
     found.dialog ||= state.dialog;
   }
@@ -39,5 +44,14 @@ export const DaliNiraTabUse = {
     if (context?.mediaController?.isPlaying) use.sound = true;
     use.mediaInUse = media || (use.sound && !use.player);
     return { mediaInUse: use.mediaInUse, dialogOpen: dialog };
+  },
+  // Not part of the tab's state report: whether a player in the tab's page
+  // runs at this moment. Only known with page-swap-v1 (page-swap.js).
+  updatePlaying(actor, on) {
+    if (on) playing.add(actor);
+    else playing.delete(actor);
+  },
+  playing(tab) {
+    return [...playing].some(actor => shows(tab, actor));
   },
 };

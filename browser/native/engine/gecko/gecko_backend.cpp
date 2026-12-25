@@ -601,6 +601,7 @@ bool GeckoBackend::initialize(const EngineStorageManager &storage) {
   session.cursorSize = config_.isolated ? 0 : config_.cursorSize;
   session.drm = !config_.isolated;
   session.mediaSession = !config_.isolated;
+  session.pageSwap = config_.pageSwap && !config_.isolated;
   if (!session_->start(session, &error)) {
     lastError_ = error;
     qCWarning(lcGeckoBackend) << "the Gecko host did not start:" << error;

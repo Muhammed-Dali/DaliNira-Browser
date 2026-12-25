@@ -274,7 +274,7 @@ void applySettingsAppearance(QWidget *page) {
     #settings-page QComboBox[durationButton="true"]::drop-down { width:0; border:none; }
     #settings-page QComboBox[durationButton="true"]::down-arrow { image:none; }
     QWidget[durationRow="true"] #settings-row-title:disabled, QWidget[durationRow="true"] #settings-row-description:disabled { color:#7b8b9c; }
-    #settings-row-note, #settings-sleep-obstacles-label { color:%7; font-size:12px; }
+    #settings-row-note, #settings-sleep-obstacles-label, #settings-compress-sleeping-unavailable { color:%7; font-size:12px; }
     #settings-sleeping-count-label { font-weight:600; }
     #settings-page QSlider::sub-page:horizontal { background:%1; border-radius:2px; }
     #settings-page QSlider::handle:horizontal { border-color:%1; }
@@ -3902,6 +3902,10 @@ QWidget *SettingsPage::createResetSection() {
     QSettings().remove(QLatin1String(dalinira::desktop_tabs::TabHoverPreview::kSettingsKey));  // default: off
     if (auto *toggle = findChild<QCheckBox *>(QStringLiteral("settings-tab-preview-images-toggle")))
       toggle->setChecked(false);
+    // Removed after unchecking: the switch stores its state on every change.
+    if (auto *toggle = findChild<QCheckBox *>(QStringLiteral("settings-compress-sleeping-toggle")))
+      toggle->setChecked(false);
+    QSettings().remove(QStringLiteral("performance/compressSleepingTabs"));
     refreshPreferences();
   });
   return section.page;

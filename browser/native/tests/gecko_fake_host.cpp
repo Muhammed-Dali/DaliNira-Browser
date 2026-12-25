@@ -85,7 +85,7 @@ class FakeHost : public QObject {
     sessionId_ = randomHex(16);
     QJsonObject hello{{"type", "hello"}, {"protocol", 1}, {"supportedProtocols", QJsonArray{1, 2, 3}},
                       {"sessionId", sessionId_}, {"token", token_}, {"pid", QCoreApplication::applicationPid()}};
-    QJsonArray features{QStringLiteral("containers-v1")};
+    QJsonArray features{QStringLiteral("containers-v1"), QStringLiteral("page-swap-v1")};
     if (qEnvironmentVariable("DNG_FAKE_NO_CORE_FEATURES") != QLatin1String("1")) features.append(QStringLiteral("core-features-v1"));
     if (qEnvironmentVariable("DNG_FAKE_NO_CONTEXT_MENU") != QLatin1String("1")) features.append(QStringLiteral("context-menu-v1"));
     if (qEnvironmentVariable("DNG_FAKE_NO_LOGIN_FILL") != QLatin1String("1")) features.append(QStringLiteral("login-fill-v1"));
@@ -245,6 +245,10 @@ class FakeHost : public QObject {
       const QString tag = message.value(QStringLiteral("windowTag")).toString();
       Tab &first = createTab({}, QStringLiteral("startup"), {});
       activate(first.id);
+      // page-swap-v1 as the real host: the processes born before the welcome.
+      pageSwap_ = message.value(QStringLiteral("features")).toArray().contains(QStringLiteral("page-swap-v1"));
+      if (pageSwap_)
+        for (const int pid : {5001, 5002}) send({{"type", "content-process"}, {"pid", pid}});
       send({{"type", "window-tagged"}, {"tag", tag}});
       return;
     }
@@ -357,6 +361,14 @@ class FakeHost : public QObject {
       ack(message, tabId);
       send({{"type", "recovered"}, {"tabId", tabId}, {"url", tab.url}, {"contentPid", contentPid()}});
       sendState(tab);
+    } else if (type == QLatin1String("swappable_processes")) {
+      if (!pageSwap_) {
+        error(message, QStringLiteral("unknown-command"));
+        return;
+      }
+      send({{"type", "content-process-gone"}, {"pid", 5002}});
+      send({{"type", "ack"}, {"command", type}, {"requestId", message.value("requestId")},
+            {"data", QJsonObject{{"pids", QJsonArray{5001}}}}});
     } else if (type == QLatin1String("list_tabs")) {
       QJsonArray tabs;
       for (const QString &id : std::as_const(order_))
@@ -628,6 +640,7 @@ class FakeHost : public QObject {
   qint64 sequence_ = 0;
   qint64 commandSequence_ = 0;
   bool welcomed_ = false;
+  bool pageSwap_ = false;
 };
 
 void writeReport(const QStringList &arguments) {

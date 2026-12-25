@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(DaliNiraBrowser VERSION 9.1.5 LANGUAGES CXX)
+project(DaliNiraBrowser VERSION 9.1.6 LANGUAGES CXX)
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
   set(CMAKE_INSTALL_PREFIX "/usr" CACHE PATH "Default install prefix" FORCE)
@@ -234,6 +234,8 @@ add_custom_target(dalinira-browser-policy DEPENDS ${DALI_POLICY_JSON})
 set(CORE_SOURCES
   browser/native/core/application_identity.cpp
   browser/native/core/egl_vendor_policy.cpp
+  browser/native/core/swap_safety.cpp
+  browser/native/core/page_process_groups.cpp
   browser/native/core/single_instance.cpp
   browser/native/core/web_app_installer.cpp
   browser/native/core/default_browser_integration.cpp
@@ -273,6 +275,7 @@ set(NEWTAB_SOURCES
 
 set(DESKTOP_TABS_SOURCES
   browser/native/desktop_tabs/tab_manager.cpp
+  browser/native/desktop_tabs/tab_swap_controller.cpp
   browser/native/desktop_tabs/tab_usage_tracker.cpp
   browser/native/desktop_tabs/tab_performance_manager.cpp
   browser/native/desktop_tabs/tab_lifecycle_adapter.cpp
@@ -617,6 +620,10 @@ if(DALINIRA_BUILD_TESTS)
     COMMAND dalinira-browser-gecko-adapter-test --containers-protocol)
   set_tests_properties(browser-gecko-containers-protocol PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 30)
+  add_test(NAME browser-gecko-page-swap-protocol
+    COMMAND dalinira-browser-gecko-adapter-test --page-swap-protocol)
+  set_tests_properties(browser-gecko-page-swap-protocol PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 40)
   add_test(NAME browser-gecko-web-app-navigation-protocol
     COMMAND dalinira-browser-gecko-adapter-test --web-app-navigation-protocol)
   set_tests_properties(browser-gecko-web-app-navigation-protocol PROPERTIES
@@ -1287,6 +1294,10 @@ set(DALINIRA_TEST_LANDLOCK ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/
   add_test(NAME browser-gecko-tab-use-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_tab_use_test.mjs)
   set_tests_properties(browser-gecko-tab-use-unit PROPERTIES LABELS "gecko;unit" TIMEOUT 15)
+  # Which page processes may be swapped out (sleeping tabs' memory to zram).
+  add_test(NAME browser-gecko-page-swap
+    COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_page_swap_test.mjs)
+  set_tests_properties(browser-gecko-page-swap PROPERTIES LABELS "gecko;unit" TIMEOUT 15)
   add_test(NAME browser-gecko-letterbox-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_letterbox_test.mjs)
   add_test(NAME browser-gecko-tab-url-unit
@@ -1498,6 +1509,40 @@ target_link_libraries(dalinira-browser-egl-vendor-policy-test PRIVATE Qt6::Core)
 add_test(NAME browser-egl-vendor-policy COMMAND dalinira-browser-egl-vendor-policy-test)
 set_tests_properties(browser-egl-vendor-policy PROPERTIES
   ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+
+# Whether swapping stays in zram (pure: /proc/swaps text + backing_dev reader).
+add_executable(dalinira-browser-swap-safety-test
+  browser/native/tests/swap_safety_test.cpp
+  browser/native/core/swap_safety.cpp
+)
+target_include_directories(dalinira-browser-swap-safety-test PRIVATE browser/native)
+target_link_libraries(dalinira-browser-swap-safety-test PRIVATE Qt6::Core)
+add_test(NAME browser-swap-safety COMMAND dalinira-browser-swap-safety-test)
+set_tests_properties(browser-swap-safety PROPERTIES TIMEOUT 60)
+
+# The app's scope and one memory group per page process, on a simulated cgroup
+# tree in a temporary directory (no real cgroup, no D-Bus).
+add_executable(dalinira-browser-page-process-groups-test
+  browser/native/tests/page_process_groups_test.cpp
+  browser/native/core/page_process_groups.cpp
+)
+target_include_directories(dalinira-browser-page-process-groups-test PRIVATE browser/native)
+target_link_libraries(dalinira-browser-page-process-groups-test PRIVATE Qt6::Core Qt6::DBus)
+add_test(NAME browser-page-process-groups COMMAND dalinira-browser-page-process-groups-test)
+set_tests_properties(browser-page-process-groups PROPERTIES TIMEOUT 60)
+
+# When the memory of sleeping tabs moves to zram, on fake backends (no cgroup,
+# no Gecko host).
+add_executable(dalinira-browser-tab-swap-controller-test
+  browser/native/tests/tab_swap_controller_test.cpp
+  browser/native/desktop_tabs/tab_swap_controller.cpp
+  browser/native/core/page_process_groups.cpp
+  browser/native/core/swap_safety.cpp
+)
+target_include_directories(dalinira-browser-tab-swap-controller-test PRIVATE browser/native)
+target_link_libraries(dalinira-browser-tab-swap-controller-test PRIVATE Qt6::Core Qt6::DBus)
+add_test(NAME browser-tab-swap-controller COMMAND dalinira-browser-tab-swap-controller-test)
+set_tests_properties(browser-tab-swap-controller PROPERTIES TIMEOUT 60)
 
 # The shared Web Audio effects engine without pages or engine processes.
 add_executable(dalinira-browser-web-audio-engine-unit-test
@@ -3796,7 +3841,7 @@ if(NOT DALINIRA_GECKO_TEST_HOOKS)
     browser-gecko-focus-handoff browser-gecko-startup-cancellation-sealed browser-gecko-startup-x11-fixture-sealed
     browser-gecko-navigation-confirmation-unit browser-gecko-audio-boundary-unit browser-gecko-host-package-no-test-hooks
     browser-gecko-password-policy-unit browser-gecko-password-boundary-unit browser-gecko-login-capture-unit
-    browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-media-rules-unit browser-gecko-tab-use-unit browser-gecko-letterbox-unit browser-gecko-tab-url-unit browser-gecko-containers-unit browser-gecko-tiling-unit browser-gecko-blocker-gate-unit browser-gecko-tiling-protocol browser-gecko-late-shutdown browser-gecko-sleeping-tab-switch browser-gecko-automatic-sleep browser-gecko-print-request-protocol browser-gecko-window-print-request browser-gecko-window-close-after-page-gone browser-gecko-window-tiling browser-gecko-window-tiling-ui browser-gecko-host-prefs-unit browser-gecko-pdf-viewer-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
+    browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-media-rules-unit browser-gecko-tab-use-unit browser-gecko-page-swap browser-gecko-page-swap-protocol browser-gecko-letterbox-unit browser-gecko-tab-url-unit browser-gecko-containers-unit browser-gecko-tiling-unit browser-gecko-blocker-gate-unit browser-gecko-tiling-protocol browser-gecko-late-shutdown browser-gecko-sleeping-tab-switch browser-gecko-automatic-sleep browser-gecko-print-request-protocol browser-gecko-window-print-request browser-gecko-window-close-after-page-gone browser-gecko-window-tiling browser-gecko-window-tiling-ui browser-gecko-host-prefs-unit browser-gecko-pdf-viewer-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
     browser-gecko-runtime-extraction-unit browser-gecko-low-memory-unit browser-gecko-page-thumbnail-unit browser-gecko-unsaved-input-unit
     browser-gecko-window browser-gecko-web-app-management browser-gecko-web-app-prompt browser-gecko-web-app-identity-protocol
     browser-gecko-web-app-navigation browser-gecko-web-app-navigation-protocol browser-gecko-containers-protocol browser-gecko-window-containers browser-gecko-window-link-clicks browser-gecko-window-media-player browser-gecko-window-simple-notes browser-gecko-local-media-playback browser-gecko-newtab-customize-layout browser-gecko-window-workspaces browser-gecko-window-workspaces-grid browser-gecko-window-workspaces-screenshots

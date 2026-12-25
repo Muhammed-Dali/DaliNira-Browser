@@ -27,7 +27,7 @@ const DngIpc = (() => {
     "containers_sync", "container_create", "container_update", "container_remove",
     "extension_menu_click", "extension_sidebar",
     "drm_status", "drm_install_widevine", "drm_check_updates", "drm_remove_widevine",
-    "media_control_action",
+    "media_control_action", "swappable_processes",
     // <dng-test-hooks>
     ...(Services.env.get("DNG_TEST_INPUT") === "1" ? ["test_key", "test_newtab", "test_windows", "test_move_fault", "test_network", "test_context_menu", "test_page_operation", "test_lifecycle", "test_lifecycle_case", "test_ubo_ui"] : []),
     // </dng-test-hooks>
@@ -78,6 +78,8 @@ const DngIpc = (() => {
     if (closed || !output) {
       return false;
     }
+    // Every change of a tab's microphone and camera state passes here (core.js).
+    if (type === "media-capture") DngPageSwap.noteCapture(data);
     const envelope = welcomed && negotiatedProtocol === 3
       ? { sessionId, sequence: ++eventSequence } : {};
     const payload = encoder.encode(JSON.stringify({ ...data, ...envelope, type }));
@@ -129,6 +131,7 @@ const DngIpc = (() => {
       DngDrm.negotiate(msg.features);
       DngMediaControl.negotiate(msg.features);
       DngLifecycle.negotiate(msg.features);
+      DngPageSwap.negotiate(msg.features);
       DngDisplays.negotiate(msg.features);
       handlers.onWelcome(msg.windowTag, msg.windowId);
       return;
@@ -234,6 +237,7 @@ const DngIpc = (() => {
     send("hello", { protocol: PROTOCOL, supportedProtocols: [1, 2, 3], features: [DngTabs.containersFeature, DngNewTab.feature, DngCore.feature, DngNetwork.feature, DngNetwork.workerFeature, DngPrivacy.feature, DngPrivacy.overrideFeature, DngPrivacy.cookieNoticesFeature, DngPrivacy.dataFeature, DngContextMenu.feature, DngContextMenu.editFeature, DngWebApp.feature, DngFullscreen.feature, DngPageOperations.feature, DngLifecycle.feature,
       DngWebApp.identityFeature, DngNetwork.webAppNavigationFeature, DngLifecycle.discardFeature, DngPageOperations.translationFeature, DngPageOperations.audioFeature, DngPageTools.feature, DngLogin.feature,
       ...(!Services.prefs.getBoolPref("dalinira.tor.mode", false) ? [DngLoginCapture.feature, DngDrm.feature, DngMediaControl.feature] : []),
+      ...DngPageSwap.offered,
       DngDisplays.feature, DngDisplays.embeddedFeature, DngDisplays.embeddedSizeFeature, DngDisplays.tabMoveFeature, DngDisplays.privateFeature, DngDisplays.tilingFeature], sessionId, token, pid: Services.appinfo.processID });
     input.asyncWait({ onInputStreamReady: onReadable }, 0, 0, Services.tm.mainThread);
   }

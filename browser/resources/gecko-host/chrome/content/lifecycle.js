@@ -9,6 +9,16 @@ const DngLifecycle = (() => {
   let enabled = false;
   let discardEnabled = false;
   function state(t) { return t.lifecycleDiscarded ? "discarded" : t.lifecycleFrozen ? "frozen" : "active"; }
+  // For page-swap.js: "frozen" only while the tab still shows exactly its
+  // frozen documents, off screen and with no transition under way.
+  function settledState(t) {
+    if (t.lifecycleResume || t.lifecycleBusy || t.lifecycleWake) return "waking";
+    if (t.lifecycleDiscarded) return "discarded";
+    if (!t.lifecycleFrozen || t.crashed || t.recovering || t.moving || t.closing || t.presented === true ||
+        DngTabs.isTiled(t) || (DngTabs.isActive(t) && t.presented !== false)) return "active";
+    try { return tree(t).signature === t.lifecycleSignature ? "frozen" : "active"; }
+    catch (e) { return "active"; }
+  }
   function cachedPage(t) {
     if (!t?.lifecycleSaved) return null;
     if (t.lifecycleDiscarded)
@@ -321,7 +331,7 @@ const DngLifecycle = (() => {
     }
     return result;
   }
-  return { feature, discardFeature, command, resume, poll, test, testCase, cachedPage, state, interruptRestore, get enabled() { return enabled; },
+  return { feature, discardFeature, command, resume, poll, test, testCase, cachedPage, state, settledState, interruptRestore, get enabled() { return enabled; },
     get discardEnabled() { return discardEnabled; },
     negotiate(features) {
       enabled = Array.isArray(features) && features.includes(feature);

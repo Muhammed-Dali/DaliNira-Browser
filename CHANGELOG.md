@@ -4,6 +4,20 @@ All notable release-facing changes to DaliNira Browser are documented here.
 
 ## [Unreleased]
 
+## [9.1.6] - 2026-12-26
+
+### Added
+
+- Compress the memory of sleeping tabs (Settings > Performance > Sleep timing, off by default): tabs in light sleep use less RAM and come back without reloading. It needs swap in RAM (zram), leaves private windows and Tor tabs alone, and takes effect after a restart.
+
+### Changed
+
+- Ctrl+T (the New tab shortcut) now adds the new tab without switching to it: you stay on the current page, and each press adds one more tab. The + button and menus still switch to the new tab.
+
+### Fixed
+
+- Wikipedia and other sites whose own script sets their switches now reach automatic full sleep. A choice the page made by itself no longer counts as unsaved input; your own choices and typed text still keep the tab awake.
+
 ## [9.1.5] - 2026-12-25
 
 ### Added

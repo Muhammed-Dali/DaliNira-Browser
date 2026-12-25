@@ -2984,6 +2984,122 @@ void checkContainersProtocol(const QString &base, const Paths &paths) {
   checkContainerRegistry(paths);
 }
 
+// page-swap-v1: only when DaliNira asks for it; process reports carry one
+// process id and nothing else, the answer a bounded list of them; anything
+// else ends the session.
+void checkPageSwapProtocol(const QString &base, const Paths &paths) {
+  const auto valid = [](const QJsonValue &pid) { return GeckoIpcServer::isValidPageProcessId(pid); };
+  CHECK(valid(2) && valid(4194304) && valid(2147483647));
+  for (const QJsonValue &bad : {QJsonValue(1), QJsonValue(0), QJsonValue(-5), QJsonValue(12.5), QJsonValue("12"), QJsonValue(true),
+                                QJsonValue(), QJsonValue(QJsonValue::Undefined), QJsonValue(2147483648.0), QJsonValue(1e300)})
+    CHECK(!valid(bad));
+
+  const auto pids = [](int count) {
+    QJsonArray list;
+    for (int i = 0; i < count; ++i) list.append(1000 + i);
+    return list;
+  };
+  const auto answer = [](const QJsonValue &data) {
+    return QJsonObject{{"type", "ack"}, {"command", "swappable_processes"}, {"requestId", "r1"}, {"data", data}};
+  };
+  const auto with = [](QJsonObject message, const char *key, const QJsonValue &value) {
+    message.insert(QString::fromLatin1(key), value);
+    return message;
+  };
+  const QJsonObject born{{"type", "content-process"}, {"pid", 4321}}, gone{{"type", "content-process-gone"}, {"pid", 4321}};
+  const QJsonObject list = answer(QJsonObject{{"pids", pids(2)}});
+  struct Case {
+    const char *name;
+    bool asked, offered, accepted;
+    QJsonObject message;
+  };
+  const QList<Case> cases{
+      {"started", true, true, true, born},
+      {"gone", true, true, true, gone},
+      {"no pid", true, true, false, {{"type", "content-process"}}},
+      {"init", true, true, false, with(born, "pid", 1)},
+      {"text pid", true, true, false, with(gone, "pid", "4321")},
+      {"unknown field", true, true, false, with(born, "remoteType", "web")},
+      {"unknown field, gone", true, true, false, with(gone, "childID", 7)},
+      {"list", true, true, true, list},
+      {"empty list", true, true, true, answer(QJsonObject{{"pids", QJsonArray{}}})},
+      {"512 processes", true, true, true, answer(QJsonObject{{"pids", pids(512)}})},
+      {"513 processes", true, true, false, answer(QJsonObject{{"pids", pids(513)}})},
+      {"init in the list", true, true, false, answer(QJsonObject{{"pids", QJsonArray{4321, 1}}})},
+      {"no list", true, true, false, answer(QJsonObject{})},
+      {"no data", true, true, false, {{"type", "ack"}, {"command", "swappable_processes"}, {"requestId", "r1"}}},
+      {"list is a number", true, true, false, answer(QJsonObject{{"pids", 4321}})},
+      {"extra data", true, true, false, answer(QJsonObject{{"pids", pids(1)}, {"tabs", 1}})},
+      {"extra field", true, true, false, with(list, "tabId", QStringLiteral("tab-") + QString(32, QLatin1Char('a')))},
+      {"a refusal", true, true, true,
+       {{"type", "error"}, {"command", "swappable_processes"}, {"requestId", "r1"}, {"code", "command-failed"}}},
+      {"not asked for", false, true, false, born},
+      {"not asked for, gone", false, true, false, gone},
+      {"not asked for, list", false, true, false, list},
+      {"not offered", true, false, false, born},
+  };
+  int n = 0;
+  for (const Case &c : cases) {
+    IpcFixture f(base + QStringLiteral("/swap%1").arg(n++));
+    if (c.asked) f.server.setPageSwapEnabled(true);  // off unless asked for
+    IpcClient client(f.server.socketPath());
+    QJsonObject hello = f.hello();
+    if (c.offered) hello.insert("features", QJsonArray{"page-swap-v1"});
+    client.send(hello);
+    const QJsonObject welcome = client.next();
+    CHECK(welcome.value("features").toArray().contains(QStringLiteral("page-swap-v1")) == (c.asked && c.offered));
+    CHECK(f.server.supportsPageSwap() == (c.asked && c.offered));
+    int received = 0;
+    QObject::connect(&f.server, &GeckoIpcServer::messageReceived, [&](const QJsonObject &) { ++received; });
+    QJsonObject message = with(with(c.message, "sessionId", welcome.value("sessionId")), "sequence", 1);
+    client.send(message);
+    const bool ok = c.accepted
+        ? waitUntil([&] { return received == 1; }, 3000) && f.closedReason.isEmpty()
+        : f.closed(qPrintable(QStringLiteral("invalid %1 event").arg(c.message.value("type").toString()))) && received == 0;
+    if (!ok) std::cout << "page-swap-v1 case '" << c.name << "': '" << f.closedReason.toStdString() << "'" << std::endl;
+    CHECK(ok);
+  }
+  std::cout << "PASS page-swap-v1: only when asked for; process reports and the answer strictly checked" << std::endl;
+
+  for (const bool asked : {true, false}) {
+    GeckoSession session;
+    QList<qint64> started, ended, swappable{-1};
+    int answers = 0;
+    bool beforeReady = false;
+    QObject::connect(&session, &GeckoSession::contentProcessStarted, [&](qint64 pid) { started.append(pid); });
+    QObject::connect(&session, &GeckoSession::contentProcessGone, [&](qint64 pid) { ended.append(pid); });
+    QObject::connect(&session, &GeckoSession::ready, [&] { beforeReady = started.size() == 2; });
+    const auto ask = [&] {
+      const int before = answers;
+      swappable = {-1};
+      session.requestSwappableProcesses([&](const QList<qint64> &pids) { ++answers; swappable = pids; });
+      CHECK(answers == before);  // never from inside the call
+      CHECK(waitUntil([&] { return answers == before + 1; }));
+    };
+    ask();
+    CHECK(swappable.isEmpty());  // no session yet
+    GeckoSession::Config config = sessionConfig(paths);
+    CHECK(!config.pageSwap);
+    config.pageSwap = asked;
+    QString error;
+    CHECK(session.start(config, &error));
+    CHECK(waitUntil([&] { return session.state() == GeckoSession::State::Ready; }));
+    CHECK(session.supportsPageSwap() == asked && beforeReady == asked);
+    ask();
+    CHECK(started == (asked ? QList<qint64>{5001, 5002} : QList<qint64>{}));
+    CHECK(ended == (asked ? QList<qint64>{5002} : QList<qint64>{}));
+    CHECK(swappable == (asked ? QList<qint64>{5001} : QList<qint64>{}));
+    // A session that ends under the question still answers it, with nothing.
+    int late = 0;
+    session.requestSwappableProcesses([&](const QList<qint64> &pids) { if (pids.isEmpty()) ++late; });
+    session.forceStopHost(QStringLiteral("page swap test"));
+    CHECK(waitUntil([&] { return late == 1; }));
+    ask();
+    CHECK(swappable.isEmpty());
+  }
+  std::cout << "PASS page processes reach the session's signals; the answer runs once, empty in doubt" << std::endl;
+}
+
 // Containers step 2: the container list (Gecko's ContextualIdentityService
 // in the host) mirrored in ContainerRegistry, and its changes.
 void checkContainerRegistry(const Paths &paths) {
@@ -4314,6 +4430,10 @@ int main(int argc, char *argv[]) {
   }
   if (args == QStringList{QStringLiteral("--tiling-protocol")}) {
     checkTilingProtocol(makePrivateDirectory(base + QStringLiteral("/tiling")));
+    return 0;
+  }
+  if (args == QStringList{QStringLiteral("--page-swap-protocol")}) {
+    checkPageSwapProtocol(makePrivateDirectory(base + QStringLiteral("/page-swap")), paths);
     return 0;
   }
   if (args == QStringList{QStringLiteral("--containers-protocol")}) {
