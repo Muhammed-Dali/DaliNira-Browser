@@ -6,8 +6,8 @@ DaliNira Browser actively maintains and patches the latest stable release line.
 
 | Version | Supported          | Notes |
 | ------- | ------------------ | ----- |
-| 9.0.x   | :white_check_mark: | Current stable branch |
-| < 9.0.0 | :x:                | Unsupported; please update to the latest release |
+| 9.1.x   | :white_check_mark: | Current stable branch |
+| < 9.1.0 | :x:                | Unsupported; please update to the latest release |
 
 ## Security Architecture Overview
 

@@ -2,6 +2,11 @@
 
 Thank you for your interest in contributing to DaliNira Browser. This document outlines practical guidelines to help you understand the codebase, build and test changes, and submit high-quality contributions.
 
+Not sure where to start? Pick a [good first issue](https://github.com/Muhammed-Dali/DaliNira-Browser/issues?q=is%3Aopen+label%3A%22good+first+issue%22)
+and leave a comment before you begin, or ask in
+[Discussions](https://github.com/Muhammed-Dali/DaliNira-Browser/discussions/categories/q-a).
+Everyone taking part is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ---
 
 ## 1. Development Environment

@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Question or help
+    url: https://github.com/Muhammed-Dali/DaliNira-Browser/discussions/categories/q-a
+    about: Ask about using, building or contributing to DaliNira Browser.
   - name: Security report
     url: https://github.com/Muhammed-Dali/DaliNira-Browser/security/advisories/new
     about: Report security vulnerabilities privately. Never include passwords, cookies, tokens, private URLs, or personal data in a public issue.
