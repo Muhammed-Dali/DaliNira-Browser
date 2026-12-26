@@ -6,7 +6,8 @@ uses Qt Widgets; the dedicated Gecko host runs in a separate sandboxed process.
 ## Dependencies
 
 The application requires CMake 3.20+, a C++20 compiler, Ninja, pkg-config,
-Python 3, Node.js, SQLite3, OpenSSL, libpsl, xcb and xcb-res. Required Qt 6.4+
+Python 3, Node.js, SQLite3, OpenSSL, libpsl, xcb and xcb-res. `curl` and `zstd`
+download and unpack the Gecko runtime. Required Qt 6.4+
 modules are Core, Gui, Widgets, PrintSupport, Network, Svg, Concurrent, DBus and
 Qml. Qml evaluates PAC scripts inside the restricted `dalinira-pac-sandbox`
 helper; it is not a browser engine. libsecret is detected optionally for the
@@ -16,26 +17,86 @@ Media conversion/download features can use ffmpeg and yt-dlp. Pulse requires
 an available system audio capture service. Keep the dedicated Gecko runtime's
 own media, graphics and sandbox libraries available.
 
+Native Wayland support also needs Qt 6.5+ with Qt Wayland Compositor,
+wayland-server 1.26+, wayland-protocols and xkbcommon. Ubuntu 24.04 and Debian 12
+are too old for it; build with X11 only there, as shown below.
+
+Ubuntu 24.04 and Debian 12:
+
+```bash
+sudo apt install build-essential bubblewrap ca-certificates cmake curl ffmpeg git \
+  ninja-build nodejs python3 zstd libsqlite3-dev libssl-dev libpsl-dev libxcb1-dev \
+  libxcb-res0-dev libxcb-shape0-dev pkg-config qt6-base-dev qt6-image-formats-plugins \
+  qt6-svg-dev qt6-declarative-dev libglib2.0-dev libpipewire-0.3-dev dbus
+```
+
+For Fedora and Arch Linux, the package names are in the "Install ... build
+dependencies" steps of [ci.yml](../.github/workflows/ci.yml).
+
 ## Standard application build
 
 Use the single application build directory `build/`:
 
 ```bash
-# For a fresh checkout, explicitly select the dedicated Gecko development runtime.
-export DALINIRA_GECKO_DEVELOPMENT_RUNTIME=/absolute/path/to/dedicated/gecko/runtime
 ./scripts/build-dalinira.sh
 ```
 
-The build script preserves a configured build's cached runtime path. It builds
-`build/dalinira-browser` without starting it. `DALINIRA_BUILD_JOBS` accepts 1, 2
-or 3 (default 2).
+On a fresh checkout, the script first downloads the Gecko runtime (see
+[Gecko runtime](#gecko-runtime)). Later builds keep the runtime path that is
+already configured. The script builds `build/dalinira-browser` without starting
+it. `DALINIRA_BUILD_JOBS` accepts 1, 2 or 3 (default 2).
 
-Equivalent CMake commands:
+If CMake stops because Qt 6.5 or wayland-server 1.26 is missing, build with X11
+only:
 
 ```bash
+DALINIRA_NATIVE_WAYLAND=0 ./scripts/build-dalinira.sh
+```
+
+Use the same setting for later builds, because the script turns Wayland support
+on by default.
+
+Equivalent CMake commands, which need the runtime path:
+
+```bash
+export DALINIRA_GECKO_DEVELOPMENT_RUNTIME="$(scripts/fetch-gecko-runtime.sh)"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DDALINIRA_GECKO_DEVELOPMENT_RUNTIME="$DALINIRA_GECKO_DEVELOPMENT_RUNTIME"
 cmake --build build --target dalinira-browser --parallel 2
+```
+
+### Gecko runtime
+
+DaliNira runs its own Gecko build, not a system Firefox. You do not have to
+build Gecko yourself: `scripts/fetch-gecko-runtime.sh` downloads the runtime
+pinned in `packaging/gecko-runtime.pin` (about 80 MB), checks its SHA-256,
+unpacks it and prints its directory. `build-dalinira.sh` runs it for you when no
+runtime is configured.
+
+The runtime is stored outside the checkout and downloaded only once:
+
+```text
+${XDG_CACHE_HOME:-~/.cache}/dalinira/gecko-runtime/<sha256>/runtime
+```
+
+If you already have the archive, for example on a USB drive, use it instead of
+downloading. It must be the exact pinned file:
+
+```bash
+scripts/fetch-gecko-runtime.sh --archive /path/to/dalinira-gecko-runtime.tar.zst
+```
+
+To build with a different runtime, set its absolute path before the build:
+
+```bash
+export DALINIRA_GECKO_DEVELOPMENT_RUNTIME=/absolute/path/to/gecko/runtime
+./scripts/build-dalinira.sh
+```
+
+Check the runtime after the build, without starting the engine:
+
+```bash
+./build/dalinira-browser --check-gecko-runtime
 ```
 
 The runtime must pass `GeckoRuntime::validate`: trusted paths, dedicated

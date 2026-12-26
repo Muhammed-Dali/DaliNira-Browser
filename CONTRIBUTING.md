@@ -17,8 +17,8 @@ DaliNira Browser is a native C++20 desktop browser built on Qt 6, powered by Moz
 - **C++ Standard:** C++20 (`gcc >= 11` or `clang >= 14`).
 - **Build System:** CMake 3.20+ with Ninja.
 - **Framework:** Qt 6.4+ (Core, Gui, Widgets, PrintSupport, Network, Svg, Concurrent, DBus, Qml for the PAC sandbox helper).
-- **Engine:** a dedicated Gecko runtime (`DALINIRA_GECKO_DEVELOPMENT_RUNTIME`, see [docs/BUILDING.md](docs/BUILDING.md)); a system Firefox is not used.
-- **Tooling:** Node.js (for DALI DSP JavaScript generation), OpenSSL, libpsl, pkg-config.
+- **Engine:** a dedicated Gecko runtime, downloaded by the build script (see [docs/BUILDING.md](docs/BUILDING.md#gecko-runtime)); a system Firefox is not used.
+- **Tooling:** Node.js (for DALI DSP JavaScript generation), OpenSSL, libpsl, pkg-config, curl and zstd.
 - **Optional:** `libsecret-1` (for Linux FreeDesktop Secret Service vault key binding), `ffmpeg` (media downloads/playback), `pulseaudio`/`pipewire-pulse` (Pulse song recognition).
 
 For distribution-specific package installation commands and dependencies, refer to [docs/BUILDING.md](docs/BUILDING.md).
@@ -32,9 +32,7 @@ For distribution-specific package installation commands and dependencies, refer 
 git clone https://github.com/Muhammed-Dali/DaliNira-Browser.git
 cd DaliNira-Browser
 
-# Point the build at the dedicated Gecko development runtime, then build
-# into the single build directory build/.
-export DALINIRA_GECKO_DEVELOPMENT_RUNTIME=/absolute/path/to/dedicated/gecko/runtime
+# Build into build/. The first build also downloads the Gecko runtime (about 80 MB).
 ./scripts/build-dalinira.sh
 
 # Launch the browser
@@ -42,8 +40,18 @@ export DALINIRA_GECKO_DEVELOPMENT_RUNTIME=/absolute/path/to/dedicated/gecko/runt
 ```
 
 Install the dependencies listed in [docs/BUILDING.md](docs/BUILDING.md) first.
+On Ubuntu 24.04 and Debian 12, run
+`DALINIRA_NATIVE_WAYLAND=0 ./scripts/build-dalinira.sh` every time: their Qt is too
+old for native Wayland support.
+
 After the first build, `./scripts/build-dalinira.sh` rebuilds DaliNira
 incrementally, with at most 3 parallel jobs.
+
+You do not need to build Gecko or set a runtime path. The build script calls
+`scripts/fetch-gecko-runtime.sh`, which downloads the pinned runtime once,
+checks it and keeps it in `~/.cache/dalinira/gecko-runtime/`. To use an archive
+you already have (`--archive FILE`) or another runtime, see
+[Gecko runtime](docs/BUILDING.md#gecko-runtime).
 
 To check the Gecko runtime without starting an engine:
 ```bash
