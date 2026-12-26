@@ -501,16 +501,17 @@ complete list of dependencies (Qt 6.4+, CMake 3.20+, a C++20 compiler, Ninja,
 Python 3, Node.js, SQLite3, OpenSSL, libpsl, xcb and, for native Wayland, Qt
 Wayland Compositor and wayland-server 1.26+).
 
-The Gecko runtime is **not** part of this repository. A development build needs
-a dedicated Gecko runtime directory, selected once when the build is
-configured:
+The Gecko runtime is **not** part of this repository. The build script downloads
+the pinned runtime (about 80 MB) on the first build and checks it:
 
 ```bash
 git clone https://github.com/Muhammed-Dali/DaliNira-Browser.git
 cd DaliNira-Browser
-export DALINIRA_GECKO_DEVELOPMENT_RUNTIME=/absolute/path/to/dedicated/gecko/runtime
 ./scripts/build-dalinira.sh
 ```
+
+On Ubuntu 24.04 and Debian 12, put `DALINIRA_NATIVE_WAYLAND=0` before the build
+command, because their Qt is too old for native Wayland support.
 
 This builds `build/dalinira-browser` without starting it. `npm start` builds
 and starts the development application; `DALINIRA_DEV_DRY_RUN=1 npm start`
