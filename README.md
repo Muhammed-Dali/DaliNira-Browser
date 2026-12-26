@@ -67,6 +67,8 @@ WebKitGTK engines of earlier releases have been removed.
   accounts at once.
 - **Tab archive:** moves tabs you no longer use into a searchable archive, and
   always asks first. Off by default.
+- **Compressed sleeping tabs:** less memory for tabs in light sleep, which come
+  back without reloading the page. Needs zram; off by default.
 
 Many features are off until you turn them on. **[See all features and what to
 turn on after installing →](docs/FEATURES.md)**
@@ -319,8 +321,12 @@ The complete list, with the features you have to turn on yourself, is in
   reset (**Settings → Keyboard Shortcuts**).
 - **Tab sleeping:** inactive tabs sleep in two stages to save memory; tabs with
   unsaved form input are never released automatically. You choose how long an
-  unused tab waits before full sleep (**Settings → Performance**). Optionally,
-  the memory of sleeping tabs can be compressed (needs zram; off by default).
+  unused tab waits before full sleep (**Settings → Performance**).
+- **Compress the memory of sleeping tabs:** tabs in light sleep use less RAM and
+  come back without reloading the page. It needs zram (swap in RAM) and takes
+  effect after a restart. The tab in use, private windows, Tor tabs, tabs that
+  play audio or video, and calls are left out. Off by default
+  (**Settings → Performance → Sleep timing**).
 
 ### Downloads, media and audio
 

@@ -513,6 +513,19 @@ img, svg {
   border-radius: var(--radius-lg);
 }
 
+/* 3 cards: a full row on wide screens, the last card spans both of 2 columns. */
+@media (min-width: 1051px) {
+  .features-grid-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1050px) {
+  .features-grid-3 > :last-child {
+    grid-column: 1 / -1;
+  }
+}
+
 .feature-card {
   background: var(--bg-surface);
   padding: clamp(1.35rem, 2.2vw, 1.75rem);
