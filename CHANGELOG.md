@@ -7,6 +7,7 @@ All notable release-facing changes to DaliNira Browser are documented here.
 ### Added
 
 - Close duplicate tabs (tab context menu): closes the tabs of the current workspace that show the same address as another tab in the same container, and keeps one of each. The menu shows how many will close. Pinned and split view tabs stay open (#64).
+- Live spectrum bars above the 32-band equalizer (Sound effects page): they show the sound after the effects, in line with the sliders, as bars, LED blocks, a wave or a turbine mirrored around the middle, in five colours or a moving rainbow. On by default; they need the native PipeWire connection and work only while the equalizer is on screen.
 
 ## [9.1.6] - 2026-12-26
 

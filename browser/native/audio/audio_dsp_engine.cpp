@@ -511,6 +511,7 @@ void AudioDspEngine::processStereo(float *interleaved, std::size_t frames) {
   if (!active_.enabled) {
     compressorReductionDb_.store(0.0f, std::memory_order_relaxed);
     limiterReductionDb_.store(0.0f, std::memory_order_relaxed);
+    tapOutput(interleaved, frames);
     return;
   }
 
@@ -884,6 +885,7 @@ void AudioDspEngine::processStereo(float *interleaved, std::size_t frames) {
   // Store signed (<= 0.0 dB) gain reduction matching Web Audio DynamicsCompressorNode.reduction.
   compressorReductionDb_.store(static_cast<float>(compEn ? maxCompRedDb : 0.0), std::memory_order_relaxed);
   limiterReductionDb_.store(static_cast<float>(limEn ? maxLimRedDb : 0.0), std::memory_order_relaxed);
+  tapOutput(interleaved, frames);
 }
 
 }  // namespace dalinira::audio

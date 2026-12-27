@@ -13,6 +13,7 @@
 #include <QStringList>
 #include <QVector>
 #include <functional>
+#include <memory>
 
 
 namespace dalinira::engine {
@@ -25,6 +26,7 @@ namespace dalinira::audio {
 struct AudioDspParams;
 class PipeWireAudioBridge;
 class MicrophoneEffectsController;
+class SpectrumTap;
 }
 
 #include "../desktop_tabs/tab_performance_manager.h"
@@ -191,6 +193,15 @@ class WebAudioEffectsController final : public QObject {
   // is processed in real time without Web Audio double-processing.
   void attachNativePipeWireBridge(dalinira::audio::PipeWireAudioBridge *bridge);
   bool isNativePipeWireActive() const;
+  // The processed sound of the connected native bridge, or null without one.
+  std::shared_ptr<dalinira::audio::SpectrumTap> spectrumTap() const;
+  // Live spectrum bars above the 32-band equalizer (appearance only; the
+  // sound never depends on them).
+  static QStringList spectrumStyleIds();
+  static QStringList spectrumPaletteIds();
+  bool spectrumShown() const { return spectrumShown_; }
+  QString spectrumStyle() const { return spectrumStyle_; }
+  QString spectrumPalette() const { return spectrumPalette_; }
   // Meeting microphone A2: the "Mikrofon" card of the Audio Effects page.
   void setMicrophoneEffects(dalinira::audio::MicrophoneEffectsController *microphone) { microphoneEffects_ = microphone; }
   dalinira::audio::MicrophoneEffectsController *microphoneEffects() const { return microphoneEffects_; }
@@ -209,6 +220,9 @@ class WebAudioEffectsController final : public QObject {
 
  public slots:
   void setEnabled(bool enabled);
+  void setSpectrumShown(bool shown);
+  void setSpectrumStyle(const QString &styleId);
+  void setSpectrumPalette(const QString &paletteId);
   void setPreampDb(double db);
   void resetOutput();
   void setEqualizerBand(int index, double db);
@@ -323,6 +337,7 @@ class WebAudioEffectsController final : public QObject {
  signals:
   void stateChanged();
   void statusChanged(const WebAudioEffectsController::Status &status);
+  void spectrumSettingsChanged();
   void compressorGainReductionChanged(double reductionDb, bool available);
   void limiterReductionChanged(double reductionDb, bool available);
 
@@ -462,6 +477,9 @@ class WebAudioEffectsController final : public QObject {
   QHash<QString, QString> siteProfiles_;  // only non-general
   QStringList customSites_;
   bool siteWhitelistMode_ = false;
+  bool spectrumShown_ = true;
+  QString spectrumStyle_ = QStringLiteral("bars");
+  QString spectrumPalette_ = QStringLiteral("blue");
   dalinira::PerformancePolicyMode policyMode_ = dalinira::PerformancePolicyMode::Balanced;
   bool panelVisible_ = false;
   QString activeSubpanelId_;

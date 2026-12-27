@@ -1,6 +1,7 @@
 #include "audio_effects_page.h"
 
 #include "audio_platform_policy.h"
+#include "audio_spectrum_widget.h"
 
 #include "engine/engine_view.h"
 #include "glow_toggle_switch.h"
@@ -27,6 +28,7 @@
 #include <QProgressBar>
 #include <QRadialGradient>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QShowEvent>
 #include <QHideEvent>
 #include <QSignalBlocker>
@@ -747,7 +749,7 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QPushButton#audio-effects-peq-preset:checked, QPushButton#audio-effects-spatialaudio-mode:checked { background: #12586b; border-color: #27d2ff; color: #ffffff; }
     QDial#audio-effects-preamp { background: #101619; border: 5px solid #253238; border-radius: 64px; }
     QLabel#audio-effects-preamp-value { color: #f4f8fb; font-size: 17px; font-weight: 700; }
-    QFrame#audio-effects-eq-analyser { background: #030506; border: 1px solid #1d2529; border-radius: 7px; min-height: 94px; }
+    QFrame#audio-effects-eq-analyser { background: #030506; border: 1px solid #1d2529; border-radius: 7px; }
     QFrame#audio-effects-eq-band-panel { background: #0b0f12; border: 1px solid #283338; border-radius: 7px; }
     QLabel#audio-effects-eq-value { color: #c9d7df; font-size: 10px; }
     QLabel#audio-effects-eq-frequency { color: #9caab4; font-size: 10px; }
@@ -914,8 +916,10 @@ void AudioEffectsPage::createEqualizerPage() {
   scroll->setWidgetResizable(true);
   auto *content = new QWidget(scroll);
   auto *layout = new QVBoxLayout(content);
-  layout->setContentsMargins(28, 25, 28, 28);
-  layout->setSpacing(18);
+  // Everything on this page is meant to be seen at once, without scrolling:
+  // the fixed parts are compact and the bars get the height that is left.
+  layout->setContentsMargins(28, 16, 28, 16);
+  layout->setSpacing(12);
 
   auto *header = new QHBoxLayout;
   auto *heading = new QVBoxLayout;
@@ -934,11 +938,12 @@ void AudioEffectsPage::createEqualizerPage() {
 
   auto *bandsCard = card(content);
   auto *bandsLayout = new QVBoxLayout(bandsCard);
-  bandsLayout->setContentsMargins(18, 18, 18, 18);
-  auto *analyser = new QFrame(bandsCard);
+  bandsLayout->setContentsMargins(18, 14, 18, 14);
+  auto *analyser = new AudioSpectrumWidget(controller_, bandsCard);
   analyser->setObjectName(QStringLiteral("audio-effects-eq-analyser"));
-  analyser->setFixedHeight(96);
-  bandsLayout->addWidget(analyser);
+  analyser->setMinimumHeight(110);
+  analyser->setMaximumHeight(210);
+  bandsLayout->addWidget(analyser, 3);
   auto *bandPanel = new QFrame(bandsCard);
   bandPanel->setObjectName(QStringLiteral("audio-effects-eq-band-panel"));
   auto *panelLayout = new QVBoxLayout(bandPanel);
@@ -972,7 +977,7 @@ void AudioEffectsPage::createEqualizerPage() {
     slider->setSingleStep(5);
     slider->setPageStep(10);
     slider->setTickPosition(QSlider::NoTicks);
-    slider->setMinimumHeight(166);
+    slider->setMinimumHeight(130);
     dalinira::i18n::bindAccessibleName(slider, QStringLiteral("audio.eq_band"), {QString::number(frequencies[index])});
     auto *frequency = new FrequencyLabel(frequencyLabel(frequencies[index]), band);
     bandLayout->addWidget(value);
@@ -986,15 +991,28 @@ void AudioEffectsPage::createEqualizerPage() {
     });
   }
   bandsScroll->setWidget(bandsWidget);
+  // Never cut off the frequencies, also with the sideways scroll bar.
+  bandsScroll->setMinimumHeight(bandsWidget->minimumSizeHint().height() +
+                                bandsScroll->horizontalScrollBar()->sizeHint().height());
   panelLayout->addWidget(bandsScroll);
-  bandsLayout->addWidget(bandPanel);
-  layout->addWidget(bandsCard);
+  bandsCard->setMaximumHeight(600);
+  bandsLayout->addWidget(bandPanel, 1);
+  analyser->followSliders(QVector<QWidget *>(equalizerSliders_.cbegin(), equalizerSliders_.cend()), bandsWidget,
+                          bandsScroll->viewport());
+  // Scrolled down to the tone controls, the bars are out of view: they stop.
+  const auto trackAnalyser = [scroll, content, analyser] {
+    const QRect shown(-content->pos(), scroll->viewport()->size());
+    analyser->setScrolledIntoView(shown.intersects(QRect(analyser->mapTo(content, QPoint()), analyser->size())));
+  };
+  connect(scroll->verticalScrollBar(), &QScrollBar::valueChanged, analyser, trackAnalyser);
+  connect(scroll->verticalScrollBar(), &QScrollBar::rangeChanged, analyser, trackAnalyser);
+  layout->addWidget(bandsCard, 1);
 
   auto *moduleRow = new QHBoxLayout;
   auto *toneCard = card(content);
   auto *toneLayout = new QVBoxLayout(toneCard);
-  toneLayout->setContentsMargins(20, 16, 20, 16);
-  toneLayout->setSpacing(10);
+  toneLayout->setContentsMargins(20, 12, 20, 12);
+  toneLayout->setSpacing(8);
   auto *moduleTitle = label(I18n::text(QStringLiteral("audio.dalinira_module")), toneCard, QStringLiteral("audio-effects-card-title"));
   moduleTitle->setAlignment(Qt::AlignCenter);
   toneLayout->addWidget(moduleTitle);
@@ -1007,6 +1025,7 @@ void AudioEffectsPage::createEqualizerPage() {
   };
   for (int index = 0; index < 4; ++index) {
     auto *column = new QVBoxLayout;
+    column->setSpacing(3);
     auto *title = label(displayName(tones[index].title), toneCard, QStringLiteral("audio-effects-card-title"));
     title->setAlignment(Qt::AlignCenter);
     auto *dial = new EffectDial(EffectDial::Style::Tone, toneCard);
@@ -1018,7 +1037,7 @@ void AudioEffectsPage::createEqualizerPage() {
     dial->setPageStep(10);
     dial->refreshColor();
     dial->setNotchesVisible(true);
-    dial->setFixedSize(112, 112);
+    dial->setFixedSize(96, 96);
     dial->setAccessibleName(displayName(tones[index].title));
     auto *value = label({}, toneCard, QStringLiteral("audio-effects-preamp-value"));
     value->setAlignment(Qt::AlignCenter);
@@ -1043,16 +1062,16 @@ void AudioEffectsPage::createEqualizerPage() {
   acousticSpaceSelect_->addItem(I18n::text(QStringLiteral("audio.space_large_room")), QStringLiteral("large"));
   acousticSpaceSelect_->addItem(I18n::text(QStringLiteral("audio.space_hall")), QStringLiteral("hall"));
   acousticRow->addWidget(acousticSpaceSelect_, 1);
-  toneLayout->addLayout(acousticRow);
   auto *moduleReset = new QPushButton(I18n::text(QStringLiteral("audio.reset_module")), toneCard);
   moduleReset->setObjectName(QStringLiteral("audio-effects-module-reset"));
-  toneLayout->addWidget(moduleReset);
+  acousticRow->addWidget(moduleReset);
+  toneLayout->addLayout(acousticRow);
   moduleRow->addWidget(toneCard, 1);
 
   auto *balanceCard = card(content);
   balanceCard->setMinimumWidth(240);
   auto *balanceLayout = new QVBoxLayout(balanceCard);
-  balanceLayout->setContentsMargins(18, 16, 18, 16);
+  balanceLayout->setContentsMargins(18, 12, 18, 12);
   auto *balanceTitle = label(I18n::text(QStringLiteral("audio.balance_title")), balanceCard, QStringLiteral("audio-effects-card-title"));
   balanceTitle->setAlignment(Qt::AlignCenter);
   balanceValue_ = label({}, balanceCard, QStringLiteral("audio-effects-card-title"));
@@ -1086,7 +1105,7 @@ void AudioEffectsPage::createEqualizerPage() {
   balanceLayout->addStretch();
   moduleRow->addWidget(balanceCard);
   layout->addLayout(moduleRow);
-  layout->addStretch();
+  layout->addStretch();  // very tall windows
   scroll->setWidget(content);
   pages_->addWidget(scroll);
 

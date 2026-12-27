@@ -193,6 +193,10 @@ Open the Sound effects page from the toolbar or at `dalinira://audio-effects`.
 
 - A **32-band equalizer** with AutoEQ headphone presets, a parametric EQ, tone
   controls and a stereo widener.
+- **Live spectrum bars** above the equalizer sliders show the sound after the
+  effects. The small buttons at the top right switch them on or off and choose
+  the style (bars, LED, wave, turbine) and the colour. They need the native PipeWire
+  connection and stop completely while the equalizer is not on screen.
 - A compressor, a limiter and automatic gain; a bass enhancer, an exciter and
   reverb; crossfeed; dialogue clarity, levelling and night mode.
 - **Spatial audio:** headphones (speakers in front), wide speakers, or 8D /

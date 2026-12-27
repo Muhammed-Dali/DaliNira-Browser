@@ -59,6 +59,7 @@ class PipeWireAudioBridge final : public QObject {
   void updateParams(const AudioDspParams &params);
   float compressorReductionDb() const { return dsp_.compressorReductionDb(); }
   float limiterReductionDb() const { return dsp_.limiterReductionDb(); }
+  std::shared_ptr<SpectrumTap> spectrumTap() const { return dsp_.spectrumTap(); }
 
 #ifdef DALINIRA_PIPEWIRE_TEST_HOOKS
   // Reconnect tests run without a daemon: the starter replaces start().

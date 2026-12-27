@@ -94,6 +94,10 @@ Application initialization follows a strict order so that the display, the Gecko
 
 ### Audio DSP & AutoEQ (`browser/native/audio/` & `browser/native/eq/`)
 - `web_audio_effects_controller.h/.cpp`: Injects DALI Web Audio DSP nodes into media-playing pages: 32-band peaking equalizer, compressor, limiter, stereo widener, reverb, and noise gate.
+- Live spectrum bars above the equalizer, in the order the sound travels:
+  - `spectrum_tap.h`: lock-free ring the audio thread copies the processed sound into, only while someone reads it.
+  - `spectrum_analyzer.h/.cpp`: turns those samples into one level per bar (FFT, UI thread, no Qt).
+  - `audio_spectrum_widget.h/.cpp`: motion, styles (bars, LED, wave, turbine), colours and the three buttons.
 - `eq_preset_repository.h/.cpp`: High-performance JSON parser loading and caching 1,757 factory-calibrated AutoEQ headphone profiles.
 - `eq_preset_page.h/.cpp`: Native UI (`dalinira://eq-presets`) for searching, auditioning, and applying headphone compensation profiles.
 
@@ -160,6 +164,7 @@ Use this practical directory and file reference to quickly find the code respons
 | **Change music recognition / Pulse** | `browser/native/pulse/song_recognition_service.cpp`, `browser/native/pulse/song_finder_page.cpp` |
 | **Change download engine or media downloads** | `browser/native/downloads/general_download_manager.cpp`, `browser/native/downloads/media_download_service.cpp` |
 | **Change Web Audio DSP, equalizer, or AutoEQ** | `browser/native/audio/web_audio_effects_controller.cpp`, `browser/native/eq/eq_preset_repository.cpp`, `browser/dali/` |
+| **Change the live spectrum bars (look, motion, styles, colours)** | `browser/native/audio/audio_spectrum_widget.cpp`; style and colour lists in `web_audio_effects_controller.cpp`; test: `browser/native/tests/audio_spectrum_test.cpp` |
 | **Change ad and tracker blocking** | `browser/native/core/site_protection_service.cpp`, `browser/native/core/privacy_defaults.h`, `browser/native/engine/gecko/gecko_session.cpp` (bundled uBlock Origin) |
 | **Change internal `dalinira://` pages** | `browser/native/browser_window.cpp` (`showSettings`, `showPasswords`, etc.), `browser/native/newtab/` |
 | **Change the Gecko host, IPC or actors** | `browser/native/engine/gecko/`, `browser/resources/gecko-host/` |

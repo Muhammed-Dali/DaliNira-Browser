@@ -5,9 +5,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "spatial_audio_processor.h"
+#include "spectrum_tap.h"
 
 namespace dalinira::audio {
 
@@ -113,6 +115,10 @@ class AudioDspEngine {
   void updateParams(const AudioDspParams &params);
   float compressorReductionDb() const { return compressorReductionDb_.load(std::memory_order_relaxed); }
   float limiterReductionDb() const { return limiterReductionDb_.load(std::memory_order_relaxed); }
+  // The newest processed samples, for the live spectrum. Shared, so a reader
+  // may outlive the engine; the engine's own reference keeps the buffer alive
+  // for the audio thread.
+  std::shared_ptr<SpectrumTap> spectrumTap() const { return spectrumTap_; }
   // Asks the audio thread to clear all filter/delay state before its next
   // block. Safe from any thread; never touches RT-owned state itself.
   void requestReset() { resetRequested_.store(true, std::memory_order_release); }
@@ -192,6 +198,11 @@ class AudioDspEngine {
 
   void reconfigureFilters(const AudioDspParams &p, double sr);
   void designLoudnessFilters(double amount, double sr);
+  // The finished block, for the live spectrum: one flag read while nobody
+  // looks at it. Only reads the block.
+  void tapOutput(const float *interleaved, std::size_t frames) {
+    if (spectrumTap_->readerCount() > 0) spectrumTap_->write(interleaved, frames, static_cast<int>(sampleRate_));
+  }
 
   // Wait-free triple buffer for AudioDspParams transfer (UI thread -> RT thread).
   // The "fresh" flag lives in the same atomic as the ready slot index, so the
@@ -206,6 +217,8 @@ class AudioDspEngine {
   std::atomic<int> targetSampleRate_{48000};
   std::atomic<bool> resetRequested_{false};
   std::atomic<float> inputVolume_{1.0f};
+
+  const std::shared_ptr<SpectrumTap> spectrumTap_ = std::make_shared<SpectrumTap>();
 
   // RT-owned state.
   AudioDspParams active_{};

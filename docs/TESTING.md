@@ -105,6 +105,9 @@ On a memory-limited workstation, also cap build parallelism (for example
 ## Registered standalone regressions
 
 - `adaptive_audio_dsp_test.cpp` — adaptive audio state and persistence.
+- `audio_spectrum_test.cpp` — live spectrum bars: band levels, the lock-free
+  sample tap, stopping while out of sight, saved appearance and unchanged
+  sound. `--measure on|off` prints processor time and memory.
 - `dalinira_blocker_test.cpp` — blocker policy, UI, rules, element picker
   driver and migrations.
 - `blocker_filter_update_test.cpp` — remote filter-list updates against a

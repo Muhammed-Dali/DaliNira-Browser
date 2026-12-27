@@ -352,6 +352,8 @@ set(AUDIO_SOURCES
   browser/native/audio/pipewire_stream_recovery.cpp
   browser/native/audio/web_audio_effects_controller.cpp
   browser/native/audio/audio_effects_page.cpp
+  browser/native/audio/audio_spectrum_widget.cpp
+  browser/native/audio/spectrum_analyzer.cpp
   browser/native/audio/microphone_effects_controller.cpp
   browser/native/audio/pipewire_microphone_bridge.cpp
   browser/native/audio/microphone_denoiser.cpp
@@ -1392,6 +1394,8 @@ add_executable(dalinira-browser-web-audio-effects-test
   browser/native/audio/spatial_audio_processor.cpp
   browser/native/engine/engine_view.cpp
   browser/native/audio/audio_effects_page.cpp
+  browser/native/audio/audio_spectrum_widget.cpp
+  browser/native/audio/spectrum_analyzer.cpp
   browser/native/eq/eq_preset_repository.cpp
   browser/native/eq/eq_preset_page.cpp
   browser/native/audio/microphone_effects_controller.cpp
@@ -1419,6 +1423,40 @@ qt_add_resources(dalinira-browser-web-audio-effects-test "web_audio_effects_icon
 )
 add_dependencies(dalinira-browser-web-audio-effects-test dalinira-web-output-dali dalinira-eq-presets-runtime)
 add_test(NAME browser-web-audio-effects COMMAND dalinira-browser-web-audio-effects-test)
+
+# Live spectrum bars: band levels, the lock-free tap, when they stop, their
+# settings, and unchanged sound. No daemon, no real window.
+add_executable(dalinira-browser-audio-spectrum-test
+  browser/native/tests/audio_spectrum_test.cpp
+  browser/native/audio/audio_platform_policy.cpp
+  browser/native/audio/web_audio_effects_controller.cpp
+  browser/native/audio/pipewire_audio_bridge.cpp
+  browser/native/audio/pipewire_stream_recovery.cpp
+  browser/native/audio/audio_dsp_engine.cpp
+  browser/native/audio/spatial_audio_processor.cpp
+  browser/native/engine/engine_view.cpp
+  browser/native/audio/audio_effects_page.cpp
+  browser/native/audio/audio_spectrum_widget.cpp
+  browser/native/audio/spectrum_analyzer.cpp
+  browser/native/audio/microphone_effects_controller.cpp
+  browser/native/audio/pipewire_microphone_bridge.cpp
+  browser/native/audio/microphone_denoiser.cpp
+  browser/native/audio/microphone_meter.cpp
+)
+target_link_libraries(dalinira-browser-audio-spectrum-test PRIVATE
+  dalinira-rnnoise Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg)
+target_compile_definitions(dalinira-browser-audio-spectrum-test PRIVATE
+  DALINIRA_WEB_OUTPUT_DALI_MODULE_RELATIVE_PATH="dali/web-output-audiophile.generated.js"
+  DALINIRA_WEB_EQ32_DALI_MODULE_RELATIVE_PATH="dali/web-equalizer-32.generated.js"
+  DALINIRA_WEB_COMPRESSOR_DALI_MODULE_RELATIVE_PATH="dali/web-dynamic-compressor.generated.js"
+  DALINIRA_WEB_LIMITER_DALI_MODULE_RELATIVE_PATH="dali/web-limiter.generated.js"
+  DALINIRA_WEB_BASS_ENHANCER_DALI_MODULE_RELATIVE_PATH="dali/web-bass-enhancer.generated.js"
+  DALINIRA_WEB_AUTO_GAIN_DALI_MODULE_RELATIVE_PATH="dali/web-auto-gain.generated.js"
+  DALINIRA_PIPEWIRE_TEST_HOOKS=1)
+add_dependencies(dalinira-browser-audio-spectrum-test dalinira-web-output-dali)
+add_test(NAME browser-audio-spectrum COMMAND dalinira-browser-audio-spectrum-test)
+set_tests_properties(browser-audio-spectrum PROPERTIES
+  ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90 LABELS "audio;unit")
 
 # Spatial audio (Uzamsal Ses): offline DSP checks, no Qt.
 add_executable(dalinira-browser-spatial-audio-test
@@ -3167,6 +3205,8 @@ add_executable(dalinira-browser-adaptive-audio-dsp-test
   browser/native/audio/audio_platform_policy.cpp
   browser/native/audio/web_audio_effects_controller.cpp
   browser/native/audio/audio_effects_page.cpp
+  browser/native/audio/audio_spectrum_widget.cpp
+  browser/native/audio/spectrum_analyzer.cpp
   browser/native/eq/eq_preset_repository.cpp
   browser/native/eq/eq_preset_page.cpp
   browser/native/desktop_tabs/tab_manager.cpp
@@ -3330,7 +3370,7 @@ foreach(DALINIRA_I18N_TARGET
     dalinira-browser-omnibox-navigation-integration-test dalinira-browser-smart-omnibox-phase2-test
     dalinira-browser-new-tab-background-store-test
     dalinira-browser-translate-service-test dalinira-browser-yt-dlp-update-manager-test
-    dalinira-browser-adaptive-audio-dsp-test )
+    dalinira-browser-adaptive-audio-dsp-test dalinira-browser-audio-spectrum-test )
   target_sources(${DALINIRA_I18N_TARGET} PRIVATE ${I18N_SOURCES})
   target_link_libraries(${DALINIRA_I18N_TARGET} PRIVATE Qt6::Gui)
 endforeach()

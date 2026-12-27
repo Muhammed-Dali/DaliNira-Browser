@@ -543,6 +543,11 @@ WebAudioEffectsController::WebAudioEffectsController(QObject *parent, bool persi
       siteProfiles_.insert(siteId, profile);
   }
   siteWhitelistMode_ = settings.value(QStringLiteral("audioEffects/web/siteWhitelistMode"), false).toBool();
+  spectrumShown_ = settings.value(QStringLiteral("audioEffects/web/spectrum/shown"), true).toBool();
+  const QString spectrumStyle = settings.value(QStringLiteral("audioEffects/web/spectrum/style")).toString();
+  if (spectrumStyleIds().contains(spectrumStyle)) spectrumStyle_ = spectrumStyle;
+  const QString spectrumPalette = settings.value(QStringLiteral("audioEffects/web/spectrum/palette")).toString();
+  if (spectrumPaletteIds().contains(spectrumPalette)) spectrumPalette_ = spectrumPalette;
   status_.enabled = enabled_;
   status_.detail = I18n::text(QStringLiteral("audio.status_waiting_media"));
   status_.detailKey = QStringLiteral("audio.status_waiting_media");
@@ -1930,6 +1935,9 @@ void WebAudioEffectsController::persist() {
   }
   settings.setValue(QStringLiteral("audioEffects/web/customSites"), customSites_);
   settings.setValue(QStringLiteral("audioEffects/web/siteWhitelistMode"), siteWhitelistMode_);
+  settings.setValue(QStringLiteral("audioEffects/web/spectrum/shown"), spectrumShown_);
+  settings.setValue(QStringLiteral("audioEffects/web/spectrum/style"), spectrumStyle_);
+  settings.setValue(QStringLiteral("audioEffects/web/spectrum/palette"), spectrumPalette_);
   // An earlier build kept a separate whitelist; the profile list is the whitelist now.
   settings.remove(QStringLiteral("audioEffects/web/siteWhitelist"));
   for (const QString &siteId : dalinira::audio::audioSiteIds() + customSites_)
@@ -2679,6 +2687,40 @@ void WebAudioEffectsController::updateStatusFromResult(const QVariant &result) {
 
 bool WebAudioEffectsController::isNativePipeWireActive() const {
   return nativePipeWireBridge_ && nativePipeWireBridge_->isActive();
+}
+
+std::shared_ptr<dalinira::audio::SpectrumTap> WebAudioEffectsController::spectrumTap() const {
+  return isNativePipeWireActive() ? nativePipeWireBridge_->spectrumTap() : nullptr;
+}
+
+QStringList WebAudioEffectsController::spectrumStyleIds() {
+  return {QStringLiteral("bars"), QStringLiteral("led"), QStringLiteral("wave"), QStringLiteral("turbine")};
+}
+
+QStringList WebAudioEffectsController::spectrumPaletteIds() {
+  return {QStringLiteral("blue"), QStringLiteral("traffic"), QStringLiteral("purple"), QStringLiteral("orange"),
+          QStringLiteral("white"), QStringLiteral("rainbow")};
+}
+
+void WebAudioEffectsController::setSpectrumShown(bool shown) {
+  if (spectrumShown_ == shown) return;
+  spectrumShown_ = shown;
+  schedulePersist();
+  emit spectrumSettingsChanged();
+}
+
+void WebAudioEffectsController::setSpectrumStyle(const QString &styleId) {
+  if (spectrumStyle_ == styleId || !spectrumStyleIds().contains(styleId)) return;
+  spectrumStyle_ = styleId;
+  schedulePersist();
+  emit spectrumSettingsChanged();
+}
+
+void WebAudioEffectsController::setSpectrumPalette(const QString &paletteId) {
+  if (spectrumPalette_ == paletteId || !spectrumPaletteIds().contains(paletteId)) return;
+  spectrumPalette_ = paletteId;
+  schedulePersist();
+  emit spectrumSettingsChanged();
 }
 
 bool WebAudioEffectsController::isNativePipeWireMode() const {
