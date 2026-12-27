@@ -369,7 +369,15 @@ void BrowserWindow::showWebAppPanelPage(const QString &id, const QUrl &mediaUrl,
     }
     webAppPanel_->push(webAppAudioEffectsPage_, QStringLiteral("menu.audio_effects"));
   } else if (id == QLatin1String("eq_presets")) {
-    if (!webAppEqPresetPage_) webAppEqPresetPage_ = new EqPresetPage(services_.audioEffects);
+    if (!webAppEqPresetPage_) {
+      // The panel shows the title and the way back. Left, the page goes and
+      // the headphone data is freed.
+      webAppEqPresetPage_ = new EqPresetPage(services_.audioEffects, nullptr, true);
+      connect(webAppPanel_, &WebAppPanelHost::currentPageChanged, webAppEqPresetPage_,
+              [page = webAppEqPresetPage_.data()](QWidget *current) {
+                if (current != page) page->deleteLater();
+              });
+    }
     webAppPanel_->push(webAppEqPresetPage_, QStringLiteral("menu.eq_presets"));
   }
   // The button above the panel's pages.

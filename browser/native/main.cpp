@@ -850,7 +850,6 @@ int main(int argc, char *argv[]) {
   {
     audioEffects->setMicrophoneEffects(microphoneEffects);
   }
-  auto *eqPresetRepo = new EqPresetRepository;
   auto *songFinderSettings = new SongFinderSettings(&app);
   auto *songRecognition = new SongRecognitionService(songFinderSettings, &app);
   auto *mediaDownload = new MediaDownloadService(dataDir, &app);
@@ -866,7 +865,6 @@ int main(int argc, char *argv[]) {
   services.policy = &policy;
   services.sessionStore = &sessionStore;
   services.audioEffects = audioEffects;
-  services.eqPresetRepo = eqPresetRepo;
   services.songFinderSettings = songFinderSettings;
   services.songRecognition = songRecognition;
   services.mediaDownload = mediaDownload;

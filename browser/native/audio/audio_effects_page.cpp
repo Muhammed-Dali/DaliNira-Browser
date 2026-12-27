@@ -4,6 +4,7 @@
 #include "audio_spectrum_widget.h"
 
 #include "engine/engine_view.h"
+#include "eq/eq_favorites_box.h"
 #include "glow_toggle_switch.h"
 #include "web_audio_effects_controller.h"
 #include "microphone_effects_controller.h"
@@ -759,6 +760,11 @@ AudioEffectsPage::AudioEffectsPage(WebAudioEffectsController *controller, QWidge
     QSlider#audio-effects-eq-slider::handle:vertical { background: #0f2933; border: 2px solid #27d2ff; border-radius: 8px; height: 12px; width: 12px; margin: 0 -4px; }
     QPushButton#audio-effects-module-reset { color: #ecf3f6; background: #0b0f12; border: 1px solid #20272c; border-radius: 7px; padding: 8px 14px; font-weight: 700; }
     QPushButton#audio-effects-module-reset:hover { background: #111c22; border-color: #287c93; }
+    QLabel#audio-effects-eq-favorites-label { color: #9caab4; }
+    QComboBox#audio-effects-eq-favorites { color: #e4edf1; background: #14191c; border: 1px solid #293439; border-radius: 5px; padding: 7px 10px; }
+    QComboBox#audio-effects-eq-favorites:focus { border-color: #27c8ef; }
+    QComboBox#audio-effects-eq-favorites::drop-down { border: 0; width: 24px; }
+    QComboBox#audio-effects-eq-favorites QAbstractItemView { color: #e4edf1; background: #11171b; border: 1px solid #28566a; selection-background-color: #123540; }
     QComboBox#audio-effects-acoustic-space { color: #e4edf1; background: #14191c; border: 1px solid #293439; border-radius: 5px; padding: 7px 10px; }
     QComboBox#audio-effects-acoustic-space::drop-down { border: 0; width: 24px; }
     QComboBox#audio-effects-acoustic-space QAbstractItemView { color: #e4edf1; background: #11171b; border: 1px solid #28566a; selection-background-color: #123540; }
@@ -787,6 +793,11 @@ int AudioEffectsPage::moduleRow(const char *id) const {
   for (int row = 0; row < static_cast<int>(kModules.size()); ++row)
     if (qstrcmp(kModules[row].id, id) == 0) return row;
   return -1;
+}
+
+void AudioEffectsPage::showModule(const char *id) {
+  const int row = moduleRow(id);
+  if (row >= 0) navigation_->setCurrentRow(row);
 }
 
 QString AudioEffectsPage::currentSubpanelId() const {
@@ -932,8 +943,13 @@ void AudioEffectsPage::createEqualizerPage() {
   auto *presetBrowser = new QPushButton(I18n::text(QStringLiteral("audio.presets")), content);
   presetBrowser->setObjectName(QStringLiteral("audio-effects-presets-browser"));
   connect(presetBrowser, &QPushButton::clicked, this, &AudioEffectsPage::eqPresetBrowserRequested);
-  header->addWidget(presetBrowser, 0, Qt::AlignTop);
-  header->addWidget(reset, 0, Qt::AlignTop);
+  auto *favoritesLabel = label(I18n::text(QStringLiteral("eq.favorites")), content, QStringLiteral("audio-effects-eq-favorites-label"));
+  auto *favorites = new EqFavoritesBox(controller_, favoritesLabel, content);
+  favorites->setObjectName(QStringLiteral("audio-effects-eq-favorites"));
+  auto *tools = new QHBoxLayout;
+  for (QWidget *tool : std::initializer_list<QWidget *>{favoritesLabel, favorites, presetBrowser, reset}) tools->addWidget(tool);
+  header->addLayout(tools);
+  header->setAlignment(tools, Qt::AlignTop);
   layout->addLayout(header);
 
   auto *bandsCard = card(content);

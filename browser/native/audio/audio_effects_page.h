@@ -40,6 +40,7 @@ class AudioEffectsPage final : public QWidget {
   void setSiteIconProvider(std::function<QIcon(const QUrl &)> provider);
   // Navigation row of a module id ("microphone", "compressor", ...), or -1.
   int moduleRow(const char *id) const;
+  void showModule(const char *id);
   // Microphone meters: one poll tick now; whether the 50 ms poll runs.
   void pollMicrophoneLevelsForTest() { pollMicrophoneLevels(); }
   bool microphonePollActiveForTest() const { return microphonePollTimer_.isActive(); }

@@ -1,21 +1,21 @@
 #include "eq_preset_repository.h"
-#include "core/application_identity.h"
 
-#include <QCoreApplication>
+#include "core/application_identity.h"
+#include "i18n/i18n.h"
+
 #include <QDir>
 #include <QFile>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QSet>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include "i18n/i18n.h"
 
 namespace {
-constexpr int kBandCount = 32;
+constexpr int kBandCount = EqPresetRepository::kBandCount;
 constexpr double kMinDb = -12.0;
 constexpr double kMaxDb = 12.0;
 
@@ -34,18 +34,7 @@ QString presetRoot() {
   return share1;
 }
 
-QString normalizedText(const EqPreset &preset) {
-  return (preset.id + QLatin1Char(' ') + preset.name + QLatin1Char(' ') + preset.description).toLower();
-}
-}  // namespace
-
-QStringList EqPresetRepository::groupOrder() {
-  return {QStringLiteral("all"), QStringLiteral("bass"), QStringLiteral("treble"), QStringLiteral("vocal"),
-          QStringLiteral("jazz"), QStringLiteral("classical"), QStringLiteral("electronic"), QStringLiteral("pop"),
-          QStringLiteral("rock"), QStringLiteral("vshape"), QStringLiteral("flat"), QStringLiteral("other")};
-}
-
-QVector<double> EqPresetRepository::normalizedBands(const QJsonArray &values, bool *valid) {
+QVector<double> normalizedBands(const QJsonArray &values, bool *valid) {
   QVector<double> result(kBandCount, 0.0);
   *valid = values.size() == kBandCount;
   if (!*valid) return {};
@@ -57,7 +46,7 @@ QVector<double> EqPresetRepository::normalizedBands(const QJsonArray &values, bo
   return result;
 }
 
-QVector<double> EqPresetRepository::bandsFromPoints(const QJsonArray &points, bool *valid) {
+QVector<double> bandsFromPoints(const QJsonArray &points, bool *valid) {
   struct Point { int index; double value; };
   QVector<Point> source;
   for (const QJsonValue &entry : points) {
@@ -79,70 +68,104 @@ QVector<double> EqPresetRepository::bandsFromPoints(const QJsonArray &points, bo
   return result;
 }
 
-QStringList EqPresetRepository::groupsFor(const EqPreset &preset) {
-  const QString text = normalizedText(preset);
-  QSet<QString> groups;
-  const auto has = [&text](const QString &needle) { return text.contains(needle); };
-  if (has(QStringLiteral("jazz")) || has(QStringLiteral("caz"))) groups.insert(QStringLiteral("jazz"));
-  if (has(QStringLiteral("classical")) || has(QStringLiteral("orchestra"))) groups.insert(QStringLiteral("classical"));
-  if (has(QStringLiteral("electronic")) || has(QStringLiteral("edm")) || has(QStringLiteral("dance")) || has(QStringLiteral("techno"))) groups.insert(QStringLiteral("electronic"));
-  if (has(QStringLiteral("pop"))) groups.insert(QStringLiteral("pop"));
-  if (has(QStringLiteral("rock")) || has(QStringLiteral("metal")) || has(QStringLiteral("guitar"))) groups.insert(QStringLiteral("rock"));
-  if (has(QStringLiteral("v-shape")) || has(QStringLiteral("vshape"))) groups.insert(QStringLiteral("vshape"));
-  if (has(QStringLiteral("vocal")) || has(QStringLiteral("voice")) || has(QStringLiteral("speech"))) groups.insert(QStringLiteral("vocal"));
-  if (has(QStringLiteral("bass")) || has(QStringLiteral("sub-bass")) || has(QStringLiteral("low end")) || has(QStringLiteral("xbass")) || has(QStringLiteral("bass boost"))) groups.insert(QStringLiteral("bass"));
-  if (has(QStringLiteral("treble")) || has(QStringLiteral("bright")) || has(QStringLiteral("sparkle")) || has(QStringLiteral("air")) || has(QStringLiteral("high boost"))) groups.insert(QStringLiteral("treble"));
-  if (has(QStringLiteral("flat")) || has(QStringLiteral("neutral")) || has(QStringLiteral("reference")) || has(QStringLiteral("default"))) groups.insert(QStringLiteral("flat"));
-  double low = 0, mid = 0, high = 0, absMax = 0;
-  for (int i = 0; i < kBandCount; ++i) {
-    (i < 10 ? low : i < 22 ? mid : high) += preset.bands.value(i);
-    absMax = std::max(absMax, std::abs(preset.bands.value(i)));
-  }
-  low /= 10; mid /= 12; high /= 10;
-  if (absMax <= 0.6) groups.insert(QStringLiteral("flat"));
-  if (low - mid >= 1.2 || low >= 1.0) groups.insert(QStringLiteral("bass"));
-  if (high - mid >= 1.2 || high >= 1.0) groups.insert(QStringLiteral("treble"));
-  if (mid - ((low + high) / 2.0) >= 1.0 && mid >= 0.8) groups.insert(QStringLiteral("vocal"));
-  if (low >= .9 && high >= .9 && mid <= -.4) groups.insert(QStringLiteral("vshape"));
-  if (groups.isEmpty()) groups.insert(QStringLiteral("other"));
-  QStringList ordered;
-  for (const QString &group : groupOrder()) if (group != QLatin1String("all") && groups.contains(group)) ordered.append(group);
-  return ordered;
+std::optional<EqPreset> readHeadphone(const QDir &folder, const QString &fileName) {
+  QFile file(folder.filePath(fileName));
+  if (!file.open(QIODevice::ReadOnly)) return std::nullopt;
+  const QJsonObject object = QJsonDocument::fromJson(file.readAll()).object();
+  bool valid = false;
+  EqPreset preset{fileName, object.value(QStringLiteral("name")).toString().trimmed(),
+                  object.value(QStringLiteral("description")).toString(),
+                  normalizedBands(object.value(QStringLiteral("bands")).toArray(), &valid)};
+  if (!valid) return std::nullopt;
+  if (preset.name.isEmpty()) preset.name = fileName.left(fileName.size() - 5).replace(QLatin1Char('_'), QLatin1Char(' '));
+  return preset;
 }
 
-bool EqPresetRepository::load() {
-  presets_.clear(); invalidCount_ = 0; dataPath_ = presetRoot();
-  QVector<EqPreset> featuredPresets;
-  EqPreset flatPreset;
-  flatPreset.id = QStringLiteral("__flat__");
-  flatPreset.name = I18n::text(QStringLiteral("eq.flat_preset_name"));
-  flatPreset.description = I18n::text(QStringLiteral("eq.flat_preset_desc"));
-  flatPreset.groups = {QStringLiteral("flat")};
-  flatPreset.bands = QVector<double>(kBandCount, 0.0);
-  featuredPresets.append(flatPreset);
-  const QDir autoEq(QDir(dataPath_).filePath(QStringLiteral("autoeq")));
-  const QStringList files = autoEq.entryList({QStringLiteral("*.json")}, QDir::Files, QDir::Name);
-  for (const QString &fileName : files) {
-    QFile file(autoEq.filePath(fileName));
-    if (!file.open(QIODevice::ReadOnly)) { ++invalidCount_; continue; }
-    const QJsonObject object = QJsonDocument::fromJson(file.readAll()).object();
+QDir headphoneFolder(const QString &bundledPath) {
+  return QDir(QDir(bundledPath).filePath(QStringLiteral("autoeq")));
+}
+
+// The order in which measurements of one headphone are offered.
+int sourceRank(const QString &source) {
+  static const QStringList preferred{QStringLiteral("oratory1990"), QStringLiteral("crinacle"), QStringLiteral("Rtings")};
+  const auto rank = preferred.indexOf(source);
+  return rank < 0 ? int(preferred.size()) : int(rank);
+}
+}  // namespace
+
+QString EqPresetRepository::bundledPath() { return presetRoot(); }
+
+QVector<EqPreset> EqPresetRepository::music() {
+  QVector<EqPreset> presets{{QStringLiteral("__flat__"), I18n::text(QStringLiteral("eq.flat_preset_name")),
+                             I18n::text(QStringLiteral("eq.flat_preset_desc")), QVector<double>(kBandCount, 0.0)}};
+  QFile file(QDir(bundledPath()).filePath(QStringLiteral("dalinira_presets.json")));
+  if (!file.open(QIODevice::ReadOnly)) return presets;
+  const QJsonArray entries = QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("presets")).toArray();
+  for (const QJsonValue &entry : entries) {
+    const QJsonObject object = entry.toObject();
     bool valid = false;
-    EqPreset preset{fileName, object.value(QStringLiteral("name")).toString().trimmed(), object.value(QStringLiteral("description")).toString(), {}, normalizedBands(object.value(QStringLiteral("bands")).toArray(), &valid)};
-    if (!valid) { ++invalidCount_; continue; }
-    if (preset.name.isEmpty()) preset.name = fileName.left(fileName.size() - 5).replace(QLatin1Char('_'), QLatin1Char(' '));
-    preset.groups = groupsFor(preset); presets_.append(std::move(preset));
+    const QString id = object.value(QStringLiteral("id")).toString();
+    // "__dalinira_bass__" is described by "eq.music_dalinira_bass".
+    const QString key = id.mid(2, id.size() - 4);
+    EqPreset preset{id, object.value(QStringLiteral("name")).toString(), I18n::text(QStringLiteral("eq.music_") + key),
+                    bandsFromPoints(object.value(QStringLiteral("points")).toArray(), &valid)};
+    if (valid) presets.append(std::move(preset));
   }
-  QFile featured(QDir(dataPath_).filePath(QStringLiteral("dalinira_presets.json")));
-  if (featured.open(QIODevice::ReadOnly)) {
-    for (const QJsonValue &entry : QJsonDocument::fromJson(featured.readAll()).object().value(QStringLiteral("presets")).toArray()) {
-      const QJsonObject object = entry.toObject(); bool valid = false;
-      EqPreset preset{object.value(QStringLiteral("id")).toString(), object.value(QStringLiteral("name")).toString(), object.value(QStringLiteral("description")).toString(), {}, bandsFromPoints(object.value(QStringLiteral("points")).toArray(), &valid)};
-      if (!valid) { ++invalidCount_; continue; }
-      preset.groups = groupsFor(preset); featuredPresets.append(std::move(preset));
+  return presets;
+}
+
+EqHeadphones EqPresetRepository::headphones(const QString &bundledPath) {
+  EqHeadphones all;
+  const QDir folder = headphoneFolder(bundledPath);
+  // Sorted, so several measurements of one source always get the same number.
+  const QStringList files = folder.entryList({QStringLiteral("*.json")}, QDir::Files, QDir::Name);
+  all.presets.reserve(files.size());
+  QHash<QString, int> modelOf;
+  for (const QString &fileName : files) {
+    auto preset = readHeadphone(folder, fileName);
+    if (!preset) {
+      ++all.invalidCount;
+      continue;
     }
+    const QString key = preset->name.toCaseFolded();
+    auto found = modelOf.constFind(key);
+    if (found == modelOf.constEnd()) {
+      found = modelOf.insert(key, int(all.models.size()));
+      all.models.append({preset->name, {}});
+    }
+    all.models[*found].measurements.append(int(all.presets.size()));
+    all.presets.append(std::move(*preset));
   }
-  std::sort(presets_.begin(), presets_.end(), [](const EqPreset &a, const EqPreset &b) { return a.name.localeAwareCompare(b.name) < 0; });
-  featuredPresets += presets_;
-  presets_ = std::move(featuredPresets);
-  return !presets_.isEmpty();
+  for (EqHeadphoneModel &model : all.models) {
+    std::stable_sort(model.measurements.begin(), model.measurements.end(), [&all](int a, int b) {
+      const QString left = measurementSource(all.presets[a]), right = measurementSource(all.presets[b]);
+      const int leftRank = sourceRank(left), rightRank = sourceRank(right);
+      return leftRank != rightRank ? leftRank < rightRank : left.compare(right, Qt::CaseInsensitive) < 0;
+    });
+  }
+  std::sort(all.models.begin(), all.models.end(), [](const EqHeadphoneModel &a, const EqHeadphoneModel &b) {
+    return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+  });
+  return all;
+}
+
+std::optional<EqPreset> EqPresetRepository::headphone(const QString &id) {
+  // The id comes from the settings file: a plain file name and nothing else.
+  if (!id.endsWith(QLatin1String(".json")) || id.contains(QLatin1Char('/'))) return std::nullopt;
+  return readHeadphone(headphoneFolder(bundledPath()), id);
+}
+
+QString EqPresetRepository::measurementSource(const EqPreset &preset) {
+  return preset.description.section(QStringLiteral(" - "), 0, 0).trimmed();
+}
+
+QStringList EqPresetRepository::measurementLabels(const EqHeadphones &all, const EqHeadphoneModel &model) {
+  QStringList sources;
+  for (const int index : model.measurements) sources.append(measurementSource(all.presets.at(index)));
+  QStringList labels;
+  QHash<QString, int> seen;
+  for (const QString &source : std::as_const(sources)) {
+    labels.append(sources.count(source) < 2 ? source : QStringLiteral("%1 (%2)").arg(source).arg(++seen[source]));
+  }
+  return labels;
 }

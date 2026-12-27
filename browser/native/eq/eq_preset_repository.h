@@ -1,31 +1,45 @@
 #pragma once
 
+#include <QString>
 #include <QStringList>
 #include <QVector>
 
-class QJsonArray;
+#include <optional>
 
 struct EqPreset {
-  QString id;
+  QString id;  // "__name__", an AutoEQ file name, or "user:..."; stored in the settings
   QString name;
   QString description;
-  QStringList groups;
-  QVector<double> bands;
+  QVector<double> bands;  // 32 values in dB
 };
 
+// One headphone and all its measurements, the preferred source first.
+struct EqHeadphoneModel {
+  QString name;
+  QVector<int> measurements;  // indexes into EqHeadphones::presets
+};
+
+struct EqHeadphones {
+  QVector<EqPreset> presets;
+  QVector<EqHeadphoneModel> models;  // sorted by name
+  int invalidCount = 0;
+};
+
+// The presets that ship with DaliNira. Music presets are a handful and read at
+// once; the AutoEQ files are read only when somebody asks for headphones.
 class EqPresetRepository final {
  public:
-  bool load();
-  const QVector<EqPreset> &presets() const { return presets_; }
-  int invalidCount() const { return invalidCount_; }
-  QString dataPath() const { return dataPath_; }
-  static QStringList groupOrder();
+  static constexpr int kBandCount = 32;
 
- private:
-  static QVector<double> normalizedBands(const QJsonArray &values, bool *valid);
-  static QVector<double> bandsFromPoints(const QJsonArray &points, bool *valid);
-  static QStringList groupsFor(const EqPreset &preset);
-  QVector<EqPreset> presets_;
-  int invalidCount_ = 0;
-  QString dataPath_;
+  static QString bundledPath();
+  // Flat first, then DaliNira's own presets.
+  static QVector<EqPreset> music();
+  // Every AutoEQ preset. Uses no shared state, so it may run on any thread.
+  static EqHeadphones headphones(const QString &bundledPath);
+  // The one AutoEQ preset with this id, without reading the others.
+  static std::optional<EqPreset> headphone(const QString &id);
+  // Who measured it: "oratory1990", "crinacle", "Rtings", ...
+  static QString measurementSource(const EqPreset &preset);
+  // One label per measurement; several of one source are numbered.
+  static QStringList measurementLabels(const EqHeadphones &all, const EqHeadphoneModel &model);
 };

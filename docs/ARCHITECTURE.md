@@ -98,8 +98,14 @@ Application initialization follows a strict order so that the display, the Gecko
   - `spectrum_tap.h`: lock-free ring the audio thread copies the processed sound into, only while someone reads it.
   - `spectrum_analyzer.h/.cpp`: turns those samples into one level per bar (FFT, UI thread, no Qt).
   - `audio_spectrum_widget.h/.cpp`: motion, styles (bars, LED, wave, turbine), colours and the three buttons.
-- `eq_preset_repository.h/.cpp`: High-performance JSON parser loading and caching 1,757 factory-calibrated AutoEQ headphone profiles.
-- `eq_preset_page.h/.cpp`: Native UI (`dalinira://eq-presets`) for searching, auditioning, and applying headphone compensation profiles.
+- Equalizer presets (`browser/native/eq/`), `dalinira://eq-presets`:
+  - `eq_preset_page.h/.cpp`: the page: filters, search, applying and undo.
+  - `eq_preset_cards.h/.cpp`: the rows: model, drawing, mouse and keyboard.
+  - `eq_curve.h/.cpp`: the five thin lines drawn for a preset.
+  - `eq_preset_repository.h/.cpp`: the bundled presets (`browser/resources/eq-presets/`): Flat and 18 music presets, and 1,757 AutoEQ measurements grouped by headphone.
+  - `eq_preset_store.h/.cpp`: favorites and the user's own presets, `eq-presets.json` in the profile's data folder.
+  - `eq_used_preset.h/.cpp`: which preset the equalizer is set to, and setting it.
+  - `eq_favorites_box.h/.cpp`: the list of favorites on the equalizer page.
 
 ### Music Recognition / Pulse (`browser/native/pulse/`)
 - `song_recognition_service.h/.cpp`: Captures live 16 kHz mono audio via PulseAudio/PipeWire monitor sources or ALSA microphones, computes audio fingerprints, and matches tracks via Shazam API.
@@ -164,6 +170,7 @@ Use this practical directory and file reference to quickly find the code respons
 | **Change music recognition / Pulse** | `browser/native/pulse/song_recognition_service.cpp`, `browser/native/pulse/song_finder_page.cpp` |
 | **Change download engine or media downloads** | `browser/native/downloads/general_download_manager.cpp`, `browser/native/downloads/media_download_service.cpp` |
 | **Change Web Audio DSP, equalizer, or AutoEQ** | `browser/native/audio/web_audio_effects_controller.cpp`, `browser/native/eq/eq_preset_repository.cpp`, `browser/dali/` |
+| **Change the equalizer presets page or its data** | `browser/native/eq/`, `browser/resources/eq-presets/`; tests: `browser/native/tests/eq_preset_page_test.cpp`, `eq_preset_repository_test.cpp` |
 | **Change the live spectrum bars (look, motion, styles, colours)** | `browser/native/audio/audio_spectrum_widget.cpp`; style and colour lists in `web_audio_effects_controller.cpp`; test: `browser/native/tests/audio_spectrum_test.cpp` |
 | **Change ad and tracker blocking** | `browser/native/core/site_protection_service.cpp`, `browser/native/core/privacy_defaults.h`, `browser/native/engine/gecko/gecko_session.cpp` (bundled uBlock Origin) |
 | **Change internal `dalinira://` pages** | `browser/native/browser_window.cpp` (`showSettings`, `showPasswords`, etc.), `browser/native/newtab/` |

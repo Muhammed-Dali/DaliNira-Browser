@@ -2,7 +2,6 @@
 #include "audio_effects_page.h"
 #include "core/glow_toggle_switch.h"
 #include "engine/engine_view.h"
-#include "eq_preset_page.h"
 #include "pipewire_audio_bridge.h"
 #include "pipewire_stream_recovery.h"
 #include "microphone_effects_controller.h"
@@ -20,7 +19,6 @@
 #include <QFile>
 #include <QJsonObject>
 #include <QListWidget>
-#include <QListView>
 #include <QMouseEvent>
 #include <QProgressBar>
 #include <QPixmap>
@@ -85,20 +83,6 @@ void dragToMaximum(QDial *dial) {
   QApplication::sendEvent(dial, &press);
   QApplication::sendEvent(dial, &move);
   QApplication::sendEvent(dial, &release);
-}
-
-bool clickListIndex(QListView *view, const QModelIndex &index) {
-  if (!view || !index.isValid()) return false;
-  view->scrollTo(index);
-  QApplication::processEvents();
-  const QRect rect = view->visualRect(index);
-  if (!rect.isValid()) return false;
-  const QPointF point = rect.center();
-  QMouseEvent press(QEvent::MouseButtonPress, point, point, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-  QMouseEvent release(QEvent::MouseButtonRelease, point, point, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-  QApplication::sendEvent(view->viewport(), &press);
-  QApplication::sendEvent(view->viewport(), &release);
-  return true;
 }
 }  // namespace
 
@@ -1352,56 +1336,22 @@ int main(int argc, char *argv[]) {
     controller.commitEqualizerBands(candidate);
   }
   {
-    // The page owns the preview transaction.  A tab close rolls the entire
-    // manual curve back, while Tamam converts the preview into persistence.
-    WebAudioEffectsController controller;
+    // A saved curve is there after a restart and on the equalizer's sliders.
+    // (The presets page itself: eq_preset_page_test.)
     QVector<double> manual(32, 0.0);
     manual[2] = 1.75; manual[19] = -4.0; manual[28] = 3.25;
-    controller.commitEqualizerBands(manual);
-    {
-      EqPresetPage page(&controller);
-      if (page.repositoryForView().presets().size() != 1776) return 1;
-      page.resize(1920, 950);
-      page.show();
-      app.processEvents();
-      const QString screenshotPath = qEnvironmentVariable("DALINIRA_EQ_PRESET_SCREENSHOT_PATH");
-      if (!screenshotPath.isEmpty() && !page.grab().save(screenshotPath)) return 1;
-      QListView *list = page.findChild<QListView *>(QStringLiteral("eq-preset-list"));
-      if (!list || !clickListIndex(list, list->model()->index(1, 0))) return 1;
-      if (controller.equalizerBands() != page.repositoryForView().presets().at(1).bands) return 1;
-    }
-    if (controller.equalizerBands() != manual) return 1;
-  }
-  {
+    { WebAudioEffectsController controller; controller.commitEqualizerBands(manual); }
     WebAudioEffectsController restored;
-    if (restored.equalizerBand(2) != 1.75 || restored.equalizerBand(19) != -4.0 || restored.equalizerBand(28) != 3.25) return 1;
-  }
-  {
-    WebAudioEffectsController controller;
-    EqPresetPage page(&controller);
-    page.resize(1280, 800);
-    page.show();
-    app.processEvents();
-    QListView *list = page.findChild<QListView *>(QStringLiteral("eq-preset-list"));
-    QPushButton *ok = page.findChild<QPushButton *>(QStringLiteral("eq-preset-ok"));
-    if (!list || !ok || !clickListIndex(list, list->model()->index(2, 0))) return 1;
-    const QVector<double> expected = page.repositoryForView().presets().at(2).bands;
-    ok->click();
-    if (controller.equalizerBands() != expected) return 1;
-    AudioEffectsPage equalizerPage(&controller);
+    if (restored.equalizerBands() != manual) return 1;
+    AudioEffectsPage equalizerPage(&restored);
     QVector<QSlider *> sliders;
     for (QSlider *slider : equalizerPage.findChildren<QSlider *>()) {
       if (slider->objectName() == QStringLiteral("audio-effects-eq-slider")) sliders.append(slider);
     }
     if (sliders.size() != 32) return 1;
     for (int index = 0; index < sliders.size(); ++index) {
-      if (sliders[index]->value() != qRound(expected[index] * 10.0)) return 1;
+      if (sliders[index]->value() != qRound(manual[index] * 10.0)) return 1;
     }
-  }
-  {
-    WebAudioEffectsController restored;
-    EqPresetRepository repository;
-    if (!repository.load() || restored.equalizerBands() != repository.presets().at(2).bands) return 1;
   }
   // Spatial audio (Uzamsal Ses): defaults, clamping, corrupt settings,
   // persistence, reset, page config and native DSP params.

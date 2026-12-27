@@ -112,7 +112,6 @@ enum class BrowserLayoutMode;
 #include "engine/engine_capabilities.h"
 #include "layout/live_glass.h"
 #include "eq/eq_preset_page.h"
-#include "eq/eq_preset_repository.h"
 #include "passwords/lang_password_page.h"
 #include "pulse/pulse_toolbar_button.h"
 #include "pulse/song_finder_page.h"
@@ -180,7 +179,6 @@ struct BrowserServices {
   const BrowserPolicy *policy = nullptr;
   SessionStore *sessionStore = nullptr;
   WebAudioEffectsController *audioEffects = nullptr;
-  EqPresetRepository *eqPresetRepo = nullptr;
   SongRecognitionService *songRecognition = nullptr;
   SongFinderSettings *songFinderSettings = nullptr;
   MediaDownloadService *mediaDownload = nullptr;

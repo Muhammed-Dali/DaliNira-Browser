@@ -6672,6 +6672,12 @@ void BrowserWindow::showEqPresetBrowser() {
     }
   }
   auto *page = new EqPresetPage(services_.audioEffects);
+  connect(page, &EqPresetPage::backRequested, this, [this, page] {
+    showAudioEffects();
+    if (auto *effects = qobject_cast<AudioEffectsPage *>(pageStack_->currentWidget())) effects->showModule("eq32");
+    const int index = pageStack_->indexOf(page);
+    if (index >= 0) closeTab(index);
+  }, Qt::QueuedConnection);
   openInternalTab(page, I18n::text(QStringLiteral("menu.eq_presets")), QIcon(QStringLiteral(":/side-widget-icons/eq-presets.svg")), QStringLiteral("eq-presets"));
 }
 

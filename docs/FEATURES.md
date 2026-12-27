@@ -193,6 +193,10 @@ Open the Sound effects page from the toolbar or at `dalinira://audio-effects`.
 
 - A **32-band equalizer** with AutoEQ headphone presets, a parametric EQ, tone
   controls and a stereo widener.
+- **Equalizer presets** in one list with filters: music presets, corrections
+  for about 1,100 headphones (AutoEQ, with a choice of who measured them), and
+  your own saved sounds. A click applies a preset and can be undone; starred
+  favorites can also be chosen on the equalizer page.
 - **Live spectrum bars** above the equalizer sliders show the sound after the
   effects. The small buttons at the top right switch them on or off and choose
   the style (bars, LED, wave, turbine) and the colour. They need the native PipeWire

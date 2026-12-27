@@ -25,11 +25,6 @@
     "reason": "Internal invariant-violation reason for diagnostics/tests, never displayed."
   },
   {
-    "file": "browser/native/eq/eq_preset_repository.cpp",
-    "pattern": "^caz$",
-    "reason": "Keyword matched against third-party preset names to infer the jazz group."
-  },
-  {
     "file": "browser/native/settings/settings_languages_section.cpp",
     "pattern": "^Google Cloud Translation$",
     "reason": "Product name of the translation provider."

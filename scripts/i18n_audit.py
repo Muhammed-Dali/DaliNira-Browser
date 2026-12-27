@@ -52,7 +52,7 @@ BARE_GROUP = re.compile(LITERAL + r'(?:\s*' + LITERAL + r')*')
 RAW_STRING = re.compile(r'R"([^()\s]{0,16})\((.*?)\)\1"', re.S)
 
 # Keys composed at runtime (prefix + id); they count as referenced.
-DYNAMIC_PREFIXES = ("language.name.", "eq.group_", "newtab.search_placeholder_")
+DYNAMIC_PREFIXES = ("language.name.", "newtab.search_placeholder_")
 
 
 class Audit:

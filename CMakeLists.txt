@@ -366,6 +366,11 @@ set(AUDIO_SOURCES
 set(EQ_SOURCES
   browser/native/eq/eq_preset_repository.cpp
   browser/native/eq/eq_preset_page.cpp
+  browser/native/eq/eq_preset_cards.cpp
+  browser/native/eq/eq_curve.cpp
+  browser/native/eq/eq_preset_store.cpp
+  browser/native/eq/eq_favorites_box.cpp
+  browser/native/eq/eq_used_preset.cpp
 )
 
 set(SITE_PROTECTION_SOURCES
@@ -1378,8 +1383,10 @@ add_test(NAME browser-feedback-system COMMAND dalinira-browser-feedback-system-t
 add_executable(dalinira-browser-eq-preset-repository-test
   browser/native/tests/eq_preset_repository_test.cpp
   browser/native/eq/eq_preset_repository.cpp
+  browser/native/eq/eq_preset_store.cpp
+  browser/native/eq/eq_curve.cpp
 )
-target_link_libraries(dalinira-browser-eq-preset-repository-test PRIVATE Qt6::Core)
+target_link_libraries(dalinira-browser-eq-preset-repository-test PRIVATE Qt6::Core Qt6::Gui)
 add_dependencies(dalinira-browser-eq-preset-repository-test dalinira-eq-presets-runtime)
 add_test(NAME browser-eq-preset-repository COMMAND dalinira-browser-eq-preset-repository-test)
 
@@ -1394,10 +1401,12 @@ add_executable(dalinira-browser-web-audio-effects-test
   browser/native/audio/spatial_audio_processor.cpp
   browser/native/engine/engine_view.cpp
   browser/native/audio/audio_effects_page.cpp
+  browser/native/eq/eq_preset_repository.cpp
+  browser/native/eq/eq_preset_store.cpp
+  browser/native/eq/eq_favorites_box.cpp
+  browser/native/eq/eq_used_preset.cpp
   browser/native/audio/audio_spectrum_widget.cpp
   browser/native/audio/spectrum_analyzer.cpp
-  browser/native/eq/eq_preset_repository.cpp
-  browser/native/eq/eq_preset_page.cpp
   browser/native/audio/microphone_effects_controller.cpp
   browser/native/audio/pipewire_microphone_bridge.cpp
   browser/native/audio/microphone_denoiser.cpp
@@ -1421,8 +1430,54 @@ qt_add_resources(dalinira-browser-web-audio-effects-test "web_audio_effects_icon
   PREFIX "/audio-effects-icons" BASE browser/assets/audio-effects-icons
   FILES ${DALINIRA_AUDIO_EFFECTS_ICONS}
 )
-add_dependencies(dalinira-browser-web-audio-effects-test dalinira-web-output-dali dalinira-eq-presets-runtime)
+add_dependencies(dalinira-browser-web-audio-effects-test dalinira-web-output-dali)
 add_test(NAME browser-web-audio-effects COMMAND dalinira-browser-web-audio-effects-test)
+
+# The EQ presets page: filters, applying and undo, favourites, measurement
+# sources, own presets, and the favourites on the equalizer page. --measure prints the opening time.
+add_executable(dalinira-browser-eq-preset-page-test
+  browser/native/tests/eq_preset_page_test.cpp
+  browser/native/audio/audio_platform_policy.cpp
+  browser/native/audio/web_audio_effects_controller.cpp
+  # The controller drives the native PipeWire DSP (bridge + engine + spatial).
+  browser/native/audio/pipewire_audio_bridge.cpp
+  browser/native/audio/pipewire_stream_recovery.cpp
+  browser/native/audio/audio_dsp_engine.cpp
+  browser/native/audio/spatial_audio_processor.cpp
+  browser/native/engine/engine_view.cpp
+  browser/native/audio/audio_effects_page.cpp
+  browser/native/audio/audio_spectrum_widget.cpp
+  browser/native/audio/spectrum_analyzer.cpp
+  browser/native/eq/eq_preset_repository.cpp
+  browser/native/eq/eq_preset_page.cpp
+  browser/native/eq/eq_preset_cards.cpp
+  browser/native/eq/eq_curve.cpp
+  browser/native/eq/eq_preset_store.cpp
+  browser/native/eq/eq_favorites_box.cpp
+  browser/native/eq/eq_used_preset.cpp
+  browser/native/audio/microphone_effects_controller.cpp
+  browser/native/audio/pipewire_microphone_bridge.cpp
+  browser/native/audio/microphone_denoiser.cpp
+  browser/native/audio/microphone_meter.cpp
+)
+target_link_libraries(dalinira-browser-eq-preset-page-test PRIVATE
+  dalinira-rnnoise
+  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg
+)
+target_compile_definitions(dalinira-browser-eq-preset-page-test PRIVATE
+  DALINIRA_WEB_OUTPUT_DALI_MODULE_RELATIVE_PATH="dali/web-output-audiophile.generated.js"
+  DALINIRA_WEB_EQ32_DALI_MODULE_RELATIVE_PATH="dali/web-equalizer-32.generated.js"
+  DALINIRA_WEB_COMPRESSOR_DALI_MODULE_RELATIVE_PATH="dali/web-dynamic-compressor.generated.js"
+  DALINIRA_WEB_LIMITER_DALI_MODULE_RELATIVE_PATH="dali/web-limiter.generated.js"
+  DALINIRA_WEB_BASS_ENHANCER_DALI_MODULE_RELATIVE_PATH="dali/web-bass-enhancer.generated.js"
+  DALINIRA_WEB_AUTO_GAIN_DALI_MODULE_RELATIVE_PATH="dali/web-auto-gain.generated.js"
+  # Reconnect tests drive the PipeWire bridge without a daemon.
+  DALINIRA_PIPEWIRE_TEST_HOOKS=1
+)
+add_dependencies(dalinira-browser-eq-preset-page-test dalinira-web-output-dali dalinira-eq-presets-runtime)
+add_test(NAME browser-eq-preset-page COMMAND dalinira-browser-eq-preset-page-test)
+set_tests_properties(browser-eq-preset-page PROPERTIES
+  LABELS "audio;unit" TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # Live spectrum bars: band levels, the lock-free tap, when they stop, their
 # settings, and unchanged sound. No daemon, no real window.
@@ -1436,6 +1491,10 @@ add_executable(dalinira-browser-audio-spectrum-test
   browser/native/audio/spatial_audio_processor.cpp
   browser/native/engine/engine_view.cpp
   browser/native/audio/audio_effects_page.cpp
+  browser/native/eq/eq_preset_repository.cpp
+  browser/native/eq/eq_preset_store.cpp
+  browser/native/eq/eq_favorites_box.cpp
+  browser/native/eq/eq_used_preset.cpp
   browser/native/audio/audio_spectrum_widget.cpp
   browser/native/audio/spectrum_analyzer.cpp
   browser/native/audio/microphone_effects_controller.cpp
@@ -3205,10 +3264,12 @@ add_executable(dalinira-browser-adaptive-audio-dsp-test
   browser/native/audio/audio_platform_policy.cpp
   browser/native/audio/web_audio_effects_controller.cpp
   browser/native/audio/audio_effects_page.cpp
+  browser/native/eq/eq_preset_repository.cpp
+  browser/native/eq/eq_preset_store.cpp
+  browser/native/eq/eq_favorites_box.cpp
+  browser/native/eq/eq_used_preset.cpp
   browser/native/audio/audio_spectrum_widget.cpp
   browser/native/audio/spectrum_analyzer.cpp
-  browser/native/eq/eq_preset_repository.cpp
-  browser/native/eq/eq_preset_page.cpp
   browser/native/desktop_tabs/tab_manager.cpp
   browser/native/desktop_tabs/tab_usage_tracker.cpp
   browser/native/audio/microphone_effects_controller.cpp
@@ -3361,7 +3422,8 @@ set_property(TEST ${DALINIRA_GUI_TESTS} APPEND PROPERTY LABELS gui)
 # Localization: one shared catalog for both engines.
 # Stand-alone tests whose sources now show catalog strings link the manager.
 foreach(DALINIRA_I18N_TARGET
-    dalinira-browser-eq-preset-repository-test dalinira-browser-web-audio-effects-test
+    dalinira-browser-eq-preset-repository-test dalinira-browser-eq-preset-page-test
+    dalinira-browser-web-audio-effects-test
     dalinira-browser-web-audio-engine-unit-test
     dalinira-browser-credential-vault-test dalinira-browser-song-finder-test
      dalinira-browser-media-download-service-test
