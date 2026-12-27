@@ -3560,25 +3560,26 @@ void BrowserWindow::closeTab(int index) {
   requestTabClose(index, false);
 }
 
-void BrowserWindow::requestTabClose(int index, bool closeWindowAfter) {
+void BrowserWindow::requestTabClose(int index, bool closeWindowAfter, bool keepShownTab) {
   // A drag's stand-in goes with its drag (or its live tab's arrival).
   if (index >= 0 && index < tabs_.size() && tabs_[index].isTransferProxy) return;
   if (index < 0 || index >= tabs_.size()) return;
   if (activeContentContextMenu_ && index == tabStrip_->currentIndex()) activeContentContextMenu_->close();
   dalinira::engine::EngineView *engineView = tabs_[index].engineView.data();
   if (!engineView) {
-    closeTabNow(index, true, closeWindowAfter);
+    closeTabNow(index, true, closeWindowAfter, keepShownTab);
     if (closeWindowAfter) QTimer::singleShot(0, this, &BrowserWindow::close);
     return;
   }
   // A page without unsaved changes allows it at once, inside requestClose();
   // one with unsaved changes answers after the user confirmed.
   const uint64_t tabId = tabs_[index].id;
-  engineView->requestClose([window = QPointer<BrowserWindow>(this), tabId, closeWindowAfter](bool allowed) {
+  engineView->requestClose([window = QPointer<BrowserWindow>(this), tabId, closeWindowAfter,
+                            keepShownTab](bool allowed) {
     if (!allowed || !window) return;
     const int current = window->findIndexByTabId(tabId);
     if (current >= 0) {
-      window->closeTabNow(current, true, closeWindowAfter);
+      window->closeTabNow(current, true, closeWindowAfter, keepShownTab);
       if (closeWindowAfter) QTimer::singleShot(0, window.data(), &BrowserWindow::close);
     }
   });
@@ -11325,6 +11326,36 @@ void BrowserWindow::closeTabsToRight(int index) {
       closeTab(i);
     }
   }
+}
+
+QList<uint64_t> BrowserWindow::duplicateTabIds() const {
+  const int current = tabStrip_ ? tabStrip_->currentIndex() : -1;
+  // Tabs that stay anyway: the current one, pinned ones and split view ones.
+  const auto stays = [&](int i) {
+    return i == current || tabs_[i].isPinned || (tiles_ && tiles_->savedGroupOf(tabs_[i].id));
+  };
+  using Page = std::pair<QUrl, int>;  // address and container (-1: the Tor session)
+  QSet<Page> kept;
+  QList<uint64_t> duplicates;
+  for (const bool staying : {true, false}) {
+    for (int i = 0; i < tabs_.size(); ++i) {
+      const BrowserTabInfo &tab = tabs_[i];
+      if (stays(i) != staying || tab.isTransferProxy || tab.transferPending || !tabVisibleInWorkspace(i)) continue;
+      const QUrl url = tabReopenUrl(i);
+      if (url.isEmpty()) continue;  // Settings and other native pages
+      const Page page(url, tab.isTor ? -1 : tabContainerId(i));
+      if (!staying && kept.contains(page)) duplicates.append(tab.id);
+      else kept.insert(page);
+    }
+  }
+  return duplicates;
+}
+
+void BrowserWindow::closeDuplicateTabs() {
+  // By id: every closed tab shifts the indexes. As closeTab(), but the shown
+  // tab stays: selecting a closed tab's neighbour would wake it.
+  const QList<uint64_t> duplicates = duplicateTabIds();
+  for (const uint64_t id : duplicates) requestTabClose(findIndexByTabId(id), false, true);
 }
 
 

@@ -399,6 +399,12 @@ public:
   dalinira::TabResourceSnapshot tabResourceSnapshot(int index) const;
   void closeOtherTabs(int index);
   void closeTabsToRight(int index);
+  // The active workspace's tabs that repeat another tab's whole address in the
+  // same container, by tab id. Of each address one tab is kept: the current
+  // one, else a pinned one, else one in split view, else the leftmost. Pinned
+  // and split view tabs are never listed. Wakes and loads nothing.
+  QList<uint64_t> duplicateTabIds() const;
+  void closeDuplicateTabs();
   BrowserWindow *openNewWindow(const QUrl &url = QUrl());
   // A further window the user opens (New Window, a link or popup in a new
   // window, a moved or detached tab): deleted when it is closed, so its tabs'
@@ -939,7 +945,7 @@ private:
   bool activateWebAppPlatform(const dalinira::core::InstalledWebApp &app, const QUrl &page = {});
   void updateWebAppMediaFocus(const BrowserTabInfo &active);
   const BrowserTabInfo *activeWebAppTab() const;
-  void requestTabClose(int index, bool closeWindowAfter);
+  void requestTabClose(int index, bool closeWindowAfter, bool keepShownTab = false);
   void enterWebAppMode(const dalinira::core::InstalledWebApp &app);
   void setupWebAppTitleBar();
   void restrictBrowserActionsForWebApp();

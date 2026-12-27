@@ -2339,6 +2339,8 @@
   "tab.context.add_to_group": "إضافة التبويب إلى مجموعة",
   "tab.context.add_to_new_group": "إضافة التبويب إلى مجموعة جديدة",
   "tab.context.close": "إغلاق",
+  "tab.context.close_duplicates": "إغلاق علامات التبويب المكررة",
+  "tab.context.close_duplicates_count": "إغلاق علامات التبويب المكررة (%1)",
   "tab.context.close_others": "إغلاق علامات التبويب الأخرى",
   "tab.context.close_right": "إغلاق علامات التبويب إلى اليمين",
   "tab.context.duplicate": "تكرار",

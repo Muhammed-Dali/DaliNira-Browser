@@ -2339,6 +2339,8 @@
   "tab.context.add_to_group": "Ajouter l'onglet au groupe",
   "tab.context.add_to_new_group": "Ajouter l'onglet à un nouveau groupe",
   "tab.context.close": "Fermer",
+  "tab.context.close_duplicates": "Fermer les onglets en double",
+  "tab.context.close_duplicates_count": "Fermer les onglets en double (%1)",
   "tab.context.close_others": "Fermer les autres onglets",
   "tab.context.close_right": "Fermer les onglets à droite",
   "tab.context.duplicate": "Dupliquer",

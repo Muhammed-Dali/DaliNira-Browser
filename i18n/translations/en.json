@@ -2339,6 +2339,8 @@
   "tab.context.add_to_group": "Add tab to group",
   "tab.context.add_to_new_group": "Add tab to new group",
   "tab.context.close": "Close",
+  "tab.context.close_duplicates": "Close duplicate tabs",
+  "tab.context.close_duplicates_count": "Close duplicate tabs (%1)",
   "tab.context.close_others": "Close other tabs",
   "tab.context.close_right": "Close tabs to the right",
   "tab.context.duplicate": "Duplicate",

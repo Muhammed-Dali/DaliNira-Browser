@@ -737,6 +737,15 @@ void BrowserWindow::onTabContextMenuRequested(int index, const QPoint &globalPos
     }
   });
 
+  // 13b. Yinelenen sekmeleri kapat (N): the whole workspace's, not only this tab's.
+  const int duplicateCount = duplicateTabIds().size();
+  QAction *closeDuplicatesAct = menu.addAction(
+      duplicateCount > 0 ? I18n::text(QStringLiteral("tab.context.close_duplicates_count")).arg(duplicateCount)
+                         : I18n::text(QStringLiteral("tab.context.close_duplicates")));
+  closeDuplicatesAct->setObjectName(QStringLiteral("tabCloseDuplicatesAction"));
+  closeDuplicatesAct->setEnabled(duplicateCount > 0);
+  connect(closeDuplicatesAct, &QAction::triggered, this, &BrowserWindow::closeDuplicateTabs);
+
   // 14. Sağdaki sekmeleri kapat
   QAction *closeRightAct = menu.addAction(I18n::text(QStringLiteral("tab.context.close_right")));
   closeRightAct->setEnabled(index < tabs_.size() - 1);

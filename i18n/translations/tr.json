@@ -2339,6 +2339,8 @@
   "tab.context.add_to_group": "Sekmeyi gruba ekle",
   "tab.context.add_to_new_group": "Sekmeyi yeni gruba ekle",
   "tab.context.close": "Kapat",
+  "tab.context.close_duplicates": "Yinelenen sekmeleri kapat",
+  "tab.context.close_duplicates_count": "Yinelenen sekmeleri kapat (%1)",
   "tab.context.close_others": "Diğer sekmeleri kapat",
   "tab.context.close_right": "Sağdaki sekmeleri kapat",
   "tab.context.duplicate": "Yinele",

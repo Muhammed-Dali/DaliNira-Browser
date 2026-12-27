@@ -26,7 +26,10 @@
 #include "engine/engine_profile.h"
 #include "engine/engine_storage_manager.h"
 #include "engine/engine_view.h"
+#include "core/workspace_registry.h"
 #include "i18n/i18n.h"
+#include "recording_engine_backend.h"
+#include "tiling/tile_controller.h"
 #include <QMenu>
 #include <QMessageBox>
 #include <QAction>
@@ -168,6 +171,212 @@ void checkBackgroundLinkTab(BrowserWindow &window, RecordingBackend *backend) {
   window.switchTab(sourceIndex);
   std::cout << "[PASS] " << dalinira::engine::engineKey(opened->engineType()).toStdString()
             << ": Open link in new tab opens a background tab\n";
+}
+
+// "Close duplicate tabs (N)" in the tab menu, one window per scenario.
+struct DuplicateTabs {
+  QTemporaryDir directory;
+  BrowserProfileService profile{directory.path(), nullptr, nullptr, false};
+  TabManager tabs{nullptr};
+  BrowserServices services;
+  std::unique_ptr<BrowserWindow> window;
+
+  DuplicateTabs() {
+    services.profileService = &profile;
+    services.tabManager = &tabs;
+    window = std::make_unique<BrowserWindow>(services, true);
+    window->resize(1000, 700);
+    window->show();
+    QApplication::processEvents();
+  }
+  // A background tab (the window's first tab is always the current one).
+  uint64_t add(const char *url, int container = 0, bool pinned = false) {
+    const int index = window->addNewTab(QUrl(QString::fromLatin1(url)), -1, pinned, {}, false, container);
+    assert(index >= 0);
+    return window->tabInfo(index).id;
+  }
+  int at(uint64_t id) const { return window->findIndexByTabId(id); }
+  uint64_t current() const { return window->tabInfo(window->tabStrip()->currentIndex()).id; }
+  void select(uint64_t id) { window->switchTab(at(id)); }
+  dalinira::test::RecordingView *view(uint64_t id) const {
+    return static_cast<dalinira::test::RecordingView *>(window->tabInfo(at(id)).engineView.data());
+  }
+  QList<uint64_t> open() const {
+    QList<uint64_t> ids;
+    for (int i = 0; i < window->tabCount(); ++i) ids.append(window->tabInfo(i).id);
+    return ids;
+  }
+  // The menu of the tab `id`; `choose` clicks the action.
+  MenuItem menu(uint64_t id, bool choose = false, QStringList *texts = nullptr) {
+    const QString name = QStringLiteral("tabCloseDuplicatesAction");
+    const auto items = menuItems([&] { window->onTabContextMenuRequested(at(id), QPoint(200, 200)); },
+                                 choose ? name : QString(), texts);
+    assert(items.contains(name) && "the tab menu offers Close duplicate tabs");
+    QApplication::processEvents();
+    return items.value(name);
+  }
+  void expectCount(uint64_t id, int count) {
+    const MenuItem item = menu(id);
+    assert(item.enabled == (count > 0));
+    assert(item.text == (count > 0
+        ? I18n::text(QStringLiteral("tab.context.close_duplicates_count")).arg(count)
+        : I18n::text(QStringLiteral("tab.context.close_duplicates"))));
+  }
+};
+
+void checkCloseDuplicateTabs() {
+  constexpr const char *kA = "https://a.example/page?q=1";
+  constexpr const char *kB = "https://b.example/";
+  constexpr const char *kOther = "https://other.example/";
+  dalinira::engine::EngineBackend::registerBackend(EngineType::Gecko,
+                                                   std::make_unique<dalinira::test::RecordingBackend>());
+  dalinira::engine::EngineBackend::setSelectedEngineType(EngineType::Gecko);
+
+  {  // Every duplicate goes, whichever tab was clicked; the whole address counts.
+    DuplicateTabs t;
+    const auto a1 = t.add(kA), b1 = t.add(kB), shown = t.add(kOther), a2 = t.add(kA), b2 = t.add(kB), a3 = t.add(kA);
+    const auto anchor = t.add("https://a.example/page?q=1#part"), query = t.add("https://a.example/page?q=2");
+    t.select(shown);
+    t.expectCount(shown, 3);
+    QStringList texts;
+    t.menu(shown, false, &texts);
+    const auto others = texts.indexOf(I18n::text(QStringLiteral("tab.context.close_others")));
+    assert(others >= 0 &&
+           texts.value(others + 1) == I18n::text(QStringLiteral("tab.context.close_duplicates_count")).arg(3));
+    t.menu(shown, true);
+    assert(t.open() == (QList<uint64_t>{a1, b1, shown, anchor, query}) && "the leftmost of each address stays");
+    assert(t.at(a2) < 0 && t.at(b2) < 0 && t.at(a3) < 0);
+    assert(t.current() == shown && "closing background tabs keeps the shown tab");
+    t.expectCount(shown, 0);
+    t.menu(shown, true);
+    assert(t.window->tabCount() == 5 && "nothing to close");
+  }
+  {  // The current tab stays, wherever it is and whichever duplicate was clicked.
+    DuplicateTabs t;
+    const auto a1 = t.add(kA), a2 = t.add(kA), a3 = t.add(kA);
+    t.select(a2);
+    t.expectCount(a1, 2);
+    t.menu(a1, true);
+    assert(t.open() == QList<uint64_t>{a2} && t.current() == a2 && t.at(a3) < 0);
+  }
+  {  // Pinned tabs never close, and one of them is kept before an unpinned tab.
+    DuplicateTabs t;
+    const auto pin1 = t.add(kA, 0, true), pin2 = t.add(kA, 0, true), shown = t.add(kOther);
+    t.select(shown);
+    t.expectCount(shown, 0);
+    const auto loose = t.add(kA);
+    t.expectCount(shown, 1);
+    t.menu(shown, true);
+    assert(t.open() == (QList<uint64_t>{pin1, pin2, shown}) && t.at(loose) < 0);
+    const auto active = t.add(kA), extra = t.add(kA);
+    t.select(active);
+    t.expectCount(active, 1);
+    t.menu(active, true);
+    assert(t.open() == (QList<uint64_t>{pin1, pin2, shown, active}) && t.at(extra) < 0);
+  }
+  {  // Split view tabs never close, and one is kept before a tab further left.
+    DuplicateTabs t;
+    const auto shown = t.add(kOther), left = t.add(kA), tiled1 = t.add(kA), tiled2 = t.add(kA);
+    t.select(shown);
+    dalinira::tiling::TileGroup group;
+    group.tabIds = {tiled1, tiled2};
+    group.activeTabId = tiled1;
+    auto *tiles = t.window->tileController();
+    assert(tiles && tiles->restoreGroup(group));
+    t.expectCount(shown, 1);
+    t.menu(shown, true);
+    assert(t.open() == (QList<uint64_t>{shown, tiled1, tiled2}) && t.at(left) < 0);
+    t.expectCount(shown, 0);
+  }
+  {  // The same address in another container is another page.
+    DuplicateTabs t;
+    const auto shown = t.add(kOther), plain = t.add(kA), work = t.add(kA, 2), personal = t.add(kA, 1);
+    t.expectCount(shown, 0);
+    const auto work2 = t.add(kA, 2);
+    t.expectCount(shown, 1);
+    t.menu(shown, true);
+    assert(t.open() == (QList<uint64_t>{shown, plain, work, personal}) && t.at(work2) < 0);
+  }
+  {  // Only the active workspace: other workspaces' tabs neither count nor close.
+    DuplicateTabs t;
+    const auto general1 = t.add(kA), general2 = t.add(kB), general3 = t.add(kB);
+    auto *registry = t.profile.workspaces();
+    registry->setEnabled(true);
+    const QUuid general = registry->first().id;
+    const auto work = registry->add(QStringLiteral("Work"), QString(), QStringLiteral("orange"), 0);
+    assert(t.window->workspacesActive() && work.has_value());
+    t.window->switchWorkspace(work->id);
+    const auto work1 = t.add(kA);
+    t.expectCount(work1, 0);
+    const auto work2 = t.add(kA);
+    t.expectCount(work1, 1);
+    t.menu(work1, true);
+    assert(t.at(work1) >= 0 && t.at(work2) < 0);
+    assert(t.at(general1) >= 0 && t.at(general2) >= 0 && t.at(general3) >= 0);
+    assert(t.window->activeWorkspace() == work->id);
+    t.window->switchWorkspace(general);
+    t.expectCount(general1, 1);
+  }
+  {  // Restored tabs that were never loaded: compared by their real address, never loaded.
+    DuplicateTabs t;
+    QVector<SavedTab> saved;
+    for (const char *url : {kA, kA, kB, kOther}) {
+      SavedTab tab;
+      tab.url = QUrl(QString::fromLatin1(url));
+      tab.active = url == kOther;
+      saved.push_back(tab);
+    }
+    t.window->restoreSession(saved);
+    const auto ids = t.open();
+    assert(ids.size() == 4 && t.current() == ids[3]);
+    t.expectCount(ids[3], 1);
+    t.menu(ids[2], true);
+    assert(t.open() == (QList<uint64_t>{ids[0], ids[2], ids[3]}) && t.current() == ids[3]);
+    for (const auto id : {ids[0], ids[2]})
+      assert(t.window->tabInfo(t.at(id)).deferredUrl.isValid() && t.view(id)->navigations.isEmpty());
+  }
+  {  // Sleeping tabs are compared and closed asleep.
+    DuplicateTabs t;
+    const auto shown = t.add(kOther), a1 = t.add(kA), a2 = t.add(kA), b = t.add(kB);
+    int changes = 0;
+    for (const auto id : {a1, a2, b}) {
+      t.view(id)->canSleep = true;
+      assert(t.view(id)->setLifecycleState(dalinira::TabLifecycleState::Discarded));
+      QObject::connect(t.view(id), &dalinira::engine::EngineView::lifecycleStateChanged, t.window.get(),
+                       [&changes] { ++changes; });
+    }
+    t.expectCount(shown, 1);
+    t.menu(shown, true);
+    assert(t.open() == (QList<uint64_t>{shown, a1, b}) && t.current() == shown && changes == 0);
+  }
+  {  // A page with unsaved changes may refuse, as with any closed tab; the rest still close.
+    DuplicateTabs t;
+    const auto shown = t.add(kOther), a1 = t.add(kA), dirty = t.add(kA), a3 = t.add(kA);
+    t.view(dirty)->allowClose = false;
+    t.menu(shown, true);
+    assert(t.open() == (QList<uint64_t>{shown, a1, dirty}) && t.at(a3) < 0);
+    t.expectCount(shown, 1);
+  }
+  {  // The list is made anew at the click: the last tab of an address never closes.
+    DuplicateTabs t;
+    const auto shown = t.add(kOther), a1 = t.add(kA), a2 = t.add(kA);
+    bool clicked = false;
+    QTimer::singleShot(30, [&] {
+      auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+      assert(menu);
+      t.window->closeTab(t.at(a1));
+      for (QAction *action : menu->actions()) {
+        if (action->objectName() != QLatin1String("tabCloseDuplicatesAction")) continue;
+        assert(action->isEnabled());
+        clicked = true;
+        action->trigger();
+      }
+      menu->close();
+    });
+    t.window->onTabContextMenuRequested(t.at(shown), QPoint(200, 200));
+    assert(clicked && t.at(a1) < 0 && t.at(a2) >= 0);
+  }
+  std::cout << "[PASS] tab menu: Close duplicate tabs keeps one tab of each address\n";
 }
 
 }  // namespace
@@ -624,6 +833,8 @@ int main(int argc, char **argv) {
     dalinira::engine::EngineBackend::setSelectedEngineType(EngineType::Gecko);
     std::cout << "[PASS] Gecko menu: capability denial applies to every tested scheme\n";
   }
+
+  checkCloseDuplicateTabs();
 
   std::cout << "All context menu and tab/bookmark management tests passed successfully!\n";
   return 0;
