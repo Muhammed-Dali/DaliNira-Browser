@@ -476,7 +476,7 @@ jobs:
     needs: [metadata, gecko-runtime]
     runs-on: ubuntu-latest
     container: public.ecr.aws/docker/library/archlinux:base-devel
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       # Before the checkout: without git in the container, actions/checkout
       # downloads a tarball with no .git, and the git archive below fails.
