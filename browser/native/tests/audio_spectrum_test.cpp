@@ -413,7 +413,9 @@ void testFits() {
     const int overflow = own->verticalScrollBar()->maximum();
     check(overflow == 0, "nothing to scroll at height " + std::to_string(height) + " (" + std::to_string(overflow) +
                              " px too much)");
-    check(bars->height() > previous, "taller window, taller bars (" + std::to_string(bars->height()) + " px)");
+    // Compact system styles already reach the bars' greatest height at 880.
+    check(bars->height() > previous || bars->height() == bars->maximumHeight(),
+          "taller window, taller bars (" + std::to_string(bars->height()) + " px)");
     previous = bars->height();
     for (const QSlider *slider : p.page.findChildren<QSlider *>(QStringLiteral("audio-effects-eq-slider")))
       if (slider->height() < 120) return void(check(false, "the sliders stay usable"));
