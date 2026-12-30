@@ -57,8 +57,9 @@ WebKitGTK engines of earlier releases have been removed.
 - **uBlock Origin** bundled for ad and tracker blocking, with Gecko's Enhanced
   Tracking Protection in Strict mode by default.
 - **Lang Password**, the local password vault, with a recovery key.
-- **Audio effects** for all browser audio: a 32-band equalizer, spatial audio,
-  a compressor and more, plus microphone noise suppression.
+- **Audio effects** for all browser audio: a 32-band equalizer with live
+  spectrum bars and favorite presets, spatial audio, a compressor and more,
+  plus microphone noise suppression.
 - **Opt-in DRM playback** with Google Widevine for protected streaming. It is
   off by default and allowed per site.
 
@@ -319,6 +320,8 @@ The complete list, with the features you have to turn on yourself, is in
   (**Settings → Features**, or the first-start screens).
 - **Keyboard shortcuts:** customizable bindings with conflict detection and
   reset (**Settings → Keyboard Shortcuts**).
+- **Close duplicate tabs:** the tab context menu closes tabs that show the same
+  address and keeps one of each. Pinned and split view tabs stay open.
 - **Tab sleeping:** inactive tabs sleep in two stages to save memory; tabs with
   unsaved form input are never released automatically. You choose how long an
   unused tab waits before full sleep (**Settings → Performance**).
@@ -338,7 +341,9 @@ The complete list, with the features you have to turn on yourself, is in
   installed.
 - **Audio effects** (`dalinira://audio-effects`):
   - **Effects:**
-    - a 32-band equalizer with AutoEQ headphone presets;
+    - a 32-band equalizer with live spectrum bars above the sliders;
+    - equalizer presets in one list, with AutoEQ headphone presets, favorites,
+      your own saved sounds, and one click to apply or undo;
     - a parametric EQ, tone controls and a stereo widener;
     - a compressor, a limiter and automatic gain;
     - a bass enhancer, an exciter and reverb;

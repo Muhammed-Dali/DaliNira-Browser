@@ -4,6 +4,8 @@ All notable release-facing changes to DaliNira Browser are documented here.
 
 ## [Unreleased]
 
+## [9.1.7] - 2026-12-30
+
 ### Added
 
 - Close duplicate tabs (tab context menu): closes the tabs of the current workspace that show the same address as another tab in the same container, and keeps one of each. The menu shows how many will close. Pinned and split view tabs stay open (#64).

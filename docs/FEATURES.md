@@ -121,6 +121,10 @@ the first start.
   **Ctrl+T** opens a normal browser window.
 - **Tab groups**, tab search, duplicate and pinned tabs, and reopening closed
   tabs.
+- **Close duplicate tabs:** right-click a tab to close the tabs of the current
+  workspace that show the same address in the same container; one of each stays
+  open. The menu shows how many will close. Pinned and split view tabs are left
+  alone.
 - **Dragging tabs between windows:** on KDE Plasma 6.1 or later (Wayland), a
   dragged-out tab moves its new window with the pointer.
 - **Themes:** light, dark or system, DaliNira's own themes, and installed

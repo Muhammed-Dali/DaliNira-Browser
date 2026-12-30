@@ -9,7 +9,7 @@ on:
       release_tag:
         description: Published v-prefixed release tag to package
         required: true
-        default: v9.1.6
+        default: v9.1.7
         type: string
 
 permissions:
@@ -37,7 +37,7 @@ jobs:
         )
       }}
     runs-on: ubuntu-24.04
-    container: public.ecr.aws/docker/library/archlinux:latest
+    container: mirror.gcr.io/library/archlinux:latest
     permissions:
       actions: read
       contents: read

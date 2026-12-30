@@ -120,7 +120,7 @@ jobs:
     name: Portable archive (Debian 12 baseline)
     needs: [metadata, gecko-runtime]
     runs-on: ubuntu-latest
-    container: public.ecr.aws/docker/library/debian:12
+    container: mirror.gcr.io/library/debian:12
     # Build under /tmp so security checks do not treat the runner's world-writable
     # /__w checkout mount as an untrusted Gecko host or Tor bundle directory.
     env:
@@ -315,13 +315,13 @@ jobs:
       matrix:
         include:
           - distro: debian12
-            container: public.ecr.aws/docker/library/debian:12
+            container: mirror.gcr.io/library/debian:12
             generator: DEB
           - distro: ubuntu2404
-            container: public.ecr.aws/docker/library/ubuntu:24.04
+            container: mirror.gcr.io/library/ubuntu:24.04
             generator: DEB
           - distro: fedora
-            container: public.ecr.aws/docker/library/fedora:latest
+            container: mirror.gcr.io/library/fedora:latest
             generator: RPM
     steps:
       - name: Install Debian/Ubuntu build dependencies
@@ -426,7 +426,7 @@ jobs:
     name: Arch binary package (pacman repo / AUR)
     needs: [metadata, arch-source]
     runs-on: ubuntu-latest
-    container: public.ecr.aws/docker/library/archlinux:base-devel
+    container: mirror.gcr.io/library/archlinux:base-devel
     steps:
       - name: Install packaging tools
         run: |
@@ -475,7 +475,7 @@ jobs:
     name: Arch source package (packaging/archlinux)
     needs: [metadata, gecko-runtime]
     runs-on: ubuntu-latest
-    container: public.ecr.aws/docker/library/archlinux:base-devel
+    container: mirror.gcr.io/library/archlinux:base-devel
     timeout-minutes: 180
     steps:
       # Before the checkout: without git in the container, actions/checkout
@@ -564,19 +564,19 @@ jobs:
       matrix:
         include:
           - package: debian12
-            container: public.ecr.aws/docker/library/debian:12
+            container: mirror.gcr.io/library/debian:12
           # The Debian 12 package on the current stable Debian.
           - package: debian13
             artifact: debian12
-            container: public.ecr.aws/docker/library/debian:13
+            container: mirror.gcr.io/library/debian:13
           - package: ubuntu2404
-            container: public.ecr.aws/docker/library/ubuntu:24.04
+            container: mirror.gcr.io/library/ubuntu:24.04
           - package: fedora
-            container: public.ecr.aws/docker/library/fedora:latest
+            container: mirror.gcr.io/library/fedora:latest
           - package: arch-bin
-            container: public.ecr.aws/docker/library/archlinux:latest
+            container: mirror.gcr.io/library/archlinux:latest
           - package: arch-source
-            container: public.ecr.aws/docker/library/archlinux:latest
+            container: mirror.gcr.io/library/archlinux:latest
     steps:
       - name: Checkout validation script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
