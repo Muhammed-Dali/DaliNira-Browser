@@ -306,6 +306,42 @@ img, svg {
   display: block;
 }
 
+/* Social Links */
+.social-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.social-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.social-link:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.social-link svg {
+  width: 17px;
+  height: 17px;
+}
+
+/* Not enough room in the bar here; the footer has the same links */
+@media (min-width: 1051px) and (max-width: 1180px) {
+  .nav-actions .social-links {
+    display: none;
+  }
+}
+
 /* Mobile Toggle */
 .mobile-nav-toggle {
   display: none;
