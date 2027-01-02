@@ -165,7 +165,7 @@ using dalinira::i18n::I18n;
 #include "downloads/download_ui_model.h"
 #include "downloads/general_download_manager.h"
 #include "downloads/local_media_delivery.h"
-#include "downloads/media_player_page.h"
+#include "downloads/media_player_tab.h"
 #include "downloads/media_page_url_resolver.h"
 #include "translate/translate_service.h"
 #include "desktop_tabs/find_bar_widget.h"
@@ -2856,7 +2856,7 @@ int BrowserWindow::addPageTab(const QUrl &url, int insertIndex, bool initiallyPi
     }
     info.isInternal = LocalMediaDelivery::ownsPlayerUrl(targetUrl);
     if (info.isInternal) {
-      info.internalId = QStringLiteral("local-media-player");
+      info.internalId = QStringLiteral("media-player");
       engineView->setProperty("dalinira-trusted-local-media", true);
       engineView->setProperty("dalinira-local-media-url", targetUrl);
     }
@@ -3056,14 +3056,10 @@ void BrowserWindow::wireEngineViewSignals(dalinira::engine::EngineView *engineVi
   connect(engineView, &dalinira::engine::EngineView::titleChanged, this, [this, tabId, engineView](const QString &t) {
     const int idx = findIndexByTabId(tabId);
     if (idx >= 0 && tabs_[idx].engineView == engineView && !tabs_[idx].deferredUrl.isValid()) {
-      QString displayTitle = t.trimmed();
-      if (displayTitle.isEmpty()) {
-        if (tabs_[idx].internalId == QLatin1String("local-media-player") && !tabs_[idx].title.isEmpty()) {
-          displayTitle = tabs_[idx].title;
-        } else {
-          displayTitle = isIncognito() ? I18n::text(QStringLiteral("tab.new_private")) : I18n::text(QStringLiteral("newtab.title"));
-        }
-      }
+      // (The Media Player keeps its name, also while its address loads.)
+      QString displayTitle = tabs_[idx].internalId == QLatin1String("media-player") ? I18n::text(QStringLiteral("menu.media_player")) : t.trimmed();
+      if (displayTitle.isEmpty())
+        displayTitle = isIncognito() ? I18n::text(QStringLiteral("tab.new_private")) : I18n::text(QStringLiteral("newtab.title"));
       tabs_[idx].title = displayTitle;
       if (services_.profileService && !isIncognito() && !isNewTabUrl(tabs_[idx].url)) {
         services_.profileService->updateHistoryTitle(tabs_[idx].url, displayTitle);
@@ -3538,13 +3534,19 @@ int BrowserWindow::openInternalTab(QWidget *page, const QString &title, const QI
   const int newTabIndex = reusableNewTabIndex();
   if (newTabIndex < 0) return addInternalTab(page, title, icon, internalId);
 
-  // Insert right after the New Tab, then close it: the page ends up in its
-  // place and stays the current tab (closing selects the tab at its index).
   const uint64_t newTabId = tabs_[newTabIndex].id;
-  const std::optional<QUuid> groupId = tabs_[newTabIndex].groupId;
   const int pageIndex = addInternalTab(page, title, icon, internalId, newTabIndex + 1);
-  if (pageIndex < 0) return pageIndex;
-  const uint64_t pageTabId = tabs_[pageIndex].id;
+  return pageIndex < 0 ? pageIndex : replaceNewTab(newTabId, tabs_[pageIndex].id);
+}
+
+int BrowserWindow::replaceNewTab(uint64_t newTabId, uint64_t pageTabId) {
+  // The page was inserted right after the New Tab, which closes now: the page
+  // ends up in its place and stays the current tab (closing selects the tab at
+  // its index).
+  const int newTabIndex = findIndexByTabId(newTabId);
+  const int pageIndex = findIndexByTabId(pageTabId);
+  if (newTabIndex < 0 || pageIndex < 0) return pageIndex;
+  const std::optional<QUuid> groupId = tabs_[newTabIndex].groupId;
   if (groupId.has_value() && groupModel_ && groupModel_->hasGroup(*groupId)) {
     tabs_[pageIndex].groupId = *groupId;
     groupModel_->setTabGroup(pageTabId, *groupId);
@@ -3560,6 +3562,11 @@ void BrowserWindow::closeTab(int index) {
   requestTabClose(index, false);
 }
 
+namespace {
+// Set while a tab's page is asked whether it may close.
+constexpr char kClosing[] = "dalinira-tab-closing";
+}  // namespace
+
 void BrowserWindow::requestTabClose(int index, bool closeWindowAfter, bool keepShownTab) {
   // A drag's stand-in goes with its drag (or its live tab's arrival).
   if (index >= 0 && index < tabs_.size() && tabs_[index].isTransferProxy) return;
@@ -3574,8 +3581,11 @@ void BrowserWindow::requestTabClose(int index, bool closeWindowAfter, bool keepS
   // A page without unsaved changes allows it at once, inside requestClose();
   // one with unsaved changes answers after the user confirmed.
   const uint64_t tabId = tabs_[index].id;
+  const QPointer<dalinira::engine::EngineView> closing(engineView);
+  engineView->setProperty(kClosing, true);
   engineView->requestClose([window = QPointer<BrowserWindow>(this), tabId, closeWindowAfter,
-                            keepShownTab](bool allowed) {
+                            keepShownTab, closing](bool allowed) {
+    if (!allowed && closing) closing->setProperty(kClosing, false);
     if (!allowed || !window) return;
     const int current = window->findIndexByTabId(tabId);
     if (current >= 0) {
@@ -3615,8 +3625,8 @@ void BrowserWindow::closeTabNow(int index, bool rememberClosed, bool keepWindowO
       groupModel_->removeGroup(gid);
     }
   }
-  // (A player's address ends with its tab, and its title names a file.)
-  if (rememberClosed && !webApp_ && !info.isTor && info.internalId != QLatin1String("local-media-player") && services_.profileService && !info.url.isEmpty() && info.url.isValid()) {
+  // (The Media Player's address and list end with its tab.)
+  if (rememberClosed && !webApp_ && !info.isTor && info.internalId != QLatin1String("media-player") && services_.profileService && !info.url.isEmpty() && info.url.isValid()) {
     services_.profileService->rememberClosedTab(info.url, info.title, closedContainer);
   }
   if (services_.tabManager && !info.uuid.isNull()) {
@@ -4817,7 +4827,7 @@ void BrowserWindow::navigateFromUserInput(const QString &rawInput, const QString
     if (host == QLatin1String("newtab") || host == QLatin1String("incognito")) {
       const QUrl newTabUrl(isIncognito() ? QStringLiteral("dalinira://incognito/") : QStringLiteral("dalinira://newtab/"));
       const int active = tabStrip_ ? tabStrip_->currentIndex() : -1;
-      if (active >= 0 && active < tabs_.size() && tabs_[active].internalId == QLatin1String("local-media-player")) {
+      if (active >= 0 && active < tabs_.size() && tabs_[active].internalId == QLatin1String("media-player")) {
         addNewTab(newTabUrl); return;
       }
       addNewTab(newTabUrl);
@@ -4881,7 +4891,7 @@ void BrowserWindow::navigateCurrentTab(const QUrl &url, bool typed) {
     }
   }
   const int idx = tabStrip_ ? tabStrip_->currentIndex() : -1;
-  if (idx >= 0 && idx < tabs_.size() && tabs_[idx].internalId == QLatin1String("local-media-player")) {
+  if (idx >= 0 && idx < tabs_.size() && tabs_[idx].internalId == QLatin1String("media-player")) {
     // Navigation out of the native player gets a normal tab and origin.
     const int destination = addNewTab(url);
     if (typed && destination >= 0 && destination < tabs_.size() && !tabs_[destination].isInternal)
@@ -4980,7 +4990,7 @@ void BrowserWindow::onHomeClicked() {
     updateTorTabVisuals();
     return;
   }
-  if (active >= 0 && active < tabs_.size() && tabs_[active].internalId == QLatin1String("local-media-player")) {
+  if (active >= 0 && active < tabs_.size() && tabs_[active].internalId == QLatin1String("media-player")) {
     addNewTab(homeUrl); return;
   }
   if (auto *ev = currentEngineView()) {
@@ -5057,8 +5067,8 @@ void BrowserWindow::updateOmniboxForCurrentTab(bool force) {
   updateNotesPanel();
   if (!force && omnibox_->hasFocus() && omnibox_->isModified()) return;
   const int idx = tabStrip_ ? tabStrip_->currentIndex() : -1;
-  if (idx >= 0 && idx < tabs_.size() && tabs_[idx].internalId == QLatin1String("local-media-player")) {
-    omnibox_->setText(QStringLiteral("dalinira://local-media-player"));
+  if (idx >= 0 && idx < tabs_.size() && tabs_[idx].internalId == QLatin1String("media-player")) {
+    omnibox_->setText(QStringLiteral("dalinira://media-player"));
     return;
   }
   if (auto *ev = currentEngineView()) {
@@ -6819,32 +6829,10 @@ void BrowserWindow::resolveActiveMediaPageUrl(
   callback(fallbackUrl);
 }
 
+namespace { void bringToFront(QWidget *window); }
+
 void BrowserWindow::showMediaPlayer() {
-  if (webApp_) return;
-  const QString id = QStringLiteral("media-player");
-  if (services_.tabManager) {
-    const auto existingId = services_.tabManager->findInternal(this, id);
-    const auto *record = existingId.isNull() ? nullptr : services_.tabManager->record(existingId);
-    const int idx = record && record->content ? pageStack_->indexOf(record->content) : -1;
-    if (idx >= 0) { switchTab(idx); return; }
-  }
-  auto *page = new MediaPlayerPage(services_.mediaDownload, services_.profileService, isIncognito());
-  // The page may have moved to another window with its tab.
-  connect(page, &MediaPlayerPage::openRequested, page, [page](const LocalMediaOpenRequest &request) {
-    auto *owner = qobject_cast<BrowserWindow *>(page->window());
-    if (!owner) return;
-    // One song at a time: the next file takes the place of the last one
-    // opened from here.
-    static constexpr char kFromPage[] = "dalinira-media-player-tab";
-    uint64_t previous = 0;
-    for (const BrowserTabInfo &tab : std::as_const(owner->tabs_))
-      if (tab.engineView && tab.engineView->property(kFromPage).toBool()) previous = tab.id;
-    const int opened = owner->openLocalMedia(request);
-    if (opened < 0) return;
-    owner->tabs_[opened].engineView->setProperty(kFromPage, true);
-    if (previous) owner->closeTab(owner->findIndexByTabId(previous));
-  });
-  openInternalTab(page, I18n::text(QStringLiteral("menu.media_player")), BrowserIcons::icon(BrowserIcon::Play), id);
+  if (!webApp_) mediaPlayerTab();
 }
 
 int BrowserWindow::openLocalMedia(const LocalMediaOpenRequest &request) {
@@ -6852,28 +6840,41 @@ int BrowserWindow::openLocalMedia(const LocalMediaOpenRequest &request) {
       || request.playerKind == LocalMediaPlayerKind::External) {
     return -1;
   }
-  const QString canonicalPath = QFileInfo(request.path).canonicalFilePath();
-  const QString id = QStringLiteral("local-media-player");
-  const bool audio = request.playerKind == LocalMediaPlayerKind::Audio;
-  const QString title = request.title.trimmed().isEmpty()
-      ? QFileInfo(canonicalPath).completeBaseName() : request.title;
-  const QIcon icon = BrowserIcons::icon(audio ? BrowserIcon::Music : BrowserIcon::Video);
-
-  auto *delivery = new LocalMediaDelivery(this);
-  if (!delivery->open(request, true)) {
-    delete delivery;
-    QMessageBox::warning(this, title, I18n::text(QStringLiteral("media_player.unsupported_codec")));
+  if (webApp_) {
+    // An installed app's window has one page: the browser plays the file.
+    BrowserWindow *window = findBrowserWindow(services_.profileService);
+    if (!window && s_browserWindowOpener) window = s_browserWindowOpener({});
+    if (!window || window == this || window->webApp_) return -1;
+    window->openLocalMedia(request);
+    bringToFront(window);
     return -1;
   }
-  const QUrl playerUrl = delivery->playerUrl();
-  const int index = addNewTab(playerUrl, -1, false, title.left(80));
-  if (index < 0 || index >= tabs_.size()) { delete delivery; return -1; }
-  auto &tab = tabs_[index];
-  QObject *content = tab.engineView.data();
-  if (!content) { delete delivery; return -1; }
-  delivery->setParent(content);  // the capability is revoked when its tab closes
-  const QPointer<QWidget> playerWidget(qobject_cast<QWidget *>(content));
-  const QPointer<QObject> playerContent(content);
+  const int index = mediaPlayerTab();
+  auto *player = index >= 0 ? tabs_[index].content->findChild<MediaPlayerTab *>(QString(), Qt::FindDirectChildrenOnly) : nullptr;
+  return player && player->delivery()->playNow(request) ? index : -1;
+}
+
+int BrowserWindow::mediaPlayerTab() {
+  const QString id = QStringLiteral("media-player");
+  for (int i = 0; i < tabs_.size(); ++i) {
+    // (A file opened next must not end up in a tab that is closing.)
+    if (tabs_[i].internalId != id || !tabs_[i].engineView || tabs_[i].engineView->property(kClosing).toBool()) continue;
+    switchTab(i);
+    return tabStrip_ ? tabStrip_->currentIndex() : i;
+  }
+  const QString title = I18n::text(QStringLiteral("menu.media_player"));
+  auto *player = new MediaPlayerTab({services_.mediaDownload, services_.profileService, services_.audioEffects, isIncognito()}, this);
+  const QUrl playerUrl = player->start();
+  if (playerUrl.isEmpty()) { delete player; return -1; }
+  const int newTabIndex = reusableNewTabIndex();
+  const uint64_t newTabId = newTabIndex >= 0 ? tabs_[newTabIndex].id : 0;
+  int index = addNewTab(playerUrl, newTabIndex >= 0 ? newTabIndex + 1 : -1, false, title);
+  QWidget *view = index >= 0 && index < tabs_.size() ? tabs_[index].engineView.data() : nullptr;
+  if (!view) { delete player; return -1; }
+  player->attach(view);  // the page, its server and its list end with the tab
+  const QPointer<QWidget> playerWidget(view);
+  // (The tab may have moved to another window.)
+  LocalMediaDelivery *delivery = player->delivery();
   delivery->audioEffectsRequested = [playerWidget] {
     if (auto *owner = playerWidget ? qobject_cast<BrowserWindow *>(playerWidget->window()) : nullptr)
       owner->showAudioEffects();
@@ -6887,31 +6888,27 @@ int BrowserWindow::openLocalMedia(const LocalMediaOpenRequest &request) {
     if (mode == 0 && owner->pageFullScreenOwner_ == playerWidget) owner->setPageFullScreen(false);
     return selected && owner->isFullScreen() && owner->pageFullScreenOwner_ == playerWidget;
   };
-  delivery->audioReady = [playerContent, playerWidget] {
-    if (!playerContent) return false;
+  delivery->audioReady = [playerWidget] {
     auto *owner = playerWidget ? qobject_cast<BrowserWindow *>(playerWidget->window()) : nullptr;
     if (!owner) return false;
     auto *audioEffects = owner->services_.audioEffects;
-    auto *view = qobject_cast<dalinira::engine::EngineView *>(playerContent.data());
+    auto *view = qobject_cast<dalinira::engine::EngineView *>(playerWidget.data());
     return !audioEffects || !view || audioEffects->localPlaybackReady(view);
   };
-  tab.isInternal = true;
-  tab.internalId = id;
-  tab.title = title.left(80);
-  tab.icon = icon;
-  tabStrip_->setTabIcon(index, icon);
-  tabStrip_->setTabTitle(index, tab.title);
-  content->setProperty("dalinira-trusted-local-media", true);
-  if (services_.audioEffects) {
-    if (tab.engineView) {
-      services_.audioEffects->registerEngineView(tab.engineView, playerUrl);
-      services_.audioEffects->applyToEngineView(tab.engineView);
-    }
+  auto &tab = tabs_[index];
+  tab.icon = BrowserIcons::icon(BrowserIcon::Play);
+  tab.title = title;
+  tabStrip_->setTabIcon(index, tab.icon);
+  tabStrip_->setTabTitle(index, title);
+  if (services_.audioEffects && tab.engineView) {
+    services_.audioEffects->registerEngineView(tab.engineView, playerUrl);
+    services_.audioEffects->applyToEngineView(tab.engineView);
   }
   if (services_.tabManager) {
-    services_.tabManager->updateTitle(tab.uuid, tab.title);
-    services_.tabManager->updateIcon(tab.uuid, icon);
+    services_.tabManager->updateTitle(tab.uuid, title);
+    services_.tabManager->updateIcon(tab.uuid, tab.icon);
   }
+  if (newTabId) index = replaceNewTab(newTabId, tab.id);
   updateOmniboxForCurrentTab();
   return index;
 }
@@ -10093,14 +10090,11 @@ void BrowserWindow::applyTabFavicon(int idx, const QObject *throbberKey, const Q
   // Every branch below that sets another icon (or the engine's "no favicon"
   // answer) clears it; the branch that keeps the tab's icon unchanged keeps it.
   const bool keepsPageIcon = !internalPage && scheme != QLatin1String("moz-extension") && pageIcon.isNull() &&
-                             scheme != QLatin1String("file") && tab.internalId != QLatin1String("local-media-player") &&
+                             scheme != QLatin1String("file") && tab.internalId != QLatin1String("media-player") &&
                              !engineReported && !tab.icon.isNull() && tab.faviconHost == host;
   if (!keepsPageIcon) tab.pageIconReported = false;
-  if (tab.internalId == QLatin1String("local-media-player")) {
-    if (tab.icon.isNull()) {
-      const LocalMediaPlayerKind kind = LocalMediaRouting::classify(tab.url.toLocalFile(), QString{});
-      tab.icon = BrowserIcons::icon(kind == LocalMediaPlayerKind::Audio ? BrowserIcon::Music : BrowserIcon::Video);
-    }
+  if (tab.internalId == QLatin1String("media-player")) {
+    tab.icon = BrowserIcons::icon(BrowserIcon::Play);
     tab.faviconHost.clear();
   } else if (internalPage) {
     if (tab.internalId == QLatin1String("lang-password")) tab.icon = BrowserIcons::icon(BrowserIcon::LangPassword);

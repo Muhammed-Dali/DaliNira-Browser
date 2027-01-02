@@ -44,6 +44,7 @@
 #include <QScopeGuard>
 #include <QThread>
 #include <QtEndian>
+#include <QEventLoop>
 #include <QTimer>
 #include <QUrlQuery>
 #include <QVBoxLayout>
@@ -889,6 +890,128 @@ int settingsOpeningTest(int argc, char **argv) {
   } catch (const std::exception &e) { std::cerr << e.what() << std::endl; return 1; }
 }
 
+// The Media Player's list as its page sees it: numbers and names, no path.
+template <typename Request>
+void playlistTest(const QTemporaryDir &root, const QByteArray &wav, const Request &request) {
+  const auto write = [&](const QString &name, const QByteArray &bytes) {
+    QFile file(root.filePath(name));
+    require(QDir().mkpath(QFileInfo(file).absolutePath()) && file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(),
+            "list fixture failed");
+    return file.fileName();
+  };
+  for (int i = 1; i <= 10; ++i) write(QStringLiteral("album/Song %1.wav").arg(i), wav);
+  const QString html = QStringLiteral("album/<img src=x onerror=alert(1)><script>alert(2)<>.wav");
+  write(html, wav);
+  write(QStringLiteral("album/notes.txt"), "text");
+  write(QStringLiteral("album/fake.mp3"), "text");
+  write(QStringLiteral("album/inner/deep.wav"), wav);
+  const QString outside = write(QStringLiteral("outside.wav"), wav);
+  require(QFile::link(outside, root.filePath(QStringLiteral("album/link.wav"))), "link fixture failed");
+
+  LocalMediaDelivery player;
+  require(player.start(), "the player did not start");
+  const QUrl url = player.playerUrl();
+  const QByteArray base = url.path().toLatin1().replace("/player", "/"), key = "X-DaliNira-Player: 1\r\n";
+  const auto get = [&](const QByteArray &name) { return request("GET", base + name, {}, {}, url); };
+  const auto post = [&](const QByteArray &name) { return request("POST", base + name, key, {}, url).split(' ').value(1).toInt(); };
+  const auto state = [&] {
+    const QByteArray answer = get("state?v=0");
+    require(!answer.contains(root.path().toUtf8()) && !answer.contains(QFileInfo(root.path()).fileName().toUtf8()), "the page was told a path");
+    return QJsonDocument::fromJson(answer.mid(answer.indexOf("\r\n\r\n") + 4)).object();
+  };
+  const auto names = [&] {
+    QStringList all;
+    for (const QJsonValue &item : state().value("items").toArray()) all << item.toObject().value("title").toString();
+    return all;
+  };
+  require(names().isEmpty() && !state().contains("start"), "the list did not start empty");
+  player.playlist().addPaths({root.filePath(QStringLiteral("album"))});
+  require(waitFor([&] { return player.playlist().items().size() == 11 && !player.playlist().isAdding(); }, 10000), "the folder was not added");
+  QStringList wanted{QFileInfo(html).completeBaseName()};
+  wanted[0] = QStringLiteral("<img src=x onerror=alert(1)><script>alert(2)<>");
+  for (int i = 1; i <= 10; ++i) wanted << QStringLiteral("Song %1").arg(i);
+  require(names() == wanted, "wrong files or order from a folder");
+  QJsonObject now = state();
+  // Text, a false MP3 and a link that leads out of the folder.
+  require(now.value("message").toObject().value("text").toString().contains(QLatin1Char('3')), "skipped files not told");
+  require(now.value("start").toObject().value("id").toInt() == 1 && !now.value("start").toObject().value("now").toBool(), "adding interrupts what plays");
+  require(!get("player").contains("onerror=alert") && get("state?v=0").contains("Content-Type: application/json") &&
+          get("state?v=0").contains("nosniff"), "a file name can become markup");
+  require(waitFor([&] {
+    for (const QJsonValue &item : state().value("items").toArray()) if (item.toObject().value("seconds").toDouble() <= 0) return false;
+    return true;
+  }, 20000), "lengths missing");
+
+  // Only what is in the list, and of that only what plays.
+  require(get("i/2/media").startsWith("HTTP/1.1 404"), "a file that does not play is served");
+  require(post("play/2") == 200 && get("i/2/media").endsWith(wav) && player.currentId() == 2, "play by number failed");
+  for (const char *bad : {"play/99", "play/0", "play/-2", "play/02", "play/2x", "play/", "play//etc/passwd", "play/%2Fetc%2Fpasswd", "play/2/../3",
+                          "remove/99", "failed/99", "works/99", "downloads/play/0", "add", "add//etc/passwd", "add/files//etc/passwd", "bars/style/led"})
+    require(post(bad) == 404, "a wrong number or a path was accepted");
+  for (const char *bad : {"i/3/media", "i/99/media", "i/0/media", "i//etc/passwd", "i/2/", "i/2", "i/2//etc/passwd", "i/2/../3/media", "media",
+                          "i/%2Fetc%2Fpasswd/media"})
+    require(get(bad).startsWith("HTTP/1.1 404"), "a wrong number or a path was served");
+  for (const char *action : {"play/3", "remove/3", "clear", "add/files", "effects"})
+    require(request("POST", base + action, {}, {}, url).startsWith("HTTP/1.1 405") &&
+            request("POST", base + action, key + "Origin: https://evil.example\r\n", {}, url).startsWith("HTTP/1.1 403"), "a foreign page can control the list");
+  require(player.playlist().items().size() == 11 && player.currentId() == 2, "a refused request had an effect");
+
+  // A desktop's dialog turns the event loop while it opens; the socket that
+  // asked for it goes away meanwhile.
+  int opened = 0;
+  const auto dialog = [&] {
+    QEventLoop loop;
+    QTimer::singleShot(300, &loop, &QEventLoop::quit);
+    loop.exec();
+    ++opened;
+  };
+  player.filesRequested = [&](bool) { dialog(); };
+  player.audioEffectsRequested = dialog;
+  player.downloadChosen = [&](int, bool) { dialog(); };
+  for (const char *action : {"add/folder", "add/files", "effects", "downloads/play/1", "downloads/add/1"}) {
+    const int before = opened;
+    require(post(action) == 204 && waitFor([&] { return opened == before + 1; }, 3000), "a dialog did not open");
+  }
+
+  // The page's waiting request is answered by the next change, not before.
+  QTcpSocket waiting;
+  QByteArray later;
+  QObject::connect(&waiting, &QTcpSocket::readyRead, &waiting, [&] { later += waiting.readAll(); });
+  waitFor([] { return false; }, 500);
+  waiting.connectToHost(QHostAddress::LocalHost, url.port());
+  require(waitFor([&] { return waiting.state() == QAbstractSocket::ConnectedState; }, 3000), "client connection failed");
+  waiting.write("GET " + base + "state?v=" + QByteArray::number(state().value("version").toInteger()) + " HTTP/1.1\r\nHost: 127.0.0.1:" +
+                QByteArray::number(url.port()) + "\r\n\r\n");
+  waitFor([] { return false; }, 500);
+  require(later.isEmpty(), "the state came without a change");
+  require(post("failed/4") == 204 && waitFor([&] { return later.contains("\"failed\":true"); }, 3000), "the change was not told");
+
+  // Out of the list, not off the disk.
+  require(post("remove/2") == 204 && post("remove/3") == 204 && get("i/2/media").startsWith("HTTP/1.1 404") && player.currentId() == 0 &&
+          names().size() == 9 && !names().contains(QStringLiteral("Song 1")), "removing failed");
+  require(QFile::exists(root.filePath(QStringLiteral("album/Song 1.wav"))), "removing deleted the file");
+  // A file that has gone is refused when it is to be played.
+  require(QFile::remove(root.filePath(QStringLiteral("album/Song 9.wav"))) && post("play/10") == 409, "a missing file was opened");
+  LocalMediaOpenRequest again;
+  again.path = root.filePath(QStringLiteral("album/Song 5.wav"));
+  again.allowedRoot = root.path();
+  again.playerKind = LocalMediaPlayerKind::Audio;
+  require(player.playNow(again) == 6 && names().size() == 9 && state().value("start").toObject().value("now").toBool(), "a listed file was added twice");
+  require(post("clear") == 204 && names().isEmpty() && QFile::exists(again.path), "clearing failed");
+  require(player.playNow(again) == 12, "a number was used twice");
+
+  // The limit.
+  require(post("clear") == 204, "clearing failed");
+  player.playlist().addPaths(QStringList(LocalMediaPlaylist::kMaxItems + 7, again.path));
+  QElapsedTimer pause;
+  qint64 longest = 0;
+  pause.start();
+  require(waitFor([&] { longest = std::max(longest, pause.restart()); return player.playlist().items().size() == LocalMediaPlaylist::kMaxItems && !player.playlist().isAdding(); }, 20000),
+          "the limit is not kept");
+  require(state().value("message").toObject().value("text").toString().contains(QLatin1Char('7')), "files over the limit not told");
+  std::cout << "PASS playlist: folder by name, skipped files, limit (interface held up at most " << longest << " ms), numbers only, removal, no path told" << std::endl;
+}
+
 // Network-only delivery checks: no renderer or media playback is started.
 int localMediaDeliveryTest(int argc, char **argv) {
   QCoreApplication app(argc, argv);
@@ -902,10 +1025,10 @@ int localMediaDeliveryTest(int argc, char **argv) {
     LocalMediaOpenRequest media;
     media.path = file.fileName(); media.allowedRoot = root.path(); media.playerKind = LocalMediaPlayerKind::Audio;
     LocalMediaDelivery delivery;
-    require(delivery.open(media), "validated download delivery failed");
+    require(delivery.start() && delivery.playNow(media) == 1 && delivery.select(1), "validated download delivery failed");
     const QUrl url = delivery.playerUrl();
     const QByteArray host = "127.0.0.1:" + QByteArray::number(url.port());
-    const QByteArray player = url.path().toLatin1(), path = player.left(player.lastIndexOf('/') + 1) + "media";
+    const QByteArray player = url.path().toLatin1(), path = player.left(player.lastIndexOf('/') + 1) + "i/1/media";
     const auto request = [&](const QByteArray &method, const QByteArray &target, const QByteArray &headers = {}, const QByteArray &authority = {}, const QUrl &server = {}) {
       QTcpSocket socket;
       QByteArray response;
@@ -938,7 +1061,7 @@ int localMediaDeliveryTest(int argc, char **argv) {
     require(request("GET", prefix + "audio-ready").startsWith("HTTP/1.1 202"), "missing native readiness accepted");
     delivery.audioReady = [] { return true; };
     require(request("GET", prefix + "audio-ready").startsWith("HTTP/1.1 204"), "native readiness not reported");
-    require(waitFor([&] { return request("GET", prefix + "artwork").startsWith("HTTP/1.1 404"); }, 10000), "WAV without artwork did not fall back");
+    require(waitFor([&] { return request("GET", prefix + "i/1/artwork").startsWith("HTTP/1.1 404"); }, 10000), "WAV without artwork did not fall back");
     bool fullscreen = false;
     delivery.fullscreenRequested = [&](int mode) { if (mode >= 0) fullscreen = mode == 1; return fullscreen; };
     require(request("POST", prefix + "fullscreen/on").startsWith("HTTP/1.1 405"), "fullscreen without native request header accepted");
@@ -965,9 +1088,9 @@ int localMediaDeliveryTest(int argc, char **argv) {
       artworkMedia.path = mediaPath;
       artworkMedia.playerKind = mediaPath == mp3 ? LocalMediaPlayerKind::Audio : LocalMediaPlayerKind::Video;
       LocalMediaDelivery artworkDelivery;
-      require(artworkDelivery.open(artworkMedia, true), "artwork media refused");
+      require(artworkDelivery.start() && artworkDelivery.select(artworkDelivery.playNow(artworkMedia)), "artwork media refused");
       const QUrl artworkUrl = artworkDelivery.playerUrl();
-      const auto artworkPath = artworkUrl.path().toLatin1().replace("/player", "/artwork");
+      const auto artworkPath = artworkUrl.path().toLatin1().replace("/player", "/i/1/artwork");
       QByteArray response;
       require(waitFor([&] {
         response = request("GET", artworkPath, {}, {}, artworkUrl);
@@ -985,8 +1108,8 @@ int localMediaDeliveryTest(int argc, char **argv) {
       LocalMediaOpenRequest wanted = media;
       wanted.path = mediaPath;
       wanted.playerKind = kind;
-      require(server.open(wanted), "media for conversion refused");
-      const QByteArray base = server.playerUrl().path().toLatin1().replace("/player", "/");
+      require(server.start() && server.select(server.playNow(wanted)), "media for conversion refused");
+      const QByteArray base = server.playerUrl().path().toLatin1().replace("/player", "/i/1/");
       require(request("GET", base + "stream?t=0", {}, {}, server.playerUrl()).startsWith("HTTP/1.1 404"), "converted before it was examined");
       QByteArray answer;
       require(waitFor([&] {
@@ -1020,7 +1143,7 @@ int localMediaDeliveryTest(int argc, char **argv) {
       const QJsonObject info = convertible(mediaPath, LocalMediaPlayerKind::Video, server);
       require(info.value("ok").toBool() && info.value("picture").toBool() && info.value("sound").toBool() &&
               std::abs(info.value("duration").toDouble() - 8) < 0.5, "wrong conversion information");
-      const QByteArray base = server.playerUrl().path().toLatin1().replace("/player", "/");
+      const QByteArray base = server.playerUrl().path().toLatin1().replace("/player", "/i/1/");
       const QByteArray whole = request("GET", base + "stream?t=0", {}, {}, server.playerUrl());
       require(whole.contains("mehd"), "the stream does not say its length");
       const QString all = streams(whole.mid(whole.indexOf("\r\n\r\n") + 4));
@@ -1044,7 +1167,7 @@ int localMediaDeliveryTest(int argc, char **argv) {
       require(convertible(longVideo, LocalMediaPlayerKind::Video, *server).value("ok").toBool(), "long video refused");
       QTcpSocket reader;
       reader.setReadBufferSize(64 * 1024);
-      const QByteArray target = server->playerUrl().path().toLatin1().replace("/player", "/stream?t=0");
+      const QByteArray target = server->playerUrl().path().toLatin1().replace("/player", "/i/1/stream?t=0");
       reader.connectToHost(QHostAddress::LocalHost, server->playerUrl().port());
       require(waitFor([&] { return reader.state() == QAbstractSocket::ConnectedState; }, 3000), "client connection failed");
       reader.write("GET " + target + " HTTP/1.1\r\nHost: 127.0.0.1:" + QByteArray::number(server->playerUrl().port()) + "\r\n\r\n");
@@ -1076,8 +1199,9 @@ int localMediaDeliveryTest(int argc, char **argv) {
       require(info.value("reason") == QLatin1String("no-ffmpeg"), "missing ffmpeg not reported");
     }
     media.path = QStringLiteral("/etc/passwd"); LocalMediaDelivery refused;
-    require(!refused.open(media), "file outside download root accepted");
-    std::cout << "PASS local media delivery: HTML/CSP, MIME, HEAD, full bytes, ranges, invalid range, capability, origin, embedding, host, traversal, preflight, root; conversion, jumps, bounded and stopped ffmpeg; no playback" << std::endl;
+    require(refused.start() && !refused.playNow(media) && refused.playlist().items().isEmpty(), "file outside download root accepted");
+    playlistTest(root, wav, request);
+    std::cout << "PASS local media delivery: HTML/CSP, MIME, HEAD, full bytes, ranges, invalid range, capability, origin, embedding, host, traversal, preflight, root; playlist; conversion, jumps, bounded and stopped ffmpeg; no playback" << std::endl;
     return 0;
   } catch (const std::exception &e) { std::cerr << e.what() << std::endl; return 1; }
 }

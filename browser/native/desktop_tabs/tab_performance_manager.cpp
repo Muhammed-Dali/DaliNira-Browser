@@ -126,7 +126,14 @@ int64_t TabPerformanceManager::currentMonotonicMs() {
 }
 
 int64_t TabPerformanceManager::backgroundFreezeDelayMs() const {
-  return backgroundFreezeDelayOverrideMs_ >= 0 ? backgroundFreezeDelayOverrideMs_ : effectiveSleepDelayMs();
+  if (backgroundFreezeDelayOverrideMs_ >= 0) return backgroundFreezeDelayOverrideMs_;
+  return powerSaving_ ? std::min(kPowerSavingFreezeMs, effectiveSleepDelayMs()) : effectiveSleepDelayMs();
+}
+
+void TabPerformanceManager::setPowerSaving(bool saving) {
+  if (powerSaving_ == saving) return;
+  powerSaving_ = saving;
+  scheduleNextDeadlineCheck();
 }
 
 void TabPerformanceManager::setBackgroundFreezeDelayMs(int64_t delayMs) {
@@ -507,7 +514,8 @@ bool TabPerformanceManager::requestTransition(TabManager::TabId id, TabLifecycle
     if (target == TabLifecycleState::Discarded) emit self->tabAboutToSleep(id);
     if (!self || !page || !self->pendingTransitions_.contains(id) ||
         self->pendingTransitions_.value(id).serial != serial) { complete(false); return; }
-    outcome->accepted = page->requestLifecycleState(target, complete, self->pendingTransitions_.value(id).manual);
+    outcome->accepted = page->requestLifecycleState(target, complete, self->pendingTransitions_.value(id).manual,
+                                                      self->sleepMediaTabs_);
     if (!outcome->accepted) complete(false);
   };
   // IPC engines need a current, acknowledged form check before releasing a

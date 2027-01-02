@@ -1,5 +1,6 @@
 #include "live_glass.h"
 
+#include "../core/power_saving_flag.h"
 #include "browser_layout.h"
 #include "theme_catalog.h"
 
@@ -63,6 +64,8 @@ void LiveGlass::stop() {
 
 void LiveGlass::poll() {
   if (!source_ || !target_) return;
+  const int interval = dalinira::powerSavingNow ? kPowerSavingPollIntervalMs : kPollIntervalMs;
+  if (timer_ && timer_->interval() != interval) timer_->setInterval(interval);
   QRect sampleGlobal;
   const QImage sample = source_(QRect(target_->mapToGlobal(QPoint(0, 0)), target_->size()), &sampleGlobal);
   const QRect local = sample.isNull() || sampleGlobal.isEmpty()

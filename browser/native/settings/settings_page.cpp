@@ -8,6 +8,7 @@
 #include "feedback_links.h"
 #include "song_finder_settings.h"
 #include "tab_performance_manager.h"
+#include "core/power_saver.h"
 #include "system_memory_pressure_monitor.h"
 #include "desktop_tabs/tab_appearance.h"
 #include "desktop_tabs/tab_hover_preview.h"
@@ -1577,6 +1578,7 @@ QWidget *SettingsPage::createStartupSection() {
       s.setValue(QStringLiteral("ui_gecko/browser/showDownloadsCard"), false);
       s.setValue(QStringLiteral("ui_gecko/browser/cards"), false);
       s.setValue(geckoNewTabPrefix + QStringLiteral("showSleepingWidget"), false);
+      s.setValue(geckoNewTabPrefix + QStringLiteral("showMediaWidget"), false);
     } else {
       // Enabling the master toggle turns on the default Clock/Date + Downloads widgets.
       s.setValue(geckoNewTabPrefix + QStringLiteral("clock"), true);
@@ -3899,6 +3901,7 @@ QWidget *SettingsPage::createResetSection() {
       s.remove(QStringLiteral("performance/fullSleepAfterSeconds"));
       s.remove(QStringLiteral("performance/sleepMediaTabs"));
     }
+    if (auto *saver = dalinira::PowerSaver::instance()) saver->setMode(dalinira::PowerSaver::Mode::Off);
     QSettings().remove(QLatin1String(dalinira::desktop_tabs::TabHoverPreview::kSettingsKey));  // default: off
     if (auto *toggle = findChild<QCheckBox *>(QStringLiteral("settings-tab-preview-images-toggle")))
       toggle->setChecked(false);

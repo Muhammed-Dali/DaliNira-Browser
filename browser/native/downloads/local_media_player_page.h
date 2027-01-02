@@ -1,19 +1,11 @@
 #pragma once
 
-#include <QByteArray>
 #include <QString>
 
-#include "local_media_routing.h"
-
-class QUrl;
-
-// The document of DaliNira's local media player (downloaded audio/video),
-// which LocalMediaDelivery serves to a Gecko tab under its capability URL.
+// The document of the Media Player tab, which LocalMediaDelivery serves to the
+// engine under its unguessable address: the empty page with the downloads, the
+// player, its list and its live bars. The same for every file.
 class LocalMediaPlayerPage final {
  public:
-  static QString playerHtml(const LocalMediaOpenRequest &request,
-                            const QUrl &mediaUrl,
-                            bool includeHeader = false,
-                            const QString &resolvedArtworkUrl = QString{},
-                            bool customControls = false);
+  static QString html();
 };

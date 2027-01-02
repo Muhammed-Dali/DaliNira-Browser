@@ -34,9 +34,10 @@ class EngineViewLifecycleAdapter final : public TabLifecycleAdapter {
     return view_ && view_->isEngineActive() ? TabLifecycleState::Active : TabLifecycleState::Discarded;
   }
   bool setLifecycleState(TabLifecycleState state) override { return view_ && view_->setLifecycleState(state); }
-  bool requestLifecycleState(TabLifecycleState state, std::function<void(bool)> done, bool userInitiated = false) override {
+  bool requestLifecycleState(TabLifecycleState state, std::function<void(bool)> done, bool userInitiated = false,
+                             bool evenPlaying = false) override {
     if (!view_) { done(false); return false; }
-    return view_->requestLifecycleState(state, std::move(done), userInitiated);
+    return view_->requestLifecycleState(state, std::move(done), userInitiated, evenPlaying);
   }
   void cancelLifecycleTransition() override { if (view_) view_->cancelLifecycleTransition(); }
   bool requiresKnownUnsavedInputForDiscard() const override {

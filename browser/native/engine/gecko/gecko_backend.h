@@ -18,6 +18,7 @@ class SiteProtectionService;
 class TrackerStatsStore;
 
 namespace dalinira::media {
+class MediaCardSources;
 class MprisService;
 }
 
@@ -218,6 +219,8 @@ class GeckoBackend : public EngineBackend {
   void expectCreatedTab(GeckoRequest *request, GeckoEngineView *view);
   void onViewCreated(GeckoSessionView *view, const QString &source);
   GeckoEngineView *viewShowing(const QString &tabId) const;
+  // Shows the tab `tabId` and brings its window to the front.
+  void raiseMediaTab(const QString &tabId);
 
   // One browser window and its host display window (multi-window-v1).
   struct HostWindow {
@@ -244,6 +247,9 @@ class GeckoBackend : public EngineBackend {
   GeckoPresentationSurface *surface_ = nullptr;
   GeckoShortcutRouter *shortcutRouter_ = nullptr;
   dalinira::media::MprisService *mpris_ = nullptr;
+  // For the New Tab's media card, whether or not the desktop's media controls
+  // are on; null in Tor's host.
+  dalinira::media::MediaCardSources *mediaCardSources_ = nullptr;
   std::unique_ptr<EngineProfile> profile_;
   QString cookiePolicy_;
   void applyCookiePolicy();

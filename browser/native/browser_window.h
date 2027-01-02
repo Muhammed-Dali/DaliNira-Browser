@@ -323,6 +323,11 @@ public:
   int openConfiguredNewTab(int insertIndex = -1, bool activate = true);
   int addInternalTab(QWidget *page, const QString &title, const QIcon &icon,
                      const QString &internalId, int insertIndex = -1);
+  // The window's only Media Player tab, opened when there is none, and
+  // selected; its index.
+  int mediaPlayerTab();
+  // `pageTabId`, right after the blank New Tab, takes its place.
+  int replaceNewTab(uint64_t newTabId, uint64_t pageTabId);
   // A browser page the user opened from the UI (Settings, Downloads, ...):
   // takes the place of an unused New Tab in front, else opens a new tab.
   int openInternalTab(QWidget *page, const QString &title, const QIcon &icon,
@@ -642,7 +647,8 @@ public:
   void showSongFinderSettings();
   void showMediaDownloads(const QUrl &sourceUrl = {},
                           bool analyzeImmediately = false);
-  // The player tab of one audio or video file; its index, -1 when refused.
+  // Plays a downloaded file in the Media Player tab; the tab's index, -1 when
+  // refused.
   int openLocalMedia(const LocalMediaOpenRequest &request);
   void showMediaPlayer();
   // The notes column beside the page (Settings › Features "Notes").

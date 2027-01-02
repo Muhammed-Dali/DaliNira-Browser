@@ -2,6 +2,8 @@
 #include "credential_vault_manager.h"
 #include "device_keyring.h"
 
+#include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -10,10 +12,12 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QMap>
+#include <QTimer>
 
 #include <cassert>
 #include <cstdio>
 #include <iostream>
+#include <thread>
 
 namespace {
 class MockKeyringProvider : public DeviceKeyring::Provider {
@@ -839,6 +843,35 @@ int main() {
     }
     DeviceKeyring::resetCustomProviderForTesting();
     std::cout << "[PASS] Vault categories & moveToCategory" << std::endl;
+  }
+
+  // The lock timer runs exactly while the vault is open.
+  {
+    std::cout << "[RUN] Auto-lock timer rests while locked" << std::endl;
+    int argc = 1;
+    char name[] = "credential-vault-test";
+    char *argv[] = {name, nullptr};
+    QCoreApplication app(argc, argv);  // timers need an event loop
+    QTemporaryDir dir;
+    CredentialVault vault(dir.path());
+    auto *timer = vault.findChild<QTimer *>(QString(), Qt::FindDirectChildrenOnly);
+    assert(timer && !timer->isActive());
+    const QString password = QStringLiteral("Correct-Horse-7-Battery");
+    assert(vault.create(password));
+    QCoreApplication::processEvents();
+    assert(timer->isActive());
+    timer->setInterval(20);
+    vault.lock();
+    QElapsedTimer waited;
+    waited.start();
+    while (timer->isActive() && waited.elapsed() < 3000) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    assert(!timer->isActive());
+    // Opened on a worker thread, as the password page does.
+    bool opened = false;
+    std::thread([&] { opened = vault.unlock(password); }).join();
+    assert(opened);
+    QCoreApplication::processEvents();
+    assert(timer->isActive());
   }
 
   // Auto-lock presets: 30 s, 1, 2, 3 min accepted, everything else rejected.

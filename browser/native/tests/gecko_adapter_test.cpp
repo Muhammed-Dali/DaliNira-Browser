@@ -42,6 +42,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "media/media_card_sources.h"
 #include "engine/gecko/gecko_host_process.h"
 #include "engine/gecko/gecko_ipc_server.h"
 #include "engine/gecko/gecko_runtime.h"
@@ -2028,6 +2029,111 @@ void checkContextMenuProtocol(const QString &base) {
     }
   }
   std::cout << "PASS context-menu-v1: report shape, bounds, link schemes and negotiation" << std::endl;
+}
+
+// The New Tab's media card: the host's two messages, and which source is shown
+// and commanded.
+void checkMediaCardSources() {
+  using dalinira::media::MediaCardSources;
+  const auto with = [](QJsonObject message, const char *key, const QJsonValue &value) {
+    message.insert(QString::fromLatin1(key), value);
+    return message;
+  };
+  const auto tab = [](char name) { return QStringLiteral("tab-") + QString(32, QLatin1Char(name)); };
+  const auto source = [&](char name, bool playing, int started, const QJsonArray &keys = {"play", "pause", "seekto"}, bool position = true) {
+    return QJsonObject{{"tabId", tab(name)}, {"playing", playing}, {"started", started}, {"title", QString(QLatin1Char(name))},
+                       {"artist", ""}, {"origin", QStringLiteral("https://%1.example/").arg(QLatin1Char(name))}, {"artId", ""},
+                       {"supportedKeys", keys}, {"hasPosition", position}, {"duration", position ? 100 : 0},
+                       {"position", position ? 10 : 0}, {"playbackRate", 1}};
+  };
+  const auto message = [](const QJsonArray &sources) {
+    return QJsonObject{{"type", "media-sources"}, {"sessionId", QString(32, QLatin1Char('a'))}, {"sequence", 1},
+                       {"sources", sources}, {"reducedMotion", false}};
+  };
+  const auto valid = [&](const QJsonObject &one) { return MediaCardSources::isValidSourcesEvent(message({one})); };
+  const QJsonObject good = source('a', true, 1);
+  CHECK(valid(good) && MediaCardSources::isValidSourcesEvent(message({})));
+  CHECK(!valid(with(good, "tabId", "tab-1")) && !valid(with(good, "extra", 1)) && !valid(with(good, "started", 1.5)));
+  CHECK(!valid(with(good, "title", QString(5000, QLatin1Char('x')))) && !valid(with(good, "artId", "../x")));
+  CHECK(!valid(with(good, "supportedKeys", QJsonArray{"eval"})) && !valid(with(good, "duration", -1)));
+  CHECK(!valid(with(good, "origin", "file:///etc/passwd")));
+  CHECK(!MediaCardSources::isValidSourcesEvent(with(message({good}), "reducedMotion", 1)));
+
+  MediaCardSources card;
+  QStringList commands, raised;
+  QObject::connect(&card, &MediaCardSources::actionRequested, [&](const QString &id, const QString &action, double position) {
+    commands << id.at(4) + QLatin1Char(':') + action + (action == QLatin1String("card_seek") ? QString::number(position) : QString());
+  });
+  QObject::connect(&card, &MediaCardSources::raiseRequested, [&](const QString &id) { raised << id; });
+  const auto report = [&](const QJsonArray &sources) { card.apply(message(sources)); };
+  const auto shown = [&](char name) { return card.shown() && card.shown()->tabId == tab(name); };
+  const auto id = [&](char name) {
+    for (const auto &one : card.sources()) if (one.tabId == tab(name)) return one.id;
+    return QString();
+  };
+  // One, two, three: the newest start.
+  report({source('a', true, 1)});
+  CHECK(shown('a'));
+  report({source('a', true, 1), source('b', true, 2)});
+  CHECK(shown('b'));
+  report({source('a', true, 1), source('b', true, 2), source('c', true, 3)});
+  CHECK(shown('c') && card.sources().size() == 3);
+  CHECK(id('a') != id('b') && !id('a').isEmpty() && !tab('a').contains(id('a')));
+  // Chosen: nothing is sent to any tab.
+  CHECK(card.command(id('a'), "select") && shown('a') && commands.isEmpty());
+  // Paused on the card, it stays; and plays again.
+  CHECK(card.command(id('a'), "pause") && commands.size() == 1 && commands.takeFirst().startsWith("a:"));
+  report({source('b', true, 2), source('c', true, 3), source('a', false, 1)});
+  CHECK(shown('a'));
+  CHECK(card.command(id('a'), "play") && commands.size() == 1 && commands.takeFirst().startsWith("a:"));
+  // A button for a source that is no longer the shown one still reaches its own.
+  const QString old = id('b');
+  CHECK(card.command(old, "pause") && commands.size() == 1 && commands.takeFirst().startsWith("b:"));
+  CHECK(card.command(id('a'), "select"));
+  // Started anew: that one.
+  report({source('c', true, 4), source('b', true, 2), source('a', true, 1)});
+  CHECK(shown('c'));
+  // The chosen tab closed; its old id is nobody's.
+  CHECK(card.command(id('b'), "select") && shown('b'));
+  card.tabClosed(tab('b'));
+  CHECK(shown('c') && card.sources().size() == 2);
+  CHECK(!card.command(old, "pause") && !card.command("0123456789abcdef", "pause") && !card.command(id('c'), "eval") && commands.isEmpty());
+  // Another site in the same tab is another source.
+  const QString before = id('c');
+  report({with(source('c', true, 4), "origin", "https://other.example/")});
+  CHECK(!id('c').isEmpty() && id('c') != before && !card.command(before, "pause") && commands.isEmpty());
+  // Between two songs it stays for a moment, paused; choosing another one then
+  // costs that one nothing.
+  report({with(source('c', true, 4), "origin", "https://other.example/"), source('d', true, 2)});
+  CHECK(shown('c'));
+  report({source('d', true, 2)});
+  CHECK(shown('c') && !card.shown()->playing && card.sources().size() == 2);
+  CHECK(card.command(id('d'), "select") && shown('d') && waitUntil([&] { return card.sources().size() == 1; }, 4000) && shown('d'));
+  // Without next, and live.
+  report({source('d', true, 5)});
+  CHECK(!MediaCardSources::canStep(*card.shown(), true) && !MediaCardSources::canStep(*card.shown(), false) && MediaCardSources::canSeek(*card.shown()));
+  CHECK(!card.command(id('d'), "next") && commands.isEmpty());
+  // Where the slider was put, never past the end.
+  CHECK(card.command(id('d'), "seek", 42) && card.command(id('d'), "seek", 5000) && card.command(id('d'), "seek", -3));
+  CHECK(commands == (QStringList{"d:card_seek42", "d:card_seek100", "d:card_seek0"}) && !card.command(id('d'), "seek", qQNaN()));
+  commands.clear();
+  report({source('d', true, 5, {"play", "pause"})});
+  CHECK(!MediaCardSources::canSeek(*card.shown()) && !card.command(id('d'), "seek", 42) && commands.isEmpty());
+  report({source('d', true, 5, {"play", "pause", "seekto", "nexttrack"}, false)});
+  CHECK(MediaCardSources::canStep(*card.shown(), true) && !MediaCardSources::canSeek(*card.shown()));
+  CHECK(!card.command(id('d'), "seek", 42) && card.command(id('d'), "next") && commands == QStringList{"d:card_next"});
+  CHECK(card.command(id('d'), "raise") && raised == QStringList{tab('d')});
+  // Social networks are on no card; what else plays is shown instead.
+  report({source('d', true, 5), with(source('e', true, 9), "origin", "https://www.tiktok.com/")});
+  CHECK(shown('d') && card.sources().size() == 1);
+  for (const char *social : {"https://x.com/", "https://m.facebook.com/", "https://old.reddit.com/", "https://www.instagram.com/", "https://tr.pinterest.com/", "https://www.pinterest.co.uk/"})
+    CHECK(MediaCardSources::isSocialSite(QUrl(QString::fromLatin1(social))));
+  for (const char *other : {"https://www.youtube.com/", "https://music.youtube.com/", "https://open.spotify.com/", "https://soundcloud.com/", "https://www.netflix.com/",
+                            "https://www.twitch.tv/", "https://vimeo.com/", "https://notx.com/", "https://x.com.example/", "http://127.0.0.1:5000/", ""})
+    CHECK(!MediaCardSources::isSocialSite(QUrl(QString::fromLatin1(other))));
+  card.clear();
+  CHECK(!card.shown() && card.sources().isEmpty());
+  std::cout << "PASS media card: message shapes, choice of the source, commands to the right tab" << std::endl;
 }
 
 // media-session-v1: exact validated snapshot shape for Linux MPRIS2, disabled in Tor.
@@ -4458,6 +4564,7 @@ int main(int argc, char *argv[]) {
   checkMediaDeviceNames();
   checkContextMenuProtocol(makePrivateDirectory(base + QStringLiteral("/menu-tests")));
   checkMediaSessionProtocol(makePrivateDirectory(base + QStringLiteral("/media-session-tests")));
+  checkMediaCardSources();
   checkFullscreenProtocol(makePrivateDirectory(base + QStringLiteral("/fullscreen-tests")));
   checkWebAppProtocol(makePrivateDirectory(base + QStringLiteral("/webapp-tests")));
   checkMultiWindowProtocol(makePrivateDirectory(base + QStringLiteral("/window-tests")));

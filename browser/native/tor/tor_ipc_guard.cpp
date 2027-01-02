@@ -58,6 +58,9 @@ TorIpcDecision evaluateGeckoIpcMessageForSession(bool isTorSession, const QJsonO
   if (type == QLatin1String("drm-status") || type == QLatin1String("drm-event")) {
     return {false, QStringLiteral("Tor IPC blocked %1 (DRM/Widevine is strictly disabled in Tor sessions)").arg(type)};
   }
+  if (type == QLatin1String("media-sources") || type == QLatin1String("media-art")) {
+    return {false, QStringLiteral("Tor IPC blocked %1 (the New Tab's media card is not available in Tor sessions)").arg(type)};
+  }
   if (type == QLatin1String("media-session")) {
     return {false, QStringLiteral("Tor IPC blocked media-session (MPRIS2/D-Bus desktop integration is strictly disabled in Tor sessions)")};
   }
@@ -109,6 +112,9 @@ TorIpcDecision evaluateQtToGeckoCommandForSession(bool isTorSession, const QJson
   if (type == QLatin1String("install_extension_update") || type == QLatin1String("manage_extension") ||
       type == QLatin1String("set_extension_state")) {
     return {false, QStringLiteral("Tor IPC blocked extension modification command in Tor session: %1").arg(type)};
+  }
+  if (type == QLatin1String("internal_media") || type == QLatin1String("media_sources")) {
+    return {false, QStringLiteral("Tor IPC blocked %1 (the New Tab's media card is not available in Tor sessions)").arg(type)};
   }
   if (type == QLatin1String("internal_suggestions")) {
     return {false, QStringLiteral("Tor IPC blocked internal_suggestions in Tor session")};

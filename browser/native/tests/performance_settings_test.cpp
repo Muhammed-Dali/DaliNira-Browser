@@ -1,6 +1,8 @@
 #include "browser_profile_service.h"
 #include "settings_page.h"
 #include "tab_manager.h"
+#include "core/power_saver.h"
+#include "core/power_saving_flag.h"
 #include "tab_performance_manager.h"
 #include "system_memory_pressure_monitor.h"
 #include "process_tree_memory.h"
@@ -59,6 +61,9 @@ int main(int argc, char **argv) {
   TabManager tabManager;
   auto *perfManager = tabManager.performanceManager();
   assert(perfManager != nullptr);
+
+  PowerSaver powerSaver;
+  QObject::connect(&powerSaver, &PowerSaver::activeChanged, perfManager, &TabPerformanceManager::setPowerSaving);
 
   SettingsPage::Hooks hooks;
   hooks.searchEngine = [] { return QStringLiteral("Google"); };
@@ -518,6 +523,40 @@ int main(int argc, char **argv) {
   assert(!usageLabel->text().isEmpty() && usageLabel->text() != QStringLiteral("—"));
   assert(usageDetail->text().contains(QLatin1Char('%')) == false);
   assert(dalinira::ProcessTreeMemory::sample(QCoreApplication::applicationPid()).valid);
+
+  // Battery saver: off by default; "on battery" follows the computer. (Its
+  // real battery state may arrive at any time, so each step sets its own.)
+  {
+    auto *choice = page.findChild<QComboBox *>(QStringLiteral("settings-power-saver-combo"));
+    assert(choice && choice->count() == 3);
+    const auto pick = [&](PowerSaver::Mode mode) { choice->setCurrentIndex(choice->findData(static_cast<int>(mode))); };
+    const auto stored = [] { return QSettings().value(QStringLiteral("performance/powerSaver")).toString(); };
+    perfManager->memoryPressureMonitor()->setSimulatedPressureLevel(MemoryPressureLevel::Normal);
+    perfManager->setPolicyMode(PerformancePolicyMode::Balanced);
+    check(choice->currentData().toInt() == static_cast<int>(PowerSaver::Mode::Off), "battery saver is off by default");
+    powerSaver.setOnBattery(true);
+    check(!powerSaver.isActive() && !powerSavingNow, "off saves nothing on battery either");
+    check(perfManager->backgroundFreezeDelayMs() == 5 * 60 * 1000, "tab sleep unchanged while off");
+
+    pick(PowerSaver::Mode::OnBattery);
+    powerSaver.setOnBattery(true);
+    check(stored() == QStringLiteral("battery"), "the choice is stored");
+    check(powerSaver.isActive() && powerSavingNow, "saves on battery");
+    check(perfManager->backgroundFreezeDelayMs() == TabPerformanceManager::kPowerSavingFreezeMs, "light sleep after a minute");
+    check(perfManager->fullSleepDelayMs() == 30 * 60 * 1000, "full sleep keeps its time");
+    perfManager->setSleepAfterMs(30 * 1000);
+    check(perfManager->backgroundFreezeDelayMs() == 30 * 1000, "a shorter time stays");
+    perfManager->setSleepAfterMs(0);
+    powerSaver.setOnBattery(false);
+    check(!powerSaver.isActive() && !powerSavingNow, "stops when plugged in");
+    check(perfManager->backgroundFreezeDelayMs() == 5 * 60 * 1000, "the usual time is back");
+
+    pick(PowerSaver::Mode::Always);
+    check(stored() == QStringLiteral("always") && powerSaver.isActive(), "always saves, plugged in too");
+    check(PowerSaver::storedMode() == PowerSaver::Mode::Always, "read back at the next start");
+    powerSaver.setMode(PowerSaver::Mode::Off);
+    check(choice->currentData().toInt() == static_cast<int>(PowerSaver::Mode::Off) && !powerSavingNow, "a change from elsewhere shows");
+  }
 
   const QStringList forbiddenTerms = {
     QStringLiteral("Frozen"),

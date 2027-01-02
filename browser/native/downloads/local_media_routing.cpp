@@ -17,7 +17,8 @@ bool isPlayableMediaMime(const QString &mime, const QString &prefix) {
 }
 
 // Matroska and Windows Media files often have a content type that does not say
-// "audio" or "video": then the name decides which of the two.
+// "audio" or "video": then the name decides which of the two. So it does for
+// MP4 and WebM, whose content type is that of a video for songs too.
 QString namedContainer(const QString &mime, const QString &suffix) {
   if (mime == QLatin1String("application/x-matroska") || mime == QLatin1String("application/matroska"))
     return suffix.compare(QLatin1String("mka"), Qt::CaseInsensitive) == 0 ? QStringLiteral("audio/x-matroska")
@@ -25,6 +26,11 @@ QString namedContainer(const QString &mime, const QString &suffix) {
   if (mime == QLatin1String("application/vnd.ms-asf") || mime == QLatin1String("video/x-ms-asf"))
     return suffix.compare(QLatin1String("wma"), Qt::CaseInsensitive) == 0 ? QStringLiteral("audio/x-ms-wma")
                                                                           : QStringLiteral("video/x-ms-wmv");
+  if (mime == QLatin1String("video/mp4") && (suffix.compare(QLatin1String("m4a"), Qt::CaseInsensitive) == 0 ||
+                                             suffix.compare(QLatin1String("m4b"), Qt::CaseInsensitive) == 0))
+    return QStringLiteral("audio/mp4");
+  if (mime == QLatin1String("video/webm") && suffix.compare(QLatin1String("weba"), Qt::CaseInsensitive) == 0)
+    return QStringLiteral("audio/webm");
   return mime;
 }
 

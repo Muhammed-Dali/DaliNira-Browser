@@ -4616,6 +4616,31 @@ class TestGeckoWaylandCompositor : public QObject {
     finish(s);
   }
 
+  // A page that commits without changing anything is not drawn again for every
+  // commit: at most once per refresh, and its frame callbacks go on.
+  void unchangedCommitsAreNotDrawnAgain() {
+    FakeImportDevice device;
+    Session s;
+    QVERIFY(mapSwapchain(s, device, 2));
+    sealedSwap(s, device, 1);
+    s.page->setImmediatePresentForTesting(true);
+    QTest::qWait(200);
+    const QJsonObject before = s.page->inspect();
+    const int presented = s.page->framesPresented();
+    bool ok = false;
+    for (int i = 0; i < 20; ++i) {
+      QVERIFY(runStep(s.client, QStringLiteral("recommit-sub 0 0"), &ok)); QVERIFY(ok);
+    }
+    QTest::qWait(200);
+    const QJsonObject after = s.page->inspect();
+    const int updates = after.value("updateRequests").toInt() - before.value("updateRequests").toInt();
+    QVERIFY2(s.page->framesPresented() - presented <= updates + 1,
+             qPrintable(QStringLiteral("%1 > %2").arg(s.page->framesPresented() - presented).arg(updates)));
+    QVERIFY(s.page->frameCallbacksSent() > 0);
+    s.page->setImmediatePresentForTesting(false);
+    finish(s);
+  }
+
   // Damage without a new attach: the content may have changed under the
   // sealed buffer; the frame is re-imported but carries no seal, so a fence
   // armed before it stays armed.

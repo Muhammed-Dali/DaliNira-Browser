@@ -27,7 +27,7 @@ const DngIpc = (() => {
     "containers_sync", "container_create", "container_update", "container_remove",
     "extension_menu_click", "extension_sidebar",
     "drm_status", "drm_install_widevine", "drm_check_updates", "drm_remove_widevine",
-    "media_control_action", "swappable_processes",
+    "media_control_action", "media_sources", "internal_media", "swappable_processes",
     // <dng-test-hooks>
     ...(Services.env.get("DNG_TEST_INPUT") === "1" ? ["test_key", "test_newtab", "test_windows", "test_move_fault", "test_network", "test_context_menu", "test_page_operation", "test_lifecycle", "test_lifecycle_case", "test_ubo_ui"] : []),
     // </dng-test-hooks>

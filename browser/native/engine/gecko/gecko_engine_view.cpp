@@ -70,7 +70,8 @@ bool GeckoEngineView::supportsLifecycleState(TabLifecycleState state) const {
        (state == TabLifecycleState::Discarded && backend_->session()->supportsLifecycleDiscard())));
 }
 
-bool GeckoEngineView::requestLifecycleState(TabLifecycleState state, std::function<void(bool)> done, bool userInitiated) {
+bool GeckoEngineView::requestLifecycleState(TabLifecycleState state, std::function<void(bool)> done, bool userInitiated,
+                                            bool evenPlaying) {
   if (!done) return false;
   if (state == TabLifecycleState::Active && lifecycleState() == state && !lifecyclePending_) { done(true); return true; }
   if (!view_ || !backend_ || !backend_->session()->supportsLifecycleFreeze() || !supportsLifecycleState(state) ||
@@ -80,56 +81,64 @@ bool GeckoEngineView::requestLifecycleState(TabLifecycleState state, std::functi
         (view_->lifecycleState() != GeckoSessionView::State::Inactive && view_->snapshot().value(QStringLiteral("presented")).toBool(true)))) ||
       lifecycleSerial_ >= 9007199254740991LL) { done(false); return false; }
   if (state == lifecycleState() && !lifecyclePending_) { done(true); return true; }
+  const bool restoring = lifecycleState() == TabLifecycleState::Discarded && state == TabLifecycleState::Active;
+  sendLifecycle({state, std::move(done), userInitiated, evenPlaying, restoring, view_->documentId(), presentationEpoch_}, false);
+  return true;
+}
+
+void GeckoEngineView::sendLifecycle(LifecycleCommand command, bool confirmed) {
   const auto serial = ++lifecycleSerial_;
-  const QString document = view_->documentId();
-  const quint64 intent = presentationEpoch_;
   const QPointer<GeckoSessionView> source = view_;
   const QPointer<GeckoEngineView> self = this;
-  const bool restoring = lifecycleState() == TabLifecycleState::Discarded && state == TabLifecycleState::Active;
+  const TabLifecycleState state = command.state;
   lifecyclePending_ = true;
   lifecycleTarget_ = state;
   lifecycleRefusal_.clear();
-  bool confirmed = false;
-  // Only the user's own request may ask in a window. Otherwise the engine asks
-  // the page itself, and a page that objects stays.
-  if (userInitiated && state == TabLifecycleState::Discarded &&
-      view_->snapshot().value(QStringLiteral("hasBeforeUnload")).toBool()) {
-    lifecycleConfirmationSerial_ = serial;
-    emit lifecycleConfirmationPendingChanged(true);
-    if (self && source && self->backend_ && self->lifecycleSerial_ == serial && source->documentId() == document)
-      confirmed = self->backend_->confirmDiscard(self, self->title());
-    if (self && self->lifecycleConfirmationSerial_ == serial) {
-      self->lifecycleConfirmationSerial_ = 0;
-      emit self->lifecycleConfirmationPendingChanged(false);
-    }
-    // Confirmation may enter a nested event loop: activation/navigation or
-    // closure must cancel this exact transition before any resources go away.
-    if (!self || !source || !confirmed || !self->backend_ || self->view_ != source || self->lifecycleSerial_ != serial ||
-        source->documentId() != document || self->presentationEpoch_ != intent || self->engineActive_ || self->closing_ || self->moving_) {
-      if (self && self->lifecycleSerial_ == serial) self->lifecyclePending_ = false;
-      done(false);
-      return false;
-    }
-  }
   const QString stateName = state == TabLifecycleState::Discarded ? QStringLiteral("discarded") :
       state == TabLifecycleState::Frozen ? QStringLiteral("frozen") : QStringLiteral("active");
-  QJsonObject fields{{"tabId", source->tabId()}, {"documentId", document}, {"serial", serial}, {"state", stateName}};
+  QJsonObject fields{{"tabId", source->tabId()}, {"documentId", command.document}, {"serial", serial}, {"state", stateName}};
   if (state == TabLifecycleState::Discarded) {
-    fields.insert(QStringLiteral("manual"), userInitiated);
+    fields.insert(QStringLiteral("manual"), command.userInitiated);
     fields.insert(QStringLiteral("discard"), confirmed);
+    fields.insert(QStringLiteral("playing"), command.evenPlaying);
   }
   auto *request = backend_->session()->submit(QStringLiteral("set_lifecycle"), fields, 4000);
   connect(request, &GeckoRequest::finished, request,
-          [self, source, serial, document, state, stateName, restoring, done = std::move(done)](const QString &status, const QJsonObject &result) {
+          [self, source, serial, state, stateName, confirmed, command = std::move(command)](const QString &status, const QJsonObject &result) {
     const bool current = self && source && self->view_ == source && self->lifecycleSerial_ == serial &&
-        (restoring || source->documentId() == document);
+        (command.restoring || source->documentId() == command.document);
     const auto data = result.value(QStringLiteral("data")).toObject();
     const bool reached = current && status == QLatin1String("completed") &&
         data.value(QStringLiteral("serial")).toInteger() == serial &&
         data.value(QStringLiteral("state")).toString() == stateName &&
         data.value(QStringLiteral("documentId")).toString() == source->documentId() && self->lifecycleState() == state;
+    const QString code = result.value(QStringLiteral("code")).toString(status);
+    // Only the user's own request may ask in a window, and only for a page
+    // that objects. Otherwise that page stays.
+    if (current && command.userInitiated && !confirmed && status == QLatin1String("rejected") &&
+        code == QLatin1String("beforeunload-confirmation-required")) {
+      self->lifecycleConfirmationSerial_ = serial;
+      emit self->lifecycleConfirmationPendingChanged(true);
+      bool agreed = false;
+      if (self && source && self->backend_ && self->lifecycleSerial_ == serial && source->documentId() == command.document)
+        agreed = self->backend_->confirmDiscard(self, self->title());
+      if (self && self->lifecycleConfirmationSerial_ == serial) {
+        self->lifecycleConfirmationSerial_ = 0;
+        emit self->lifecycleConfirmationPendingChanged(false);
+      }
+      // Confirmation may enter a nested event loop: activation/navigation or
+      // closure must cancel this exact transition before any resources go away.
+      if (!self || !source || !agreed || !self->backend_ || self->view_ != source || self->lifecycleSerial_ != serial ||
+          source->documentId() != command.document || self->presentationEpoch_ != command.intent || self->engineActive_ ||
+          self->closing_ || self->moving_) {
+        if (self && self->lifecycleSerial_ == serial) self->lifecyclePending_ = false;
+        command.done(false);
+        return;
+      }
+      self->sendLifecycle(command, true);
+      return;
+    }
     if (!reached) {
-      const QString code = result.value(QStringLiteral("code")).toString(status);
       qCInfo(lcTabSleep) << "engine refused:" << code;
       if (self && self->lifecycleSerial_ == serial) self->lifecycleRefusal_ = code;
     }
@@ -137,12 +146,11 @@ bool GeckoEngineView::requestLifecycleState(TabLifecycleState state, std::functi
       self->cancelLifecycleTransition(); // Supersede timed-out native work, not just its reply.
     if (self && self->lifecycleSerial_ == serial) {
       self->lifecyclePending_ = false;
-      if (!reached && !self->closing_) self->setStatus(QStringLiteral("Tab lifecycle refused: ") + result.value(QStringLiteral("code")).toString(status));
+      if (!reached && !self->closing_) self->setStatus(QStringLiteral("Tab lifecycle refused: ") + code);
     }
-    done(reached);
+    command.done(reached);
     if (self && self->lifecycleSerial_ == serial) emit self->lifecycleStateChanged(self->lifecycleState());
   });
-  return true;
 }
 
 void GeckoEngineView::cancelLifecycleTransition() {
@@ -772,6 +780,10 @@ void GeckoEngineView::bind(GeckoSessionView *view) {
       publishNewTab();
       if(view_->snapshot().value("internalPage")==QLatin1String("newtab") && newTabState_.value("revision").toInteger()>view_->snapshot().value("internalRevision").toInteger())
         view_->updateNewTabState(view_->snapshot().value("internalInstance").toString(),newTabState_);
+      if (newTabInstance_ != newTabInstance()) {
+        newTabInstance_ = newTabInstance();
+        emit newTabDocumentChanged();
+      }
     }
     if(event.value("type")==QLatin1String("internal-action") &&
        event.value("documentId").toString()==view_->documentId() &&
@@ -1233,6 +1245,16 @@ bool GeckoEngineView::showsNewTab() const {
 void GeckoEngineView::updateNewTabState(const QJsonObject &state){
  newTabState_=state;
  if(view_&&view_->snapshot().value("internalPage")==QLatin1String("newtab"))view_->updateNewTabState(view_->snapshot().value("internalInstance").toString(),state);
+}
+QString GeckoEngineView::newTabInstance() const {
+  return view_ && view_->snapshot().value(QStringLiteral("internalPage")) == QLatin1String("newtab")
+             ? view_->snapshot().value(QStringLiteral("internalInstance")).toString() : QString();
+}
+dalinira::media::MediaCardSources *GeckoEngineView::mediaCardSources() const { return backend_ ? backend_->mediaCardSources_ : nullptr; }
+QWidget *GeckoEngineView::mediaCardTab(const QString &tabId) const { return backend_ ? backend_->viewShowing(tabId) : nullptr; }
+GeckoRequest *GeckoEngineView::deliverNewTabMedia(const QString &kind, const QJsonValue &data) {
+  const QString instance = newTabInstance();
+  return instance.isEmpty() || !engineActive_ ? nullptr : view_->newTabMedia(instance, kind, data);
 }
 void GeckoEngineView::deliverNewTabSuggestions(qint64 requestId,const QString &query,const QJsonArray &rows){
  if(!view_||!engineActive_||view_->snapshot().value("internalPage")!=QLatin1String("newtab"))return;

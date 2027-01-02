@@ -4,6 +4,36 @@ All notable release-facing changes to DaliNira Browser are documented here.
 
 ## [Unreleased]
 
+## [9.1.8] - 2027-01-02
+
+### Added
+
+- Battery saver (Settings > Performance > Power and battery): Off, On battery or Always; off by default. While it saves, background tabs enter light sleep after 1 minute at the latest, the live spectrum bars and the live glass are drawn less often, and sites are not offered AV1 video on computers whose graphics card decodes VP9 but not AV1, so they send a format that the card decodes instead of the processor. Full sleep keeps its own time, tab sleep stays off if you turned it off, and Tor tabs are not changed.
+- "Center bass" style for the live spectrum bars: one bar in the middle shows the strongest bass, and higher frequencies run outwards the same way on both sides. It fills the visible width and is not in line with the sliders.
+- Live spectrum bars in the media player for audio files, below the controls. With sound effects on they mirror the bars above the equalizer: the same sound after the effects, at the same moment, in the same colour. Without effects they follow the file itself. They are off by default: the bars button switches them on or off and chooses the style, center bass at first; the choice is remembered. They work only while the file plays and the tab is visible.
+- Playlist in the Media Player: add several files or a whole folder (its audio and video files by name, without the folders in it) with the new "Open" button, or drop them on the page. Adding does not interrupt what plays. The see-through list opens at the top right below that button and can be closed: click an entry to play it, ✕ takes it out of the list and never deletes the file. Previous and next buttons, also in the desktop's media controls; the next entry starts by itself, and a file that cannot be opened is marked and skipped. Up to 500 files, songs and videos mixed. The list lives as long as its tab and is never saved.
+- Media card on the New Tab page (Customize > Cards, off by default): shows what plays in your tabs with cover, title, artist, site and time, a progress bar you can drag, and buttons for previous, play or pause and next, like the media controls in the system tray. Previous and next work where the site offers them; on YouTube and YouTube Music also where only the player's own buttons do. Jumping or going to the next song keeps the music playing in its tab. Social networks (TikTok, Instagram, Facebook, X, Reddit and the like) are left out. A click on the title goes to the tab. With several sources (websites and the Media Player) the site name is a list to choose from; the source you choose or pause on the card stays there. With sound effects on, the live spectrum bars play above it in the style and colour of the equalizer's bars. The card's background is see-through at first; its settings have one slider for the background and one for the bars. Private windows and Tor tabs have no card and never appear in one, and nothing about what plays is saved.
+
+### Changed
+
+- The Media Player is one tab per window at `dalinira://media-player`: the menu, the shortcut, the address and "Open" in Downloads all use it, and changing the song no longer opens a tab.
+- Songs in a video's container (M4A, or MP4 and WebM with only sound or a cover) open as songs, with their cover and the live bars, instead of as a video without a picture. MP4 and WebM files need the installed ffprobe for this.
+- The reload button's icon has a larger, filled arrowhead that is easy to see.
+
+- Less work in the background: a page that changed nothing is not drawn again for every one of its frame requests, tabs nobody sees are checked once a second instead of five times, and the password vault's lock timer runs only while the vault is open. The automatic lock works as before.
+
+### Removed
+
+- The wave style of the live spectrum bars. If it was your choice, the bars style is used instead.
+
+### Fixed
+
+- The whole window was drawn again at every screen refresh after the first page had loaded, even when nothing moved, because a hidden waiting animation never ended. This cost processor and graphics power all the time, most noticeably on battery.
+- "Sleep this tab" now also works on a tab that plays music or video: the sound stops, and the tab leaves the media card. Before, nothing happened.
+- "Also put tabs playing audio or video to sleep" (Settings > Performance, off by default) now really works for full sleep. Sites you never let sleep stay awake by the clock.
+- Putting a tab to sleep by hand asks about unsaved changes only if the page objects or has typed text, not on every site that merely could, such as YouTube.
+- KDE System Monitor lists DaliNira among the applications again, as one row with all its memory, when "Compress the memory of sleeping tabs" is on.
+
 ## [9.1.7] - 2026-12-30
 
 ### Added

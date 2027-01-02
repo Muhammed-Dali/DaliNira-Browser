@@ -256,13 +256,28 @@ const DngPageTools = (() => {
     "dalinira.blockerwait.open": v => typeof v === "string" && v.length <= 80,
     // "Open PDFs in DaliNira" (pdfviewer.js); never in Tor mode.
     "pdfjs.disabled": v => typeof v === "boolean",
+    // Saving power (applyPowerSaving below); never in Tor mode.
+    "dalinira.power.saving": v => typeof v === "boolean",
   });
-  // Read when used: the module is also loaded where Services.prefs is absent.
+  // While saving power, sites are not offered AV1 on a computer whose graphics
+  // card decodes VP9 but not AV1: they send VP9 or H.264 then, which the card
+  // decodes instead of the processor. What plays already goes on as it is.
+  // (Gecko's own list tells; MediaCapabilities hides it under Strict protection.)
+  function applyPowerSaving(saving) {
+    const pref = "media.av1.enabled";
+    Services.prefs.clearUserPref(pref);
+    if (!saving) return;
+    let codecs = "";
+    try { codecs = Cc["@mozilla.org/gfx/info;1"].getService(Ci.nsIGfxInfo).CodecSupportInfo; } catch (e) {}
+    const onCard = name => codecs.split("\n").some(line => line.startsWith(name + " ") && line.includes(" HWDEC"));
+    if (onCard("VP9") && !onCard("AV1")) Services.prefs.setBoolPref(pref, false);
+  }
+  let powerSaving = null;  // not told yet
   const torMode = () => Services.prefs.getBoolPref("dalinira.tor.mode", false);
   function setPreferences(msg) {
     if (!msg.prefs || typeof msg.prefs !== "object" || Array.isArray(msg.prefs)) throw new Error("invalid-argument");
     const entries = Object.entries(msg.prefs);
-    if (entries.length > 64) throw new Error("invalid-argument");
+    if (entries.length > 96) throw new Error("invalid-argument");
     for (const [name, value] of entries) {
       if (!Object.hasOwn(LIVE_PREFS, name) || !LIVE_PREFS[name](value)) throw new Error("invalid-argument");
     }
@@ -273,6 +288,11 @@ const DngPageTools = (() => {
           Services.prefs.setBoolPref(name, value);
           DngPdfViewer.applyEnabled(!value);
         }
+        ++applied;
+        continue;
+      }
+      if (name === "dalinira.power.saving") {
+        if (!torMode() && value !== powerSaving) applyPowerSaving(powerSaving = value);
         ++applied;
         continue;
       }

@@ -548,6 +548,10 @@ WebAudioEffectsController::WebAudioEffectsController(QObject *parent, bool persi
   if (spectrumStyleIds().contains(spectrumStyle)) spectrumStyle_ = spectrumStyle;
   const QString spectrumPalette = settings.value(QStringLiteral("audioEffects/web/spectrum/palette")).toString();
   if (spectrumPaletteIds().contains(spectrumPalette)) spectrumPalette_ = spectrumPalette;
+  playerBarsShown_ = settings.value(QStringLiteral("audioEffects/web/spectrum/playerShown"), false).toBool();
+  const QString playerStyle = settings.value(QStringLiteral("audioEffects/web/spectrum/playerStyle")).toString();
+  if (spectrumStyleIds().contains(playerStyle)) playerBarsStyle_ = playerStyle;
+  else if (playerStyle == QLatin1String("wave")) playerBarsStyle_ = QStringLiteral("bars");  // a style of 9.1.7
   status_.enabled = enabled_;
   status_.detail = I18n::text(QStringLiteral("audio.status_waiting_media"));
   status_.detailKey = QStringLiteral("audio.status_waiting_media");
@@ -1938,6 +1942,8 @@ void WebAudioEffectsController::persist() {
   settings.setValue(QStringLiteral("audioEffects/web/spectrum/shown"), spectrumShown_);
   settings.setValue(QStringLiteral("audioEffects/web/spectrum/style"), spectrumStyle_);
   settings.setValue(QStringLiteral("audioEffects/web/spectrum/palette"), spectrumPalette_);
+  settings.setValue(QStringLiteral("audioEffects/web/spectrum/playerShown"), playerBarsShown_);
+  settings.setValue(QStringLiteral("audioEffects/web/spectrum/playerStyle"), playerBarsStyle_);
   // An earlier build kept a separate whitelist; the profile list is the whitelist now.
   settings.remove(QStringLiteral("audioEffects/web/siteWhitelist"));
   for (const QString &siteId : dalinira::audio::audioSiteIds() + customSites_)
@@ -2694,7 +2700,7 @@ std::shared_ptr<dalinira::audio::SpectrumTap> WebAudioEffectsController::spectru
 }
 
 QStringList WebAudioEffectsController::spectrumStyleIds() {
-  return {QStringLiteral("bars"), QStringLiteral("led"), QStringLiteral("wave"), QStringLiteral("turbine")};
+  return {QStringLiteral("bars"), QStringLiteral("led"), QStringLiteral("turbine"), QStringLiteral("center")};
 }
 
 QStringList WebAudioEffectsController::spectrumPaletteIds() {
@@ -2721,6 +2727,19 @@ void WebAudioEffectsController::setSpectrumPalette(const QString &paletteId) {
   spectrumPalette_ = paletteId;
   schedulePersist();
   emit spectrumSettingsChanged();
+}
+
+void WebAudioEffectsController::setPlayerBarsShown(bool shown) {
+  if (playerBarsShown_ == shown) return;
+  playerBarsShown_ = shown;
+  schedulePersist();
+}
+
+bool WebAudioEffectsController::setPlayerBarsStyle(const QString &styleId) {
+  if (!spectrumStyleIds().contains(styleId)) return false;
+  playerBarsStyle_ = styleId;
+  schedulePersist();
+  return true;
 }
 
 bool WebAudioEffectsController::isNativePipeWireMode() const {

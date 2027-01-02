@@ -8,6 +8,7 @@
 #include <QVector>
 #include <QRecursiveMutex>
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 
@@ -133,6 +134,7 @@ class CredentialVault final : public QObject {
   bool encryptRecord(Record *record, const CredentialSecret &secret);
   bool setError(const QString &error) const;
   void touch() const;
+  void armIdleTimer() const;
   void secureClear(QByteArray *value) const;
 
   void loadSecurityState();
@@ -188,4 +190,5 @@ class CredentialVault final : public QObject {
   mutable QRecursiveMutex mutex_;
   int autoLockTimeoutMs_ = 60 * 1000;
   QTimer *idleTimer_ = nullptr;
+  mutable std::atomic_bool idleTimerArmed_{false};
 };

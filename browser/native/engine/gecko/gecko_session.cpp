@@ -224,6 +224,9 @@ GeckoRequest *GeckoSessionView::updateNewTabState(const QString &instance,const 
 GeckoRequest *GeckoSessionView::newTabSuggestions(const QString &instance, qint64 requestId, const QString &query, const QJsonArray &rows) {
   return command(QStringLiteral("internal_suggestions"),{{"instance",instance},{"id",requestId},{"query",query},{"rows",rows},{"documentId",documentId()}});
 }
+GeckoRequest *GeckoSessionView::newTabMedia(const QString &instance, const QString &kind, const QJsonValue &data) {
+  return command(QStringLiteral("internal_media"),{{"instance",instance},{"kind",kind},{"data",data},{"documentId",documentId()}});
+}
 GeckoRequest *GeckoSessionView::commitNewTabAction(const QJsonObject &event,const QJsonObject &effect) {
   return command(QStringLiteral("commit_internal_action"),{{"documentId",event.value("documentId")},{"instance",event.value("instance")},{"actionId",event.value("actionId")},{"revision",event.value("revision")},{"effect",effect}});
 }
@@ -432,7 +435,7 @@ GeckoRequest *GeckoSession::sendMediaControlAction(const QString &tabId, const Q
   QJsonObject fields{{QStringLiteral("tabId"), tabId}, {QStringLiteral("action"), action}};
   if (action == QLatin1String("seek")) {
     fields.insert(QStringLiteral("offset"), offsetSec);
-  } else if (action == QLatin1String("set_position")) {
+  } else if (action == QLatin1String("set_position") || action == QLatin1String("card_seek")) {
     fields.insert(QStringLiteral("position"), positionSec);
   }
   if (!supportsMediaSession()) return submit(QStringLiteral("invalid_media_control_action"), fields, 2000);
@@ -786,7 +789,7 @@ GeckoRequest *GeckoSession::submit(const QString &type, QJsonObject fields, int 
       return;
     }
     if ((pending.type == QLatin1String("load_internal_page") || pending.type == QLatin1String("internal_state") ||
-         pending.type == QLatin1String("internal_suggestions") ||
+         pending.type == QLatin1String("internal_suggestions") || pending.type == QLatin1String("internal_media") ||
          pending.type == QLatin1String("commit_internal_action") || pending.type == QLatin1String("retire_internal")) && !supportsInternalDocuments()) {
       finish(id,QStringLiteral("rejected"),{{"code","internal-feature-required"}}); return;
     }
@@ -1273,6 +1276,10 @@ void GeckoSession::receive(quint64 generation, const QJsonObject &message) {
     emit drmStatusChanged(message);
   } else if (type == QLatin1String("media-session")) {
     emit mediaSessionChanged(message);
+  } else if (type == QLatin1String("media-sources")) {
+    emit mediaSourcesChanged(message);
+  } else if (type == QLatin1String("media-art")) {
+    emit mediaArtReceived(message);
   } else if (type == QLatin1String("drm-event")) {
     if (auto *item = view(id)) {
       const QString originSpec = message.value(QStringLiteral("origin")).toString();

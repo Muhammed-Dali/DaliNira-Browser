@@ -17,6 +17,7 @@
 #include "newtab/new_tab_asset_resolver.h"
 #include "newtab/new_tab_background_store.h"
 #include "newtab/new_tab_html.h"
+#include "newtab/new_tab_media_card.h"
 #include "newtab/new_tab_scheme.h"
 #include "newtab/new_tab_shortcuts.h"
 #include "settings/settings_page.h"
@@ -67,7 +68,8 @@ bool validWidgetOrder(const QString &value) {
   const QStringList parts = value.split(QLatin1Char(','));
   static const QStringList kWidgets = {
       QStringLiteral("downloads"), QStringLiteral("bookmarks"),
-      QStringLiteral("recent"), QStringLiteral("sleeping")};
+      QStringLiteral("recent"), QStringLiteral("sleeping"),
+      QStringLiteral("media")};
   if (parts.size() != kWidgets.size())
     return false;
   for (const QString &w : kWidgets)
@@ -105,7 +107,10 @@ QJsonObject defaults() {
           {"showBookmarksWidget", false},
           {"showRecentWidget", false},
           {"showSleepingWidget", false},
-          {"widgetOrder", "downloads,bookmarks,recent,sleeping"},
+          {"showMediaWidget", false},
+          {"mediaCardOpacity", 0},
+          {"mediaBarsOpacity", 100},
+          {"widgetOrder", "downloads,bookmarks,recent,sleeping,media"},
           {"widgetSize", "compact"},
           {"widgetPosition", "bottom"}};
 }
@@ -248,6 +253,10 @@ QJsonValue storedVisual(const QString &key, const QVariant &stored) {
       value = number;
   } else if (stored.canConvert<QString>()) {
     value = stored.toString();
+    // An order from before the media card: kept, with that card at the end.
+    const QString longer = stored.toString() + QStringLiteral(",media");
+    if (key == QLatin1String("widgetOrder") && validWidgetOrder(longer))
+      value = longer;
   }
   return validVisual(key, value) ? value : fallback;
 }
@@ -329,7 +338,10 @@ QString itemId(const QUrl &u) {
 GeckoNewTabController::GeckoNewTabController(
     dalinira::engine::GeckoEngineView *view, BrowserWindow *window,
     BrowserProfileService *profile)
-    : QObject(view), view_(view), window_(window), profile_(profile) {
+    : QObject(view), view_(view), window_(window), profile_(profile),
+      mediaCard_(new NewTabMediaCard(
+          view, [this](const QUrl &site) { return faviconData(site, 2048); },
+          this)) {
   connect(view, &dalinira::engine::GeckoEngineView::newTabRequested, this,
           [this] { refresh(true); });
   connect(view, &dalinira::engine::GeckoEngineView::internalAction, this,
@@ -388,6 +400,9 @@ void GeckoNewTabController::scheduleRefresh() {
 bool GeckoNewTabController::suggestionsAllowed() const {
   return profile_ && !profile_->isPrivate() && window_ &&
          !window_->isIncognito();
+}
+bool GeckoNewTabController::mediaCardAllowed() const {
+  return suggestionsAllowed() && NewTabMediaCard::isPossible(view_);
 }
 bool GeckoNewTabController::suggestionsEnabled() const {
   return suggestionsAllowed() && profile_->searchSuggestions() &&
@@ -483,7 +498,7 @@ QJsonObject GeckoNewTabController::currentVisualState() {
   // Simple mode: the search box and the shortcuts only. Shown, not stored.
   if (dalinira::core::SimpleMode::enabled())
     for (const char *extra : {"clock", "date", "showDownloadsCard", "showBookmarksWidget", "showRecentWidget",
-                              "showSleepingWidget", "backgroundVisible"})
+                              "showSleepingWidget", "showMediaWidget", "backgroundVisible"})
       if (visual.contains(QLatin1String(extra))) visual.insert(QLatin1String(extra), false);
   return visual;
 }
@@ -763,6 +778,7 @@ void GeckoNewTabController::refresh(bool document) {
       {"themes", themesPayload},
       {"suggestions", suggestionsEnabled()},
       {"suggestionsAllowed", suggestionsAllowed()},
+      {"mediaCard", mediaCardAllowed()},
       // "Open link in split tab" in the shortcut and widget menus.
       {"splitTab", window_ && window_->canOpenInNewTile(view_.data())},
       // Simple mode: no customization button.
@@ -913,10 +929,20 @@ void GeckoNewTabController::refresh(bool document) {
     view_->prepareNewTab(markup.toUtf8(), state_);
   } else if (changed)
     view_->updateNewTabState(state_);
+  mediaCard_->configure(
+      mediaCardAllowed() && visual.value("showMediaWidget").toBool(),
+      visual.value("mediaBarsOpacity").toInt(),
+      window_ ? window_->services().audioEffects : nullptr);
 }
 void GeckoNewTabController::action(const QJsonObject &event) {
   if (!active() || !profile_)
     return;
+  // The media card's buttons name what the user saw there, not this state.
+  if (const QJsonObject media = event.value("action").toObject();
+      media.value("kind") == QLatin1String("media")) {
+    mediaCard_->command(media);
+    return;
+  }
   refresh();
   // Committed actions name state (items, rows) of one revision; a suggestion
   // query only reads the live switch (checked below), so it is not dropped by

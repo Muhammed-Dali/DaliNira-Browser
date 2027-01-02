@@ -213,11 +213,16 @@ QImage GeckoWaylandGlPresenter::backdropSample(int slot, QRect *logical) const {
 }
 
 void GeckoWaylandGlPresenter::takeBackdropSample() {
+  backdropSampleMissed_ = false;
   if (!d->window) return;
   for (int slot = 0; slot < kBackdropSampleSlots; ++slot) {
     const QRect area = d->sampleRect[slot];
     QElapsedTimer &clock = d->sampleClock[slot];
-    if (area.isEmpty() || (clock.isValid() && clock.elapsed() < Private::kSampleIntervalMs)) continue;
+    if (area.isEmpty()) continue;
+    if (clock.isValid() && clock.elapsed() < Private::kSampleIntervalMs) {
+      backdropSampleMissed_ = true;
+      continue;
+    }
     clock.start();
     backdropSample_[slot] = d->readRegion(area);
     backdropSampleRect_[slot] = backdropSample_[slot].isNull() ? QRect() : area;

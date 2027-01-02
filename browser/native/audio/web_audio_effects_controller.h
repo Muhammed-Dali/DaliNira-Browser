@@ -202,6 +202,11 @@ class WebAudioEffectsController final : public QObject {
   bool spectrumShown() const { return spectrumShown_; }
   QString spectrumStyle() const { return spectrumStyle_; }
   QString spectrumPalette() const { return spectrumPalette_; }
+  // The same bars in the Media Player, in the equalizer's colour; switched
+  // and styled apart from the equalizer's. Off until switched on there, center
+  // bass at first.
+  bool playerBarsShown() const { return playerBarsShown_; }
+  QString playerBarsStyle() const { return playerBarsStyle_; }
   // Meeting microphone A2: the "Mikrofon" card of the Audio Effects page.
   void setMicrophoneEffects(dalinira::audio::MicrophoneEffectsController *microphone) { microphoneEffects_ = microphone; }
   dalinira::audio::MicrophoneEffectsController *microphoneEffects() const { return microphoneEffects_; }
@@ -223,6 +228,8 @@ class WebAudioEffectsController final : public QObject {
   void setSpectrumShown(bool shown);
   void setSpectrumStyle(const QString &styleId);
   void setSpectrumPalette(const QString &paletteId);
+  void setPlayerBarsShown(bool shown);
+  bool setPlayerBarsStyle(const QString &styleId);
   void setPreampDb(double db);
   void resetOutput();
   void setEqualizerBand(int index, double db);
@@ -480,6 +487,8 @@ class WebAudioEffectsController final : public QObject {
   bool spectrumShown_ = true;
   QString spectrumStyle_ = QStringLiteral("bars");
   QString spectrumPalette_ = QStringLiteral("blue");
+  bool playerBarsShown_ = false;
+  QString playerBarsStyle_ = QStringLiteral("center");
   dalinira::PerformancePolicyMode policyMode_ = dalinira::PerformancePolicyMode::Balanced;
   bool panelVisible_ = false;
   QString activeSubpanelId_;

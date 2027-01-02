@@ -64,6 +64,8 @@ class GeckoWaylandGlPresenter {
   static constexpr int kBackdropSampleSlots = 2;
   void setBackdropSampleRect(int slot, const QRect &logical);
   QImage backdropSample(int slot, QRect *logical) const;
+  // The last frame came too soon to be read.
+  bool backdropSampleMissed() const { return backdropSampleMissed_; }
 
   struct Counters {
     qint64 dmabufFrames = 0, imageFrames = 0, importFailures = 0, drawFailures = 0, fencesWaited = 0;
@@ -78,6 +80,7 @@ class GeckoWaylandGlPresenter {
   QImage readback_;
   QImage backdropSample_[kBackdropSampleSlots];
   QRect backdropSampleRect_[kBackdropSampleSlots];
+  bool backdropSampleMissed_ = false;
 };
 
 }  // namespace dalinira::engine::wayland

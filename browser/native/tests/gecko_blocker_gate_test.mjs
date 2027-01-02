@@ -104,7 +104,10 @@ const wait = read('blocker-wait.js');
 assert.match(wait, /externalContentPolicyType !== Ci\.nsIContentPolicy\.TYPE_DOCUMENT/);
 assert.match(wait, /mode\(\) !== "tor"/);
 assert.match(wait, /channel\.suspend\(\)/);
-assert.doesNotMatch(wait, /\.cancel\(|loadURI|reload\(/);  // never a second load
+assert.doesNotMatch(wait.replace('animation.cancel()', ''), /\.cancel\(|loadURI|reload\(/);  // never a second load
+// The ring's endless animation ends with its cover: left running, it kept the
+// whole window drawing at every refresh.
+assert.match(wait, /getAnimations\(\{ subtree: true \}\)\) animation\.cancel\(\);\s+cover\.surface\.remove\(\)/);
 const scripts = read('host.xhtml');
 assert.ok(scripts.indexOf('blocker-wait.js') > 0 && scripts.indexOf('blocker-wait.js') < scripts.indexOf('extensions.js'));
 assert.match(read('extensions.js'), /getByID\(UBLOCK_ORIGIN_ID\)\?\.active\) DngBlockerWait\.gate\.absent\(\)/);

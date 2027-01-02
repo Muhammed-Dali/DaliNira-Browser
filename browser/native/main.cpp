@@ -40,6 +40,7 @@
 #include "core/default_browser_integration.h"
 #include "core/egl_vendor_policy.h"
 #include "core/page_process_groups.h"
+#include "core/power_saver.h"
 #include "core/performance_diagnostics.h"
 #include "core/single_instance.h"
 #include "core/swap_safety.h"
@@ -630,6 +631,7 @@ int main(int argc, char *argv[]) {
   // language, theme, profile, blocker) reads them; a retired engine's are
   // saved to its own store first (core/engine_settings_scope.h).
   dalinira::core::EngineSettingsScope::activateApplication(initialEngine, dataDir);
+  auto *powerSaver = new dalinira::PowerSaver(&app);
   // Installations from before Gecko became the default ran Chromium without
   // storing that choice.
   const QString lastEngine = retiredEngineChoice.isEmpty() ? QStringLiteral("chromium") : retiredEngineChoice;
@@ -783,7 +785,7 @@ int main(int argc, char *argv[]) {
     // ("extensions/pinned" in its browser-preferences.ini).
     if (auto *session = geckoPtr->session())
       session->extensionRegistry()->attachPinnedStore(prefsIni);
-    const auto pushLiveGeckoPrefs = [geckoPtr, &profileService, prefsIni] {
+    const auto pushLiveGeckoPrefs = [geckoPtr, powerSaver, &profileService, prefsIni] {
       const QSettings appSettings;
       const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
       bool envProxy = false;
@@ -799,6 +801,7 @@ int main(int argc, char *argv[]) {
         live.insert(QStringLiteral("dalinira.blockerwait.") + QLatin1String(key),
                     I18n::text(QStringLiteral("blocker_wait.") + QLatin1String(key)));
       live.insert(QStringLiteral("dalinira.blockerwait.light"), dalinira::desktop_tabs::tabsUseLightTheme());
+      live.insert(QStringLiteral("dalinira.power.saving"), powerSaver->isActive());
       geckoPtr->setLivePreferences(live);
       const bool useStrictFp = profileService.etpMode() == QLatin1String("strict") ||
                                profileService.isStrictResistFingerprintingEnabled() ||
@@ -808,12 +811,16 @@ int main(int argc, char *argv[]) {
     };
     pushLiveGeckoPrefs();
     QObject::connect(&profileService, &BrowserProfileService::contentSettingsChanged, geckoPtr, pushLiveGeckoPrefs);
+    QObject::connect(powerSaver, &dalinira::PowerSaver::activeChanged, geckoPtr, pushLiveGeckoPrefs);
     QObject::connect(&dalinira::i18n::LanguageManager::instance(), &dalinira::i18n::LanguageManager::languageChanged, geckoPtr, pushLiveGeckoPrefs);
     QObject::connect(&profileService, &BrowserProfileService::secureDnsChanged, geckoPtr, pushLiveGeckoPrefs);
     QObject::connect(&profileService, &BrowserProfileService::trackingProtectionChanged, geckoPtr, pushLiveGeckoPrefs);
   }
 
   TabManager tabManager(&app);
+  tabManager.performanceManager()->setPowerSaving(powerSaver->isActive());
+  QObject::connect(powerSaver, &dalinira::PowerSaver::activeChanged, tabManager.performanceManager(),
+                   &dalinira::TabPerformanceManager::setPowerSaving);
   if (tabSwap) {
     using dalinira::TabPerformanceManager;
     auto *swap = tabSwap.get();

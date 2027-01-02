@@ -652,7 +652,7 @@ const DngTabs = (() => {
             ...(DngPageOperations.translationEnabled || DngPageOperations.audioEnabled || DngPageTools.enabled || DngKeys.testInput ? ["arguments"] : [])] } : {}),
           ...(DngPageOperations.audioEnabled ? { configure_audio: ["tabId", "bootstrap"], reopen_audio_output: ["tabId"] } : {}),
           ...(DngLifecycle.enabled ? { set_lifecycle: ["tabId", "documentId", "state", "serial",
-            ...(DngLifecycle.discardEnabled ? ["manual", "discard"] : [])],
+            ...(DngLifecycle.discardEnabled ? ["manual", "discard", "playing"] : [])],
             set_view_active: ["tabId", "documentId", "active"],
             ...(DngKeys.testInput ? { test_lifecycle: ["tabId", "metadataOnly"], test_lifecycle_case: ["tabId", "case"] } : {}) } : {}),
           ...(DngPageOperations.enabled && DngKeys.testInput ? { test_page_operation: ["tabId", "documentId", "case"] } : {}),
@@ -662,7 +662,8 @@ const DngTabs = (() => {
             set_cookie_policy: ["policy"], set_preferences: ["prefs"] } : {}),
           ...(DngLogin.enabled ? { fill_login: ["tabId", "documentId", "origin", "username", "password"] } : {}),
           ...(DngDrm.enabled ? { drm_status: [], drm_install_widevine: [], drm_check_updates: ["install"], drm_remove_widevine: [] } : {}),
-          ...(DngMediaControl.enabled ? { media_control_action: ["tabId", "action", "offset", "position"] } : {}),
+          ...(DngMediaControl.enabled ? { media_control_action: ["tabId", "action", "offset", "position"],
+            media_sources: ["wanted", "artTab"] } : {}),
           ...(DngPageSwap.enabled ? { swappable_processes: [] } : {}),
           ...(DngCore.enabled ? { set_zoom: ["tabId", "zoom"], find: ["tabId", "text", "backwards", "caseSensitive", "again", "findSequence"],
             find_clear: ["tabId"], permission_response: ["tabId", "permissionId", "grant", "remember", "camera", "microphone"],
@@ -708,6 +709,7 @@ const DngTabs = (() => {
       }
       if (msg.type.startsWith("container")) { response.data = containerRequest(msg); DngIpc.send("ack", response); return; }
       if (msg.type === "list_tabs") { list(msg.requestId); return; }
+      if (msg.type === "media_sources") { response.data = DngMediaControl.configureSources(msg); DngIpc.send("ack", response); return; }
       if (msg.type === "swappable_processes") { response.data = DngPageSwap.swappable(); DngIpc.send("ack", response); return; }
       if (msg.type === "worker_network_response") { DngNetwork.answer(null, msg); DngIpc.send("ack", response); return; }
       if (msg.type === "set_privacy_policy") { response.data = DngPrivacy.set(msg); DngIpc.send("ack", response); return; }
@@ -1104,7 +1106,7 @@ const DngTabs = (() => {
     // negotiated schema, tab and single-use native channel binding. It cannot
     // close, navigate or grant permission to a document.
     if (["network_response", "fill_login"].includes(msg.type)) { commandNow(msg); return; }
-    if (["load_internal_page", "internal_state", "internal_suggestions", "commit_internal_action", "retire_internal"].includes(msg.type)) { DngNewTab.command(msg); return; }
+    if (["load_internal_page", "internal_state", "internal_suggestions", "internal_media", "commit_internal_action", "retire_internal"].includes(msg.type)) { DngNewTab.command(msg); return; }
     if (DngIpc.protocol !== 3) { commandNow(msg); return; }
     if (msg.type === "cancel_request") {
       if (msg.protocol !== 3 || typeof msg.requestId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(msg.requestId) ||
@@ -1129,10 +1131,23 @@ const DngTabs = (() => {
     const timer = setTimeout(() => { queued.delete(msg.requestId); commandNow(msg); }, 0);
     queued.set(msg.requestId, { msg, timer });
   }
+  // The state check runs five times a second for a tab on screen. A tab that
+  // nobody sees and where nothing is under way is looked at once a second;
+  // loading, sound and navigations report themselves at once.
+  const kHiddenPollTicks = 5;
+  function pollDue(t) {
+    t.pollTicks = (t.pollTicks || 0) + 1;
+    if (t.pollTicks < kHiddenPollTicks && t.ipcState && !t.browser.browsingContext?.isActive && !t.settle && !t.blockerWait &&
+        !t.lifecycleResume && !t.lifecycleWake && !t.lifecycleBusy && !t.lifecycleRestoring && !t.browser.browsingContext?.webProgress?.isLoadingDocument &&
+        !DngCore.hasPendingPermission(t)) return false;
+    t.pollTicks = 0;
+    return true;
+  }
   function poll() {
     for (const t of tabs.values()) {
       // One tab's failure never stops the other tabs' reports.
       try {
+        if (!pollDue(t)) continue;
         const state = pageState(t.browser);
         if (state.uri && !state.uri.startsWith("about:crash") && state.uri !== "about:blank") {
           t.lastUrl = state.uri;

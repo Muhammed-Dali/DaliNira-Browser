@@ -10,7 +10,7 @@ export class DaliNiraNewTabChild extends JSWindowActorChild {
    if(parsed.querySelector('script,iframe,object,embed,base,meta[http-equiv]'))throw Error('invalid markup');
    for(const el of parsed.querySelectorAll('*'))for(const attr of el.attributes)if(attr.name.toLowerCase().startsWith('on'))throw Error('event attribute');
    if(!(e.type==='pageshow'&&e.persisted))d.replaceChild(d.importNode(parsed.documentElement,true),d.documentElement);
-   this.editItem=null;this.editIndex=-1;this.menuWidget=null;this.dragFrom=-1;this.dragStartX=0;this.dragStartY=0;this.dragMoved=false;this.dragSlots=null;this.dragOrigCenter=null;this.dragSuppressUntil=0;this.widgetOrder='downloads,bookmarks,recent,sleeping';this.sequence=0;this.suggestId=0;this.rows=null;this.rowsId=0;this.removing=false;this.activation=payload.activation;this.instance=payload.instance;this.revision=payload.state.revision;
+   this.editItem=null;this.editIndex=-1;this.menuWidget=null;this.dragFrom=-1;this.dragStartX=0;this.dragStartY=0;this.dragMoved=false;this.dragSlots=null;this.dragOrigCenter=null;this.dragSuppressUntil=0;this.widgetOrder='downloads,bookmarks,recent,sleeping,media';this.sequence=0;this.suggestId=0;this.rows=null;this.rowsId=0;this.removing=false;this.activation=payload.activation;this.instance=payload.instance;this.revision=payload.state.revision;
    if(typeof payload.draft==='string')d.getElementById('query').value=payload.draft;
    this.state(payload.state);
    if(payload.ui?.open===true)d.dispatchEvent(new d.defaultView.CustomEvent('DngNewTabRestoreUi',{detail:Cu.cloneInto(payload.ui,d.defaultView)}));
@@ -64,6 +64,17 @@ export class DaliNiraNewTabChild extends JSWindowActorChild {
     action={kind:'shortcut-reorder',fromIndex:from,toIndex:to};
    }
   }
+  if(t.id==='np-seek'&&!t.disabled){
+   if(e.type==='change')this.seekMedia(d,t,0);
+   // Five seconds, as in players; the page follows.
+   if(e.type==='keydown'&&/^Arrow(Left|Right|Up|Down)$/.test(e.key)&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.shiftKey){
+    e.preventDefault();
+    t.value=Number(t.value)+(/Left|Down/.test(e.key)?-5:5);
+    t.dispatchEvent(new d.defaultView.CustomEvent('DngSeekKey'));
+    this.seekMedia(d,t,150);
+   }
+   return;
+  }
   if(e.type==='keydown'&&e.key==='Enter'&&t.id==='query'){e.preventDefault();const row=this.chosenRow(d,t);action=row>=0?{kind:'suggestion',id:this.rowsId,index:row}:{kind:'search',query:t.value};this.invalidateSuggestions();}
   if(e.type==='keydown'&&e.key==='Escape'&&t.id==='query')this.invalidateSuggestions();
   const shortcut=()=>{const name=d.getElementById('shortcut-name').value,url=d.getElementById('shortcut-url').value.includes('://')?d.getElementById('shortcut-url').value:'https://'+d.getElementById('shortcut-url').value;return this.editItem?{kind:'shortcut-edit',itemId:this.editItem,name,url}:{kind:'shortcut-add',name,url};};
@@ -81,6 +92,12 @@ export class DaliNiraNewTabChild extends JSWindowActorChild {
    else if(b?.dataset.dngWidget&&b?.dataset.dngWidgetItem)action={kind:'widget-open',widget:b.dataset.dngWidget,itemId:b.dataset.dngWidgetItem,openIn:e.shiftKey?'new-tab-active':'new-tab'};
   }
   if(e.type==='click'&&e.button===0){
+   if(b?.dataset.dngMedia){
+    e.preventDefault();
+    const source=b.dataset.dngMediaSource||d.getElementById('media-card')?.dataset.source||'';
+    if(!b.disabled&&source)this.sendQuery('NewTab:MediaAction',{instance:this.instance,activation:this.activation,op:b.dataset.dngMedia,source}).catch(()=>{});
+    return;
+   }
    if(b?.dataset.dngMore){this.editItem=b.dataset.dngMore;this.editIndex=Number(b.dataset.dngIndex??-1);this.menuWidget=null;}
    if(b?.dataset.dngAdd){this.editItem=null;this.editIndex=-1;this.menuWidget=null;}
    if(b?.id==='shortcut-save'&&!b.disabled)action=shortcut();
@@ -125,7 +142,7 @@ export class DaliNiraNewTabChild extends JSWindowActorChild {
     else action={kind:'widget-open',widget:b.dataset.dngWidget,itemId:b.dataset.dngWidgetItem};
    }
    else if(b?.dataset.widgetMove&&!b.disabled){
-    const [wKey,dir]=b.dataset.widgetMove.split(':');const order=(this.widgetOrder||'downloads,bookmarks,recent,sleeping').split(',');const i=order.indexOf(wKey);const j=dir==='up'?i-1:i+1;
+    const [wKey,dir]=b.dataset.widgetMove.split(':');const order=(this.widgetOrder||'downloads,bookmarks,recent,sleeping,media').split(',');const i=order.indexOf(wKey);const j=dir==='up'?i-1:i+1;
     if(i>=0&&j>=0&&j<order.length){[order[i],order[j]]=[order[j],order[i]];action={kind:'visual',key:'widgetOrder',value:order.join(',')};}
    }
    else if(b?.dataset.engine)action={kind:'provider',value:b.dataset.engine};
@@ -139,7 +156,7 @@ export class DaliNiraNewTabChild extends JSWindowActorChild {
    else if(b?.dataset.background&&(b.dataset.background!=='custom'||this.customBackground===true)&&(!b.dataset.background.startsWith('user-')||(this.galleryIds&&this.galleryIds.includes(b.dataset.background))))action={kind:'visual',key:'backgroundSource',value:b.dataset.background};
    else if(b?.dataset.clockStyle)action={kind:'visual',key:'clockStyle',value:b.dataset.clockStyle};
    else if(b?.dataset.clockPosition)action={kind:'visual',key:'clockPosition',value:b.dataset.clockPosition};
-   const map={'background-toggle':'backgroundVisible','search-toggle':'searchVisible','clock-toggle':'clock','date-toggle':'date','shortcuts-toggle':'shortcuts','downloads-card-toggle':'showDownloadsCard','bookmarks-widget-toggle':'showBookmarksWidget','recent-widget-toggle':'showRecentWidget','sleeping-widget-toggle':'showSleepingWidget'};
+   const map={'background-toggle':'backgroundVisible','search-toggle':'searchVisible','clock-toggle':'clock','date-toggle':'date','shortcuts-toggle':'shortcuts','downloads-card-toggle':'showDownloadsCard','bookmarks-widget-toggle':'showBookmarksWidget','recent-widget-toggle':'showRecentWidget','sleeping-widget-toggle':'showSleepingWidget','media-widget-toggle':'showMediaWidget'};
    if(map[t.id])action={kind:'visual',key:map[t.id],value:t.checked};
    if(t.id==='suggestions-toggle'){action={kind:'suggestions',value:t.checked};this.invalidateSuggestions();}
    const pick=b?.dataset.dngSuggestion??b?.dataset.dngSuggestionRemove;
@@ -158,7 +175,7 @@ export class DaliNiraNewTabChild extends JSWindowActorChild {
   if(e.type==='input'&&t.id==='query'){this.sendAsyncMessage('NewTab:Draft',{draft:t.value});this.scheduleSuggestions(d,t.value);}
   if(e.type==='input'||e.type==='change'){
    // A drag's input events come from pointer moves (not user input): its change commits.
-   const map={'dim':'dim','frequent-panel-opacity':'frequentPanelOpacity','frequent-icon-opacity':'frequentIconOpacity','sidepanel-glass-opacity':'sidePanelOpacity','sidepanel-glass-blur':'sidePanelBlur'};
+   const map={'dim':'dim','frequent-panel-opacity':'frequentPanelOpacity','frequent-icon-opacity':'frequentIconOpacity','sidepanel-glass-opacity':'sidePanelOpacity','sidepanel-glass-blur':'sidePanelBlur','media-card-opacity':'mediaCardOpacity','media-bars-opacity':'mediaBarsOpacity'};
    if(map[t.id])action={kind:'visual',key:map[t.id],value:Number(t.value)};
   }
   if(action){
@@ -168,6 +185,15 @@ export class DaliNiraNewTabChild extends JSWindowActorChild {
     this.sliderTimer=d.defaultView.setTimeout(()=>{try{if(this.document===d&&d.defaultView.document===d&&this.revision===proposal.revision&&this.activation===proposal.activation)this.sendQuery('NewTab:Action',proposal);}catch(e){}},100);
    }else this.sendQuery('NewTab:Action',proposal);
   }
+ }
+ // Where the user put the card's slider; a key held down sends its last place.
+ seekMedia(d,slider,wait){
+  const source=d.getElementById('media-card')?.dataset.source,position=Number(slider.value),instance=this.instance,activation=this.activation;
+  if(this.seekTimer)d.defaultView.clearTimeout(this.seekTimer);
+  this.seekTimer=d.defaultView.setTimeout(()=>{
+   this.seekTimer=0;
+   if(source&&Number.isFinite(position)&&this.document===d&&this.instance===instance)this.sendQuery('NewTab:MediaAction',{instance,activation,op:'seek',source,position}).catch(()=>{});
+  },wait);
  }
  // Suggestions: only for the focused search field, only while they are on,
  // at most one request per 80 ms of typing; a newer request voids older rows.
@@ -186,7 +212,7 @@ export class DaliNiraNewTabChild extends JSWindowActorChild {
  }
  // The row the user highlighted with the arrow keys (the page marks it).
  chosenRow(d,q){const list=d.getElementById('search-suggestions'),m=/^suggestion-(\d{1,2})$/.exec(q.getAttribute('aria-activedescendant')||'');if(!m||!list||list.hidden||!this.rows||this.removing)return -1;const index=Number(m[1]);return index<this.rows.length?index:-1;}
- state(state){const d=this.document;this.revision=state.revision;this.source=state.source;this.customBackground=state.background?.custom===true;this.galleryIds=Array.isArray(state.background?.gallery)?state.background.gallery.map(g=>g.id):[];this.suggestionsOn=state.suggestions===true;this.widgetOrder=state.visual?.widgetOrder||'downloads,bookmarks,recent,sleeping';if(!this.suggestionsOn)this.invalidateSuggestions();d.dispatchEvent(new d.defaultView.CustomEvent('DngNewTabState',{detail:Cu.cloneInto(state,d.defaultView)}));}
+ state(state){const d=this.document;this.revision=state.revision;this.source=state.source;this.customBackground=state.background?.custom===true;this.galleryIds=Array.isArray(state.background?.gallery)?state.background.gallery.map(g=>g.id):[];this.suggestionsOn=state.suggestions===true;this.widgetOrder=state.visual?.widgetOrder||'downloads,bookmarks,recent,sleeping,media';if(!this.suggestionsOn)this.invalidateSuggestions();d.dispatchEvent(new d.defaultView.CustomEvent('DngNewTabState',{detail:Cu.cloneInto(state,d.defaultView)}));}
  receiveMessage(msg){
   const d=this.document;
   if(msg.name==='NewTab:Availability'){
@@ -265,6 +291,10 @@ export class DaliNiraNewTabChild extends JSWindowActorChild {
    if(msg.data.id!==this.suggestId||!q||q.value!==msg.data.query||d.activeElement!==q||this.suggestionsOn!==true)return;
    this.rows=msg.data.rows;this.rowsId=msg.data.id;this.removing=false;
    d.dispatchEvent(new d.defaultView.CustomEvent('DngNewTabSuggestions',{detail:Cu.cloneInto({query:msg.data.query,rows:msg.data.rows},d.defaultView)}));
+   return;
+  }
+  if(msg.name==='NewTab:Media'&&this.instance===msg.data.instance&&d.documentURI==='about:dalinira-newtab'&&d.defaultView.document===d){
+   d.dispatchEvent(new d.defaultView.CustomEvent('DngNewTabMedia',{detail:Cu.cloneInto({kind:msg.data.kind,data:msg.data.data},d.defaultView)}));
    return;
   }
   if(msg.name==='NewTab:State'&&this.instance===msg.data.instance&&d.documentURI==='about:dalinira-newtab'&&d.defaultView.document===d)this.state(msg.data.state);

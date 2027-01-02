@@ -2,6 +2,7 @@
 #include "settings_ui_helpers.h"
 #include "duration_button.h"
 #include "tab_performance_manager.h"
+#include "core/power_saver.h"
 #include "system_memory_pressure_monitor.h"
 #include "process_tree_memory.h"
 #include "tab_hover_preview.h"
@@ -417,6 +418,40 @@ QWidget *SettingsPage::createPerformanceSection() {
   }
   addRow(timingCard, sleepingRow);
   section.layout->addWidget(timingCard);
+
+  // --------------------------------------------------------------------------
+  // GÜÇ VE PİL (PowerSaver)
+  // --------------------------------------------------------------------------
+  using dalinira::PowerSaver;
+  auto *powerCard = makeCard(section.page, I18n::text(QStringLiteral("settings.performance.power_card")));
+  auto *powerButton = new DurationButton(BrowserIcon::Performance, powerCard);
+  powerButton->setObjectName(QStringLiteral("settings-power-saver-combo"));
+  powerButton->setAccessibleName(I18n::text(QStringLiteral("settings.performance.power_saver")));
+  auto *powerRow = new DurationRow(BrowserIcon::Performance, I18n::text(QStringLiteral("settings.performance.power_saver")),
+                                   I18n::text(QStringLiteral("settings.performance.power_saver_desc")), powerButton, powerCard);
+  const auto syncPower = [powerButton, powerRow] {
+    const auto *saver = PowerSaver::instance();
+    const QSignalBlocker block(powerButton);
+    powerButton->clear();
+    powerButton->addItem(I18n::text(QStringLiteral("common.off")), static_cast<int>(PowerSaver::Mode::Off));
+    powerButton->addItem(I18n::text(QStringLiteral("settings.performance.power_saver_battery")), static_cast<int>(PowerSaver::Mode::OnBattery));
+    powerButton->addItem(I18n::text(QStringLiteral("settings.performance.power_saver_always")), static_cast<int>(PowerSaver::Mode::Always));
+    powerButton->setCurrentIndex(powerButton->findData(static_cast<int>(saver ? saver->mode() : PowerSaver::storedMode())));
+    powerRow->setNote(saver && saver->isActive() ? I18n::text(QStringLiteral("settings.performance.power_saver_active")) : QString());
+    powerRow->setUsable(saver != nullptr);
+    powerRow->refit();
+  };
+  syncPower();
+  languageRefreshers_.push_back(syncPower);
+  connect(powerButton, qOverload<int>(&QComboBox::currentIndexChanged), this, [powerButton](int) {
+    if (auto *saver = PowerSaver::instance()) saver->setMode(static_cast<PowerSaver::Mode>(powerButton->currentData().toInt()));
+  });
+  if (auto *saver = PowerSaver::instance()) {
+    connect(saver, &PowerSaver::modeChanged, powerButton, syncPower);
+    connect(saver, &PowerSaver::activeChanged, powerButton, syncPower);
+  }
+  addRow(powerCard, powerRow);
+  section.layout->addWidget(powerCard);
 
   // --------------------------------------------------------------------------
   // Card 3: SİTE İSTİSNALARI (Allowlist Manager)

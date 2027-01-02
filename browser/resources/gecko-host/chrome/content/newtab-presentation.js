@@ -540,13 +540,9 @@
   if($('dim-value'))$('dim-value').textContent=v.dim+'%';
   if($('frequent-panel-value'))$('frequent-panel-value').textContent=v.frequentPanelOpacity+'%';if($('frequent-icon-value'))$('frequent-icon-value').textContent=v.frequentIconOpacity+'%';
   // Modular widgets & statistics cards: counts and links from DaliNira's services.
-  const activeWidgets=(v.showDownloadsCard?1:0)+(v.showBookmarksWidget?1:0)+(v.showRecentWidget?1:0)+(v.showSleepingWidget?1:0);
-  const anyWidget=activeWidgets>0;
+  const activeWidgets=(v.showDownloadsCard?1:0)+(v.showBookmarksWidget?1:0)+(v.showRecentWidget?1:0)+(v.showSleepingWidget?1:0)+(s.mediaCard===true&&v.showMediaWidget?1:0);
   const cardsEl=$('cards');
-  cardsEl.hidden=!anyWidget;
   cardsEl.className='cards size-'+(v.widgetSize||'compact')+' pos-'+(v.widgetPosition||'bottom');
-  syncSideCardsOffset();
-  fitCornerClock();
   if($('cards-active-count'))$('cards-active-count').textContent=String(activeWidgets);
   for(const el of document.querySelectorAll('[data-widget-size]')){const active=el.dataset.widgetSize===(v.widgetSize||'compact');el.classList.toggle('active',active);el.setAttribute('aria-pressed',String(active));}
   for(const el of document.querySelectorAll('[data-widget-position]')){const active=el.dataset.widgetPosition===(v.widgetPosition||'bottom');el.classList.toggle('active',active);el.setAttribute('aria-pressed',String(active));}
@@ -561,15 +557,237 @@
   if($('recent-widget')){$('recent-widget').hidden=!v.showRecentWidget;if(v.showRecentWidget)renderWidgetLinks('recent-widget-list','recent',recentRows);}
   if($('recent-widget-clear'))$('recent-widget-clear').disabled=!recentRows.length;
   if($('recent-widget-clear-drawer'))$('recent-widget-clear-drawer').disabled=!recentRows.length;
-  const order=(v.widgetOrder||'downloads,bookmarks,recent,sleeping').split(',');
-  const cardMap={downloads:$('downloads-card'),bookmarks:$('bookmarks-widget'),recent:$('recent-widget'),sleeping:$('sleeping-widget')};
+  const order=(v.widgetOrder||'downloads,bookmarks,recent,sleeping,media').split(',');
+  const cardMap={downloads:$('downloads-card'),bookmarks:$('bookmarks-widget'),recent:$('recent-widget'),sleeping:$('sleeping-widget'),media:$('media-card')};
   for(const key of order){if(cardMap[key]&&cardsEl)cardsEl.append(cardMap[key]);}
+  mediaCard??=startMediaCard();mediaCard.render(s);
+  cardsEl.hidden=![...cardsEl.children].some(card=>!card.hidden);
+  syncSideCardsOffset();
+  fitCornerClock();
   for(const btn of document.querySelectorAll('[data-widget-move]')){const [wKey,dir]=btn.dataset.widgetMove.split(':');const pos=order.indexOf(wKey);btn.disabled=(dir==='up'&&pos<=0)||(dir==='down'&&pos>=order.length-1);}
   if($('suggestions-toggle')){$('suggestions-toggle').checked=s.suggestions===true;$('suggestions-toggle').disabled=s.suggestionsAllowed!==true;}
   if(s.suggestions!==true)clearSuggestions();
   updateSearchMode();
   for(const el of document.querySelectorAll('[data-theme]')){el.classList.toggle('active',el.dataset.theme===v.theme);el.setAttribute('aria-pressed',String(el.dataset.theme===v.theme));}
   tick();
+ }
+ // --- the media card ---------------------------------------------------------
+ // What plays in other tabs, in small messages of their own ("DngNewTabMedia").
+ // Titles come from sites: shown as text only. The card's buttons name the
+ // source shown here; DaliNira decides which tab that is.
+ // This script runs before the page's content is there; the card starts with
+ // the first state.
+ let mediaCard=null;
+ function startMediaCard(){
+  const card=$('media-card'),seek=$('np-seek'),canvas=$('np-bars'),list=$('np-list'),pen=canvas.getContext('2d');
+  let now=null,at=0,timer=0,open=false,allowed=false,listed='',turn=0,last=0,frame=0,newest=null,clearing=0,chosen=null,dragging=false;
+  const clock=s=>{s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor(s/60)%60,r=String(s%60).padStart(2,'0');return h?h+':'+String(m).padStart(2,'0')+':'+r:m+':'+r;};
+  const shown=()=>allowed&&now!==null;
+  function time(){
+   if(!shown()||!now.hasPosition)return;
+   if(dragging)return;
+   if(chosen&&performance.now()-chosen.at>3000)chosen=null;
+   const played=reached(chosen||{position:now.position,at});
+   seek.value=played;place(played);
+  }
+  const reached=from=>Math.min(now.duration,from.position+(now.playing?(performance.now()-from.at)/1000*now.rate:0));
+  function place(played){
+   $('np-time').textContent=clock(played);$('np-length').textContent=clock(now.duration);
+   seek.setAttribute('aria-valuetext',clock(played)+' / '+clock(now.duration));
+  }
+  // The slider stays where the user puts it until the site has jumped there;
+  // after three seconds without that it shows the real time again.
+  const letGo=()=>setTimeout(()=>{if(dragging){dragging=false;time();}},80);
+  function put(){
+   dragging=false;if(!shown())return;
+   chosen={position:Number(seek.value),at:performance.now()};
+   runClock();setTimeout(time,3100);
+  }
+  seek.addEventListener('pointerdown',()=>{dragging=true;});
+  seek.addEventListener('input',()=>{if(shown()){dragging=true;place(Number(seek.value));}});
+  for(const end of ['pointerup','pointercancel','mouseup','keyup','blur'])seek.addEventListener(end,letGo);
+  for(const done of ['change','DngSeekKey'])seek.addEventListener(done,put);
+  // The time moves here by itself, only while it can be seen.
+  function runClock(){
+   const run=shown()&&now.playing&&now.hasPosition&&!document.hidden;
+   if(run&&!timer)timer=setInterval(time,1000);
+   if(!run&&timer){clearInterval(timer);timer=0;}
+   time();
+  }
+  function picker(){
+   const key=JSON.stringify([now.source,now.sources]);
+   if(!open||now.sources.length<2){open=false;list.hidden=true;list.replaceChildren();listed='';}
+   else if(key!==listed){
+    listed=key;const focused=document.activeElement?.dataset?.dngMediaSource;list.replaceChildren();
+    for(const source of now.sources){
+     const li=document.createElement('li'),b=document.createElement('button');
+     b.type='button';b.className='np-source';b.dataset.dngMedia='select';b.dataset.dngMediaSource=source.source;b.setAttribute('aria-pressed',String(source.source===now.source));
+     const icon=document.createElement('span');icon.className='np-source-icon';
+     if(pngData(source.icon)){const image=document.createElement('img');image.alt='';image.src=source.icon;icon.append(image);}else icon.textContent=source.site?initial(source.site):'♫';
+     const words=document.createElement('span');words.className='np-source-text';
+     const title=document.createElement('span');title.className='np-source-title';title.dir='auto';title.textContent=source.title||source.site;
+     const note=document.createElement('span');note.className='np-source-state';note.textContent=(source.site?source.site+' · ':'')+(source.playing?card.dataset.playing:card.dataset.paused);
+     words.append(title,note);b.append(icon,words);li.append(b);list.append(li);
+     if(focused===source.source)b.focus();
+    }
+    list.hidden=false;
+   }
+   $('np-site').setAttribute('aria-expanded',String(open));
+  }
+  function update(){
+   card.hidden=!shown();
+   if(shown()){
+    const source=now.sources.find(s=>s.source===now.source);
+    card.dataset.source=now.source;
+    $('np-title').textContent=$('np-title').title=source.title||source.site;
+    $('np-artist').textContent=now.artist;$('np-artist').hidden=!now.artist;
+    $('np-site-name').textContent=source.site;
+    $('np-site').hidden=!source.site&&now.sources.length<2;$('np-site').disabled=now.sources.length<2;
+    const icon=$('np-site-icon');icon.hidden=!pngData(source.icon);if(!icon.hidden){if(icon.getAttribute('src')!==source.icon)icon.src=source.icon;}else icon.removeAttribute('src');
+    const play=$('np-play');play.dataset.dngMedia=now.playing?'pause':'play';play.classList.toggle('playing',now.playing);
+    play.title=now.playing?play.dataset.pause:play.dataset.play;play.setAttribute('aria-label',play.title);
+    for(const [id,can] of [['np-previous',now.canPrevious],['np-next',now.canNext]])$(id).disabled=!can;
+    $('np-progress').hidden=!now.hasPosition;seek.max=now.duration;seek.disabled=!now.canSeek;
+    canvas.hidden=!now.look;
+    picker();
+   }
+   runClock();
+   layout();
+   if(shown())tone();
+  }
+  // With nothing else in it the row of cards is not there either.
+  function layout(){
+   const cards=$('cards'),any=[...cards.children].some(c=>!c.hidden);
+   if(cards.hidden===any){cards.hidden=!any;fitCornerClock();}
+  }
+  // Dark text where the wallpaper behind the see-through card is light: looked
+  // at once for each wallpaper and place, in a tiny copy of it.
+  let toneKey='';
+  const luminance=(r,g,b)=>(0.2126*r+0.7152*g+0.0722*b)/255;
+  function tone(){
+   // Without a wallpaper the page has the theme's own colour.
+   if(document.body.matches('.plain,.background-hidden')){toneKey='';card.dataset.tone=document.documentElement.dataset.theme==='light'?'light':'dark';return;}
+   const style=document.body.style,image=style.backgroundImage,dim=state?.visual?.dim||0;
+   const r=card.getBoundingClientRect(),place=[r.left/innerWidth,r.top/innerHeight,r.width/innerWidth,r.height/innerHeight].map(n=>Math.round(n*16)/16);
+   const key=[image.length,image.slice(-80),style.backgroundColor,style.backgroundSize,dim,place].join('|');
+   if(key===toneKey)return;
+   toneKey=key;
+   const set=light=>{if(toneKey===key)card.dataset.tone=light*(1-dim/100)>0.6?'light':'dark';};
+   const url=/^url\("([^]*)"\)$/.exec(image);
+   if(!url){
+    const colours=[...(image+' '+style.backgroundColor).matchAll(/rgba?\((\d+), (\d+), (\d+)/g)].map(c=>luminance(+c[1],+c[2],+c[3]));
+    set(colours.length?colours.reduce((a,b)=>a+b)/colours.length:0);return;
+   }
+   const picture=new Image();
+   picture.onerror=()=>set(0);
+   picture.onload=()=>{
+    try{
+     const width=48,height=Math.max(8,Math.min(96,Math.round(width*innerHeight/innerWidth))),copy=document.createElement('canvas'),paint=copy.getContext('2d',{willReadFrequently:true});
+     copy.width=width;copy.height=height+1;
+     const scale=Math.max(width/picture.width,height/picture.height),w=picture.width*scale,h=picture.height*scale;
+     paint.drawImage(picture,(width-w)/2,(height-h)/2,w,h);
+     // A black line of our own: an engine that hands out made-up pixels is not believed.
+     paint.fillStyle='#000';paint.fillRect(0,height,width,1);
+     const mean=(x,y,w,h)=>{const d=paint.getImageData(x,y,w,h).data;let sum=0;for(let i=0;i<d.length;i+=4)sum+=luminance(d[i],d[i+1],d[i+2]);return sum/(d.length/4);};
+     if(mean(0,height,width,1)>0.05){set(0);return;}
+     const x=Math.min(width-1,Math.max(0,Math.floor(place[0]*width))),y=Math.min(height-1,Math.max(0,Math.floor(place[1]*height)));
+     set(mean(x,y,Math.max(1,Math.min(width-x,Math.round(place[2]*width))),Math.max(1,Math.min(height-y,Math.round(place[3]*height)))));
+    }catch(e){set(0);}
+   };
+   picture.src=url[1].replace(/\\(["\\])/g,'$1');
+  }
+  const strongest=(values,row,from,to)=>{let best=0;for(let i=row+from;i<row+to;++i)if(values[i]>best)best=values[i];return best/255;};
+  // The equalizer's four looks (AudioSpectrumWidget), on a clear ground.
+  function draw(){
+   frame=0;const values=newest,look=now?.look;newest=null;
+   if(!values||!look||!shown()||document.hidden)return;
+   const scale=window.devicePixelRatio||1,width=Math.round(canvas.clientWidth*scale),height=Math.round(canvas.clientHeight*scale);
+   if(width<20||height<12)return;
+   if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;}else pen.clearRect(0,0,width,height);
+   const time=performance.now();turn=(turn+Math.min(0.1,Math.max(0,(time-last)/1000))*0.1)%1;last=time;
+   const total=look.bars,gap=Math.max(1,Math.round(2*scale)),line=gap,style=look.style,rainbow=look.palette==='rainbow',least=gap+Math.max(2,Math.round(4*scale));
+   const level=(from,to)=>strongest(values,0,from,to),peak=(from,to)=>strongest(values,total,from,to);
+   if(!rainbow){
+    const colours=pen.createLinearGradient(0,height,0,0);
+    for(const [stop,colour] of look.stops)if(style==='turbine'){colours.addColorStop(0.5+stop/2,colour);colours.addColorStop(0.5-stop/2,colour);}else colours.addColorStop(stop,colour);
+    pen.fillStyle=colours;
+   }
+   const own=along=>{if(rainbow)pen.fillStyle='hsl('+360*((turn+along)%1)+',100%,57.5%)';};
+   const opposite=along=>{if(rainbow)pen.fillStyle='hsl('+360*((turn+along+0.5)%1)+',100%,80%)';};
+   const bar=(x,w,value,top,along)=>{
+    const h=Math.round(height*value);
+    if(h>0){own(along);pen.fillRect(x,height-h,w,h);}
+    if(top>0){opposite(along);pen.fillRect(x,Math.max(0,Math.round(height-height*top-1.5*line)),w,line);}
+   };
+   if(style==='center'){
+    const higher=total-look.bass,slot=Math.max(least,width/2/higher);let middle=Math.round(slot-gap);if((width-middle)%2)++middle;
+    const side=(width-middle)/2,count=Math.min(higher,Math.floor(side/slot));
+    bar(side,middle,level(0,look.bass),peak(0,look.bass),(look.bass-1)/total);
+    for(let i=0;i<count;++i){
+     const from=look.bass+Math.floor(i*higher/count),to=look.bass+Math.floor((i+1)*higher/count),value=level(from,to),top=peak(from,to);
+     const inner=Math.floor(i*side/count)+gap,outer=Math.floor((i+1)*side/count);
+     bar(side-outer,outer-inner,value,top,from/total);bar(side+middle+inner,outer-inner,value,top,from/total);
+    }
+    return;
+   }
+   const count=Math.min(total,Math.floor(width/least)),block=Math.max(3,Math.round(6*scale)),blocks=Math.floor(height/block),centre=Math.round(height/2),half=centre-line;
+   for(let i=0;i<count;++i){
+    const from=Math.floor(i*total/count),to=Math.floor((i+1)*total/count),along=i/count,value=level(from,to),top=peak(from,to);
+    const x=Math.floor(i*width/count),w=Math.floor((i+1)*width/count)-gap-x;
+    if(style==='led'){
+     const lit=Math.round(blocks*value);own(along);
+     pen.globalAlpha=0.1;pen.fillRect(x,height-blocks*block,w,(blocks-lit)*block);pen.globalAlpha=1;
+     if(lit>0)pen.fillRect(x,height-lit*block,w,lit*block);
+    }else if(style==='turbine'){
+     const h=Math.max(1,Math.round(half*value));own(along);pen.fillRect(x,centre-h,w,2*h);
+     if(top>0){const p=Math.max(h,Math.round(half*top));opposite(along);pen.fillRect(x,centre-p-line,w,line);pen.fillRect(x,centre+p,w,line);}
+    }else bar(x,w,value,top,along);
+   }
+   if(style==='led')for(let i=1;i<=blocks;++i)pen.clearRect(0,height-i*block,width,gap);
+  }
+  // No sound is read any more: the bars fade, and their picture is let go.
+  function rest(){
+   newest=null;cancelAnimationFrame(frame);frame=0;canvas.classList.add('np-rest');
+   clearTimeout(clearing);clearing=setTimeout(()=>{canvas.width=canvas.height=1;},400);
+  }
+  document.addEventListener('DngNewTabMedia',e=>{
+   const {kind,data}=e.detail;
+   if(kind==='bars'){
+    const text=atob(data);newest=new Uint8Array(text.length);for(let i=0;i<text.length;++i)newest[i]=text.charCodeAt(i);
+    if(clearing){clearTimeout(clearing);clearing=0;}
+    canvas.classList.remove('np-rest');
+    if(!frame)frame=requestAnimationFrame(draw);
+   }else if(kind==='rest')rest();
+   else if(kind==='art'){
+    if(now?.source!==data.source)return;
+    const image=$('np-cover');image.hidden=!data.image;if(data.image)image.src=data.image;else image.removeAttribute('src');
+   }else if(kind==='card'){
+    if(data?.source!==now?.source){const image=$('np-cover');image.hidden=true;image.removeAttribute('src');}
+    if(data?.source!==now?.source||data?.duration!==now?.duration){chosen=null;dragging=false;}
+    now=data;at=performance.now();if(chosen&&Math.abs(now.position-reached(chosen))<3)chosen=null;if(!now){open=false;rest();}
+    update();
+   }
+  });
+  document.addEventListener('visibilitychange',runClock);
+  let settled=0;window.addEventListener('resize',()=>{clearTimeout(settled);settled=setTimeout(()=>{if(shown())tone();},300);});
+  $('np-site').addEventListener('click',()=>{if(!now||now.sources.length<2)return;open=!open;picker();});
+  list.addEventListener('click',e=>{if(e.target.closest('button')){open=false;picker();$('np-site').focus();}});
+  card.addEventListener('keydown',e=>{if(e.key==='Escape'&&open){e.stopPropagation();open=false;picker();$('np-site').focus();}});
+  $('media-widget-settings').addEventListener('click',()=>{const box=$('media-widget-sliders');box.hidden=!box.hidden;$('media-widget-settings').setAttribute('aria-expanded',String(!box.hidden));});
+  function opacity(id,value){
+   $(id+'-value').textContent=value+'%';
+   card.style.setProperty(id==='media-card-opacity'?'--np-ground':'--np-bars',String(value/100));
+   if(id==='media-card-opacity')card.dataset.ground=value===0?'none':value<45?'thin':'solid';
+  }
+  for(const id of ['media-card-opacity','media-bars-opacity'])$(id).addEventListener('input',e=>opacity(id,Number(e.target.value)));
+  return {render(s){
+   const v=s.visual;allowed=s.mediaCard===true&&v.showMediaWidget;
+   $('media-widget-row').hidden=s.mediaCard!==true;if(s.mediaCard!==true)$('media-widget-sliders').hidden=true;
+   $('media-widget-toggle').checked=v.showMediaWidget;
+   for(const [id,key] of [['media-card-opacity','mediaCardOpacity'],['media-bars-opacity','mediaBarsOpacity']]){$(id).value=v[key];opacity(id,v[key]);}
+   if(!allowed&&now){now=null;open=false;rest();}
+   update();
+  }};
  }
  document.addEventListener('DngNewTabState',e=>render(e.detail));
  document.addEventListener('DngNewTabRestoreUi',e=>{

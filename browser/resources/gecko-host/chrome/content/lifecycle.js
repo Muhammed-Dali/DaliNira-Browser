@@ -166,17 +166,19 @@ const DngLifecycle = (() => {
     })().finally(() => { t.lifecycleWake = null; });
     return t.lifecycleWake;
   }
-  function canSleep(t, browser) {
+  // evenPlaying: the user put this tab to sleep, or allows it for playing tabs.
+  function canSleep(t, browser, evenPlaying) {
     const principal = browser.browsingContext?.currentWindowGlobal?.documentPrincipal;
     const media = browser.browsingContext?.mediaController;
     // An unfocused tiled pane may sleep too (its slot shows a click-to-wake surface).
     return !(DngTabs.isActive(t) && t.presented !== false) && !t.recovering && !t.lifecycleRestoring &&
-      !pageState(browser).loading && t.progress.phase === "stop" && !media?.isAudible && !media?.isPlaying &&
+      !pageState(browser).loading && t.progress.phase === "stop" &&
+      (evenPlaying || (!media?.isAudible && !media?.isPlaying)) &&
       !DngCore.hasPendingPermission(t) && principal?.isContentPrincipal &&
       (principal.schemeIs("http") || principal.schemeIs("https"));
   }
-  // Automatic sleep never shows a window: the page is asked as Firefox asks
-  // before it unloads a tab, and an objection keeps it. Gecko's own time limit
+  // The page is asked as Firefox asks before it unloads a tab. An objection
+  // keeps it; only for the user's own request a window then asks the user. Gecko's own time limit
   // would count silence as permission, so it is off and ours is used.
   async function permitsUnload(browser) {
     const wg = browser.browsingContext.currentWindowGlobal;
@@ -188,22 +190,27 @@ const DngLifecycle = (() => {
   }
   async function discard(t, msg) {
     if (!discardEnabled || typeof msg.manual !== "boolean" || typeof msg.discard !== "boolean" ||
-        (msg.discard && !msg.manual)) throw Error("invalid-argument");
+        (msg.discard && !msg.manual) || ("playing" in msg && typeof msg.playing !== "boolean")) throw Error("invalid-argument");
     if (t.lifecycleDiscarded) return;
+    const evenPlaying = msg.manual || msg.playing === true;
     // A frozen document must run before native unload/form/session-state work.
     await resume(t);
     const browser = t.browser, documentId = DngTabs.documentId(t);
-    if (t.lifecycleSerial !== msg.serial || documentId !== msg.documentId || !canSleep(t, browser) || t.lifecycleBusy || t.lifecycleWake)
+    if (t.lifecycleSerial !== msg.serial || documentId !== msg.documentId || !canSleep(t, browser, evenPlaying) || t.lifecycleBusy || t.lifecycleWake)
       throw Error("tab-busy");
     const epoch = t.lifecycleEpoch = (t.lifecycleEpoch || 0) + 1;
     const current = () => t.lifecycleSerial === msg.serial && t.lifecycleEpoch === epoch && DngTabs.tabs.get(t.id) === t &&
-      t.browser === browser && DngTabs.documentId(t) === documentId && canSleep(t, browser);
+      t.browser === browser && DngTabs.documentId(t) === documentId && canSleep(t, browser, evenPlaying);
     t.lifecycleBusy = true;
     try {
       if (browser.hasBeforeUnload) {
-        if (!msg.manual) await permitsUnload(browser);
-        else if (!msg.discard) throw Error("beforeunload-confirmation-required");
-        else if (!(await bounded(browser.asyncPermitUnload("unload"))).permitUnload) throw Error("unload-refused");
+        if (!msg.discard) {
+          try { await permitsUnload(browser); }
+          catch (e) {
+            if (!msg.manual || e.message === "stale-document") throw e;
+            throw Error("beforeunload-confirmation-required");
+          }
+        } else if (!(await bounded(browser.asyncPermitUnload("unload"))).permitUnload) throw Error("unload-refused");
         if (!current()) throw Error("stale-document");
       }
       const data = await bounded(DaliNiraSessionState.capture(browser));
@@ -213,6 +220,7 @@ const DngLifecycle = (() => {
       const forms = await bounded(DngPageOperations.command(t, { documentId, operation: "unsaved-input" }));
       if (!current() || typeof forms.value !== "boolean") throw Error("stale-document");
       if (!msg.manual && forms.value) throw Error("tab-busy");
+      if (forms.value && browser.hasBeforeUnload && !msg.discard) throw Error("beforeunload-confirmation-required");
       const bc = browser.browsingContext;
       const history = SessionHistory.collectFromParent(bc.currentURI.spec, true, bc.sessionHistory);
       if (!history.entries.length || !history.index) throw Error("tab-busy");

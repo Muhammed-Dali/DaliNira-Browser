@@ -53,6 +53,7 @@
 #include <QInputMethodEvent>
 #include <QInputMethodQueryEvent>
 #include <iterator>
+#include <utility>
 #include "gecko_wayland_frame.h"
 
 // wl_shm formats are little-endian words; QImage's ARGB32/RGB32 are native
@@ -312,6 +313,9 @@ GeckoWaylandPageWindow::GeckoWaylandPageWindow(
   // frame, which showed as uneven scrolling.
   dmabufPollTimer_.setTimerType(Qt::PreciseTimer);
   dmabufPollTimer_.setInterval(1);
+  glassCatchUpTimer_.setSingleShot(true);
+  glassCatchUpTimer_.setInterval(40);  // longer than the glass's reading interval
+  connect(&glassCatchUpTimer_, &QTimer::timeout, this, &GeckoWaylandPageWindow::scheduleRender);
   connect(&dmabufPollTimer_, &QTimer::timeout, this, &GeckoWaylandPageWindow::pollDmabufImport);
   applyScale();
 }
@@ -401,11 +405,13 @@ GeckoWaylandPageWindow::addNode(QWaylandSurface *surface, Node *parent) {
           ++t.geckoLate;  // within a running animation (longer gaps: idle)
       }
     }
+    const bool gateWasOpen = gateOpen_;
     captureCommit(nodeFor(surface));
     captureAppliedFromCache();
     if (!gateOpen_ && toplevel_ && surface == rootSurface())
       noteCommitWhileClosed();
     checkGate();
+    if (gateOpen_ != gateWasOpen) sceneDirty_ = true;
     scheduleCommitPresent();
   });
   connect(surface, &QWaylandSurface::surfaceDestroyed, this, [this, surface] {
@@ -919,11 +925,13 @@ void GeckoWaylandPageWindow::captureAppliedFromCache() {
 void GeckoWaylandPageWindow::captureCommit(Node *n) {
   if (!n || !n->surface || !n->view || !compositor_)
     return;
+  const bool wasDirty = std::exchange(sceneDirty_, true);  // given back where nothing changed
   // QtWaylandCompositor applied this commit at once, but the protocol caches
   // a synchronized sub-surface's commit until its parent is applied: keep
   // the owned copy and applied record of the previous state until then.
   if (n != root() && compositor_->appliedIndex_->commitCached(n->surface->resource())) {
     n->forceFullCopy = true;
+    sceneDirty_ = wasDirty;  // not applied yet
     return;
   }
   const auto previousApplied = n->applied;
@@ -938,6 +946,7 @@ void GeckoWaylandPageWindow::captureCommit(Node *n) {
   const bool advanced = n->view->advance();
   const QWaylandBufferRef ref = n->view->currentBuffer();
   if (!ref.hasBuffer()) {
+    if (n->content.isNull()) sceneDirty_ = wasDirty;  // it showed nothing before either
     setContent(n, QImage()); // a null attach unmaps the surface
     return;
   }
@@ -953,13 +962,13 @@ void GeckoWaylandPageWindow::captureCommit(Node *n) {
       // A commit that attached nothing and damaged nothing (Gecko's frame
       // callback / region commits) did not change the pixels: no new GPU copy
       // of the same dma-buf (r5: ~250 needless imports). The applied record and
-      // seal stay with the shown frame; the frame callback still gets a render.
+      // seal stay with the shown frame; the commit's present releases the callback.
       wl_resource *surfaceResource = n->surface->resource();
       if (n == gpuNode_ && dmabufImporter_ && !compositor_->appliedIndex_->lastApplyAttached(surfaceResource) &&
           !compositor_->appliedIndex_->lastApplyDamaged(surfaceResource)) {
         ++unchangedDmabufCommits_;
         n->applied = previousApplied;  // the shown frame's record is unchanged
-        scheduleRender();
+        sceneDirty_ = wasDirty;
         return;
       }
       compositor_->noteFrameCommit(GeckoWaylandCompositor::FrameKind::Dmabuf);
@@ -1053,6 +1062,7 @@ void GeckoWaylandPageWindow::captureCommit(Node *n) {
       dirty += mapped.intersected(bounds).toAlignedRect();
     }
   }
+  if (dirty.isEmpty() && n != gpuNode_) sceneDirty_ = wasDirty;
   // Outside a fence the coherent alias is unnecessary and would force an
   // unaccounted QImage detach on every damage update. While fenced, the
   // reservation above covers both old pixels and any newly detached copy.
@@ -1340,6 +1350,7 @@ void GeckoWaylandPageWindow::pollDmabufImport() {
   // presented.
   if (awaitingContentReady_ && certifyFenceFrom(r)) liftFence();
   freshContent_ = true;
+  sceneDirty_ = true;
   if (frameTiming_) {
     FrameTiming &t = *frameTiming_;
     t.shownSubmit = frame.submittedUs;
@@ -1946,6 +1957,7 @@ void GeckoWaylandPageWindow::sendConfigure(bool force) {
 void GeckoWaylandPageWindow::scheduleRender() {
   if (outerDisplayLost_) return;
   renderWanted_ = true;
+  sceneDirty_ = true;
   callbackOnlyRequest_ = false;
   if (isExposed()) {
     if (frameTiming_ && frameTiming_->lastRequest < 0) frameTiming_->lastRequest = frameTiming_->clock.nsecsElapsed() / 1000;
@@ -1975,6 +1987,18 @@ void GeckoWaylandPageWindow::presentCommitted() {
   if (!renderWanted_ || outerDisplayLost_) return;
   if (!immediatePresent_) {
     scheduleRender();
+    return;
+  }
+  // The commit changed nothing and the last present is still on its way to
+  // the screen: that present's UpdateRequest releases this commit's frame
+  // callbacks as well, at the outer display's pace. (With none outstanding
+  // the same frame is presented, for the reason given below.)
+  if (!sceneDirty_ && refreshPending_ && !awaitingContentReady_ && isExposed()) {
+    for (const auto &n : nodes_)
+      if (n->surface) n->surface->frameStarted();
+    callbacksOwed_ = true;
+    renderWanted_ = false;
+    ++emptyCommitsNotPresented_;
     return;
   }
   // The commit's pixels are still being copied and nothing newer is ready:
@@ -2040,6 +2064,7 @@ void GeckoWaylandPageWindow::render() {
   }
   renderWanted_ = false;
   freshContent_ = false;
+  sceneDirty_ = false;
   if (frameTiming_) {
     FrameTiming &t = *frameTiming_;
     ++t.renders;
@@ -2275,6 +2300,8 @@ void GeckoWaylandPageWindow::render() {
       invalidateContent(QStringLiteral("GL presentation failed: ") + why);
       return;
     }
+    if (gl_->backdropSampleMissed()) glassCatchUpTimer_.start();
+    else glassCatchUpTimer_.stop();
     // Test hooks (DALINIRA_WAYLAND_GL_READBACK=1): the presented pixels.
     if (!gl_->lastReadback().isNull()) frame = gl_->lastReadback();
 #endif
@@ -3189,6 +3216,7 @@ QJsonObject GeckoWaylandPageWindow::inspect() const {
   o.insert(QStringLiteral("resizeScaledFrames"), resizeScaledFrames_);
   o.insert(QStringLiteral("frameCallbackRounds"), frameCallbacksSent_);
   o.insert(QStringLiteral("commitPresents"), commitPresents_);
+  o.insert(QStringLiteral("emptyCommitsNotPresented"), emptyCommitsNotPresented_);
   o.insert(QStringLiteral("updateRequests"), updateRequests_);
   o.insert(QStringLiteral("immediatePresent"), immediatePresent_);
   o.insert(QStringLiteral("commits"), commits_);

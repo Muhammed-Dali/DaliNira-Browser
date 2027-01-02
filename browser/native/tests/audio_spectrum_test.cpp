@@ -514,12 +514,177 @@ void testSettingsAndControls() {
           "the rainbow runs from left to right (" + std::to_string(left) + ", " + std::to_string(right) + ")");
     toggle->click();
     check(!f.controller.spectrumShown(), "the switch turns the bars off");
-    choose(style, QStringLiteral("wave"));
+    choose(style, QStringLiteral("turbine"));
     choose(palette, QStringLiteral("orange"));
   }
   WebAudioEffectsController restarted;
-  check(!restarted.spectrumShown() && restarted.spectrumStyle() == QLatin1String("wave") &&
+  check(!restarted.spectrumShown() && restarted.spectrumStyle() == QLatin1String("turbine") &&
             restarted.spectrumPalette() == QLatin1String("orange"), "switch, style and colour survive a restart");
+}
+
+// The wave style is gone; whoever had chosen it gets the bars.
+void testRemovedStyle() {
+  const QString key = QStringLiteral("audioEffects/web/spectrum/style");
+  {
+    QSettings settings;
+    settings.setValue(key, QStringLiteral("wave"));
+  }
+  {
+    Fixture f;
+    check(f.controller.spectrumStyle() == QLatin1String("bars"), "a saved wave style becomes bars");
+    check(f.controller.spectrumPalette() == QLatin1String("orange"), "the saved colour stays");
+    Page p(f);
+    auto *bars = p.bars();
+    auto *style = p.page.findChild<QToolButton *>(QStringLiteral("audio-spectrum-style"));
+    if (!check(bars && style, "the page opens with a saved wave style")) return;
+    QStringList offered;
+    QStringList marked;
+    for (QAction *action : style->menu()->actions()) {
+      offered << action->data().toString();
+      if (action->isChecked()) marked << action->data().toString();
+    }
+    check(offered == WebAudioEffectsController::spectrumStyleIds() && !offered.contains(QStringLiteral("wave")),
+          "the menu no longer offers the wave");
+    check(marked == QStringList{QStringLiteral("bars")}, "the menu marks bars");
+    check(f.playUntil([&] { return bars->sliderLevel(17) > 0.6f; }), "the bars move");
+    const QImage fallback = bars->grab().toImage();
+    f.controller.setSpectrumStyle(QStringLiteral("wave"));
+    check(f.controller.spectrumStyle() == QLatin1String("bars") && bars->grab().toImage() == fallback,
+          "the wave can no longer be chosen");
+    f.controller.setSpectrumStyle(QStringLiteral("led"));
+  }
+  WebAudioEffectsController restarted;
+  check(restarted.spectrumStyle() == QLatin1String("led"), "a new choice replaces the saved wave");
+}
+
+// "Center": the strongest bass in one bar in the middle of the visible part,
+// higher frequencies outwards, the same on both sides. Read from the picture.
+void testCentreStyle() {
+  {
+    Fixture f;
+    f.controller.setSpectrumStyle(QStringLiteral("center"));
+    f.controller.setSpectrumPalette(QStringLiteral("white"));
+    for (const int width : {1901, 900}) {
+      Page p(f, width);
+      auto *bars = p.bars();
+      auto *scroll = p.page.findChild<QScrollArea *>(QStringLiteral("audio-effects-eq-scroll"));
+      if (!bars || !scroll) return void(check(false, "the page has bars"));
+      const std::string at = " at width " + std::to_string(width);
+      const auto listenTo = [&](double hz) {
+        QElapsedTimer clock;
+        clock.start();
+        while (clock.elapsed() < 600) {
+          f.play(hz);
+          settle(33);
+        }
+      };
+      struct Picture {
+        QImage image;
+        int left = 0;
+        int right = 0;             // the visible columns: [left, right)
+        std::vector<int> heights;  // lit rows from the bottom, per visible column
+        int highest() const { return *std::max_element(heights.begin(), heights.end()); }
+        // Mean height between two distances from the middle (0..1).
+        double mean(double from, double to) const {
+          const double half = double(heights.size()) / 2.0;
+          double sum = 0.0;
+          int count = 0;
+          for (std::size_t i = 0; i < heights.size(); ++i) {
+            const double away = std::abs(double(i) + 0.5 - half) / half;
+            if (away < from || away >= to || heights[i] == 0) continue;
+            sum += heights[i];
+            ++count;
+          }
+          return count ? sum / count : 0.0;
+        }
+      };
+      const auto look = [&] {
+        Picture picture;
+        picture.image = bars->grab().toImage();
+        const int viewportLeft = bars->mapFromGlobal(scroll->viewport()->mapToGlobal(QPoint())).x();
+        const QRect plot = bars->contentsRect().adjusted(3, 29, -3, -5);
+        picture.left = std::max(plot.left(), viewportLeft);
+        picture.right = std::min(plot.right() + 1, viewportLeft + scroll->viewport()->width());
+        for (int x = picture.left; x < picture.right; ++x) {
+          int height = 0;
+          while (height < plot.height() && picture.image.pixelColor(x, plot.bottom() - height).lightness() > 150)
+            ++height;
+          picture.heights.push_back(height);
+        }
+        return picture;
+      };
+      const auto mirrored = [](const Picture &picture) {
+        for (int y = 29; y < picture.image.height() - 5; ++y)
+          for (int x = picture.left; x < picture.right; ++x)
+            if (picture.image.pixel(x, y) != picture.image.pixel(picture.left + picture.right - 1 - x, y)) return false;
+        return true;
+      };
+      // The highest columns are one run, exactly in the middle.
+      const auto onlyMiddle = [](const Picture &picture) {
+        const int highest = picture.highest();
+        const auto first = std::find(picture.heights.begin(), picture.heights.end(), highest);
+        const auto last = std::find(picture.heights.rbegin(), picture.heights.rend(), highest).base();
+        return highest > 60 && last - first <= 8 && std::count(first, last, highest) == last - first &&
+               first - picture.heights.begin() == picture.heights.end() - last;
+      };
+
+      listenTo(60);
+      if (!check(bars->isDrawing(), "60 Hz moves the bars" + at)) return;
+      const Picture bass = look();
+      check(onlyMiddle(bass), "60 Hz: the single middle bar is the highest" + at + " (" +
+                                  std::to_string(bass.highest()) + " px)");
+      const double near = bass.mean(0.02, 0.15);
+      const double far = bass.mean(0.15, 0.5);
+      const double farthest = bass.mean(0.5, 1.0);
+      check(bass.highest() > near && near > far && far >= farthest,
+            "60 Hz: lower towards the sides" + at + " (" + std::to_string(near) + ", " + std::to_string(far) + ", " +
+                std::to_string(farthest) + ")");
+      check(mirrored(bass), "60 Hz: both sides are the same" + at);
+      if (width == 900) {
+        QScrollBar *sideways = scroll->horizontalScrollBar();
+        check(sideways->maximum() > 0, "the narrow page scrolls sideways");
+        for (const int value : {sideways->maximum() / 2, sideways->maximum()}) {
+          sideways->setValue(value);
+          listenTo(60);
+          const Picture scrolled = look();
+          check(onlyMiddle(scrolled) && mirrored(scrolled) && scrolled.left == bass.left &&
+                    scrolled.right == bass.right,
+                "scrolled to " + std::to_string(value) + ": the middle bar stays in the middle of what is visible");
+        }
+      }
+
+      // Deep bass alone also stands in the middle: no hollow there.
+      listenTo(30);
+      check(onlyMiddle(look()), "30 Hz: still the middle bar" + at);
+
+      // Joined levels keep their highest value, so no frequency is lost. From low to
+      // high: the automatic height follows a louder reading at once, a quieter one slowly.
+      for (const int hz : {100, 333, 1000, 3300, 7300, 18000}) {
+        listenTo(hz);
+        const Picture tone = look();
+        check(tone.highest() > 0.8 * (bars->contentsRect().height() - 34) && !onlyMiddle(tone),
+              std::to_string(hz) + " Hz has its own high bar" + at + " (" + std::to_string(tone.highest()) + " px)");
+      }
+
+      listenTo(14000);
+      const Picture treble = look();
+      const int highest = treble.highest();
+      const auto first = std::find(treble.heights.begin(), treble.heights.end(), highest) - treble.heights.begin();
+      const double away = 1.0 - 2.0 * double(first) / double(treble.heights.size());
+      check(highest > 60 && away > 0.8, "treble: the highest bars are near the ends" + at + " (" +
+                                            std::to_string(away) + ")");
+      check(treble.mean(0.0, 0.3) < 0.25 * highest, "treble: the middle stays low" + at);
+      check(mirrored(treble), "treble: both sides are the same" + at);
+
+      f.controller.setSpectrumPalette(QStringLiteral("rainbow"));
+      check(mirrored(look()), "the rainbow is the same on both sides" + at);
+      f.controller.setSpectrumPalette(QStringLiteral("white"));
+      p.page.hide();
+      check(stopped(bars), "out of sight everything stops" + at);
+    }
+  }
+  WebAudioEffectsController restarted;
+  check(restarted.spectrumStyle() == QLatin1String("center"), "the center style survives a restart");
 }
 
 // Pictures of every look with music-like sound, for a person to judge.
@@ -647,6 +812,8 @@ int main(int argc, char *argv[]) {
   testAlignment();
   testFits();
   testSettingsAndControls();
+  testRemovedStyle();
+  testCentreStyle();
   std::cout << (failures ? "FAILED: " : "all passed, failures: ") << failures << std::endl;
   return failures ? 1 : 0;
 }

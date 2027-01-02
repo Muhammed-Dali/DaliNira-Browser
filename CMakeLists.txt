@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(DaliNiraBrowser VERSION 9.1.7 LANGUAGES CXX)
+project(DaliNiraBrowser VERSION 9.1.8 LANGUAGES CXX)
 
 if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
   set(CMAKE_INSTALL_PREFIX "/usr" CACHE PATH "Default install prefix" FORCE)
@@ -236,6 +236,7 @@ set(CORE_SOURCES
   browser/native/core/egl_vendor_policy.cpp
   browser/native/core/swap_safety.cpp
   browser/native/core/page_process_groups.cpp
+  browser/native/core/power_saver.cpp
   browser/native/core/single_instance.cpp
   browser/native/core/web_app_installer.cpp
   browser/native/core/default_browser_integration.cpp
@@ -353,6 +354,7 @@ set(AUDIO_SOURCES
   browser/native/audio/web_audio_effects_controller.cpp
   browser/native/audio/audio_effects_page.cpp
   browser/native/audio/audio_spectrum_widget.cpp
+  browser/native/audio/live_spectrum.cpp
   browser/native/audio/spectrum_analyzer.cpp
   browser/native/audio/microphone_effects_controller.cpp
   browser/native/audio/pipewire_microphone_bridge.cpp
@@ -403,9 +405,12 @@ set(PULSE_SOURCES
 set(DOWNLOADS_SOURCES
   browser/native/downloads/media_download_service.cpp
   browser/native/downloads/media_download_page.cpp
-  browser/native/downloads/media_player_page.cpp
+  browser/native/downloads/media_player_tab.cpp
   browser/native/downloads/local_media_routing.cpp
+  browser/native/downloads/local_media_source.cpp
+  browser/native/downloads/local_media_playlist.cpp
   browser/native/downloads/local_media_delivery.cpp
+  browser/native/downloads/local_media_levels.cpp
   browser/native/downloads/local_media_player_page.cpp
   browser/native/downloads/general_download_manager.cpp
   browser/native/downloads/download_ui_model.cpp
@@ -498,6 +503,8 @@ add_compile_definitions(DALINIRA_BUILD_GECKO=1)
   set(GECKO_BACKEND_SOURCES
     browser/native/newtab/gecko_new_tab_controller.cpp
     browser/native/newtab/gecko_new_tab_controller.h
+    browser/native/newtab/new_tab_media_card.cpp
+    browser/native/newtab/new_tab_media_card.h
     browser/native/engine/gecko/gecko_backend.cpp
     browser/native/engine/gecko/gecko_backend.h
     browser/native/engine/gecko/gecko_engine_view.cpp
@@ -579,6 +586,8 @@ add_compile_definitions(DALINIRA_BUILD_GECKO=1)
     browser/native/engine/gecko/gecko_host_process.cpp
     browser/native/engine/gecko/gecko_host_process.h
     browser/native/engine/gecko/gecko_ipc_server.cpp
+    browser/native/media/media_card_sources.cpp
+    browser/native/media/media_card_sources.h
     browser/native/engine/gecko/gecko_ipc_server.h
     browser/native/engine/gecko/gecko_session.cpp
     browser/native/engine/gecko/gecko_session.h
@@ -1301,6 +1310,10 @@ set(DALINIRA_TEST_LANDLOCK ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/
   add_test(NAME browser-gecko-tab-use-unit
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_tab_use_test.mjs)
   set_tests_properties(browser-gecko-tab-use-unit PROPERTIES LABELS "gecko;unit" TIMEOUT 15)
+  # The media card's next and previous on YouTube: sites and buttons.
+  add_test(NAME browser-gecko-player-steps-unit
+    COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_player_steps_test.mjs)
+  set_tests_properties(browser-gecko-player-steps-unit PROPERTIES LABELS "gecko;unit" TIMEOUT 15)
   # Which page processes may be swapped out (sleeping tabs' memory to zram).
   add_test(NAME browser-gecko-page-swap
     COMMAND ${DALINIRA_TEST_LANDLOCK} ${NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/gecko_page_swap_test.mjs)
@@ -1406,6 +1419,7 @@ add_executable(dalinira-browser-web-audio-effects-test
   browser/native/eq/eq_favorites_box.cpp
   browser/native/eq/eq_used_preset.cpp
   browser/native/audio/audio_spectrum_widget.cpp
+  browser/native/audio/live_spectrum.cpp
   browser/native/audio/spectrum_analyzer.cpp
   browser/native/audio/microphone_effects_controller.cpp
   browser/native/audio/pipewire_microphone_bridge.cpp
@@ -1447,6 +1461,7 @@ add_executable(dalinira-browser-eq-preset-page-test
   browser/native/engine/engine_view.cpp
   browser/native/audio/audio_effects_page.cpp
   browser/native/audio/audio_spectrum_widget.cpp
+  browser/native/audio/live_spectrum.cpp
   browser/native/audio/spectrum_analyzer.cpp
   browser/native/eq/eq_preset_repository.cpp
   browser/native/eq/eq_preset_page.cpp
@@ -1496,6 +1511,7 @@ add_executable(dalinira-browser-audio-spectrum-test
   browser/native/eq/eq_favorites_box.cpp
   browser/native/eq/eq_used_preset.cpp
   browser/native/audio/audio_spectrum_widget.cpp
+  browser/native/audio/live_spectrum.cpp
   browser/native/audio/spectrum_analyzer.cpp
   browser/native/audio/microphone_effects_controller.cpp
   browser/native/audio/pipewire_microphone_bridge.cpp
@@ -2474,7 +2490,8 @@ set_tests_properties(browser-engine-settings-scope PROPERTIES TIMEOUT 30)
   target_compile_definitions(dalinira-browser-gecko-window-test PRIVATE
     DALINIRA_GECKO_HOST_APP_DIR="${DALINIRA_GECKO_HOST_APP_DIR}"
     DALINIRA_GECKO_FAKE_HOST="$<TARGET_FILE:dalinira-gecko-fake-host>"
-    DALINIRA_FILE_ISOLATION_MEDIA="${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/fixtures/media/vp9_opus_4s.webm")
+    DALINIRA_FILE_ISOLATION_MEDIA="${CMAKE_CURRENT_SOURCE_DIR}/browser/native/tests/fixtures/media/vp9_opus_4s.webm"
+    DALINIRA_NEW_TAB_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/browser/resources/gecko-host/chrome/content/newtab-presentation.js")
   add_dependencies(dalinira-browser-gecko-window-test dalinira-gecko-fake-host dalinira-browser-policy dalinira-web-output-dali)
   add_test(NAME browser-gecko-window COMMAND dalinira-browser-gecko-window-test)
   add_test(NAME browser-gecko-window-containers
@@ -2495,6 +2512,21 @@ set_tests_properties(browser-engine-settings-scope PROPERTIES TIMEOUT 30)
     COMMAND dalinira-browser-gecko-window-test --local-media-playback)
   set_tests_properties(browser-gecko-local-media-playback PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 150 SKIP_RETURN_CODE 77)
+  # The audio player's live bars in the real engine, inaudibly (skipped without a
+  # Gecko runtime, a sound server or ffmpeg).
+  add_test(NAME browser-gecko-player-bars
+    COMMAND dalinira-browser-gecko-window-test --player-bars)
+  set_tests_properties(browser-gecko-player-bars PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 240 SKIP_RETURN_CODE 77)
+  add_test(NAME browser-gecko-player-list
+    COMMAND dalinira-browser-gecko-window-test --player-list)
+  set_tests_properties(browser-gecko-player-list PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 300 SKIP_RETURN_CODE 77)
+  # The New Tab's media card with sites that really play, inaudibly.
+  add_test(NAME browser-gecko-media-card
+    COMMAND dalinira-browser-gecko-window-test --media-card)
+  set_tests_properties(browser-gecko-media-card PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen" LABELS "gecko" TIMEOUT 240 SKIP_RETURN_CODE 77)
   # The real engine measures the New Tab's customization panel (skipped without
   # a Gecko runtime; needs no host test hooks).
   add_test(NAME browser-gecko-newtab-customize-layout
@@ -3269,6 +3301,7 @@ add_executable(dalinira-browser-adaptive-audio-dsp-test
   browser/native/eq/eq_favorites_box.cpp
   browser/native/eq/eq_used_preset.cpp
   browser/native/audio/audio_spectrum_widget.cpp
+  browser/native/audio/live_spectrum.cpp
   browser/native/audio/spectrum_analyzer.cpp
   browser/native/desktop_tabs/tab_manager.cpp
   browser/native/desktop_tabs/tab_usage_tracker.cpp
@@ -3943,10 +3976,10 @@ if(NOT DALINIRA_GECKO_TEST_HOOKS)
     browser-gecko-focus-handoff browser-gecko-startup-cancellation-sealed browser-gecko-startup-x11-fixture-sealed
     browser-gecko-navigation-confirmation-unit browser-gecko-audio-boundary-unit browser-gecko-host-package-no-test-hooks
     browser-gecko-password-policy-unit browser-gecko-password-boundary-unit browser-gecko-login-capture-unit
-    browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-media-rules-unit browser-gecko-tab-use-unit browser-gecko-page-swap browser-gecko-page-swap-protocol browser-gecko-letterbox-unit browser-gecko-tab-url-unit browser-gecko-containers-unit browser-gecko-tiling-unit browser-gecko-blocker-gate-unit browser-gecko-tiling-protocol browser-gecko-late-shutdown browser-gecko-sleeping-tab-switch browser-gecko-automatic-sleep browser-gecko-print-request-protocol browser-gecko-window-print-request browser-gecko-window-close-after-page-gone browser-gecko-window-tiling browser-gecko-window-tiling-ui browser-gecko-host-prefs-unit browser-gecko-pdf-viewer-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
+    browser-gecko-extension-store-unit browser-gecko-release-gate-unit browser-gecko-media-rules-unit browser-gecko-tab-use-unit browser-gecko-player-steps-unit browser-gecko-page-swap browser-gecko-page-swap-protocol browser-gecko-letterbox-unit browser-gecko-tab-url-unit browser-gecko-containers-unit browser-gecko-tiling-unit browser-gecko-blocker-gate-unit browser-gecko-tiling-protocol browser-gecko-late-shutdown browser-gecko-sleeping-tab-switch browser-gecko-automatic-sleep browser-gecko-print-request-protocol browser-gecko-window-print-request browser-gecko-window-close-after-page-gone browser-gecko-window-tiling browser-gecko-window-tiling-ui browser-gecko-host-prefs-unit browser-gecko-pdf-viewer-unit browser-gecko-privacy-data-unit browser-gecko-webapp-unit
     browser-gecko-runtime-extraction-unit browser-gecko-low-memory-unit browser-gecko-page-thumbnail-unit browser-gecko-unsaved-input-unit
     browser-gecko-window browser-gecko-web-app-management browser-gecko-web-app-prompt browser-gecko-web-app-identity-protocol
-    browser-gecko-web-app-navigation browser-gecko-web-app-navigation-protocol browser-gecko-containers-protocol browser-gecko-window-containers browser-gecko-window-link-clicks browser-gecko-window-media-player browser-gecko-window-simple-notes browser-gecko-local-media-playback browser-gecko-newtab-customize-layout browser-gecko-window-workspaces browser-gecko-window-workspaces-grid browser-gecko-window-workspaces-screenshots
+    browser-gecko-web-app-navigation browser-gecko-web-app-navigation-protocol browser-gecko-containers-protocol browser-gecko-window-containers browser-gecko-window-link-clicks browser-gecko-window-media-player browser-gecko-window-simple-notes browser-gecko-local-media-playback browser-gecko-player-bars browser-gecko-player-list browser-gecko-media-card browser-gecko-newtab-customize-layout browser-gecko-window-workspaces browser-gecko-window-workspaces-grid browser-gecko-window-workspaces-screenshots
     browser-gecko-settings-offscreen-check browser-gecko-developer-picker-harness-selftest
     browser-tor-jailed-gecko-session browser-tor-wayland-compositor)
   set(DALINIRA_GECKO_DISABLED_TESTS 0)
@@ -3974,7 +4007,7 @@ set(DALINIRA_PROXY_POLICY_CLIENTS
   browser/native/downloads/local_media_player_page.cpp
   browser/native/downloads/yt_dlp_update_manager.cpp
   browser/native/downloads/media_download_page.cpp
-  browser/native/downloads/media_player_page.cpp
+  browser/native/downloads/media_player_tab.cpp
   browser/native/downloads/media_download_service.cpp
   browser/native/downloads/general_download_manager.cpp
   browser/native/pulse/song_recognition_service.cpp

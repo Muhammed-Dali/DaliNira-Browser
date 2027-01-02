@@ -13,7 +13,12 @@ namespace dalinira {
 // Gives every Gecko page process its own cgroup inside a systemd scope that
 // belongs to DaliNira, so that the memory of one page can be moved to swap
 // (cgroup v2 memory.reclaim). DaliNira, the Gecko host and everything else they
-// start live in <root>/main; a page process lives in <root>/page-<pid>.
+// start live in <root>/app-dalinira-main.scope; a page process lives in
+// <root>/app-dalinira-page<pid>.scope. Only the scope itself is a systemd unit.
+// The groups are named like one because KDE's System Monitor looks only at
+// groups named so, reads the application from the name and adds up the groups
+// of one application. No dash before the number: in app-dalinira-page-1.scope
+// it would read an application called "page".
 //
 // Threads: create, adopt and the destructor belong to the main thread; contains
 // to any. reclaimChunk, movableBytes and forget belong to one worker thread.
@@ -51,7 +56,7 @@ class PageProcessGroups {
   PageProcessGroups(const PageProcessGroups &) = delete;
   PageProcessGroups &operator=(const PageProcessGroups &) = delete;
 
-  // Only a process that is in <root>/main can be adopted, and never DaliNira
+  // Only a process that is in the main group can be adopted, and never DaliNira
   // itself, whose memory holds the password vault. Looks at this process's group
   // only and never removes one: after false an empty group may be left for
   // forget().

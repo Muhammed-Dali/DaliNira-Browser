@@ -596,7 +596,7 @@ const DngCore = (() => {
   function negotiate(features) {
     enabled = Array.isArray(features) && features.includes(FEATURE);
   }
-  // Every 200 ms per tab: zoom survives a replaced browsing context; a
+  // With each state check of the tab (tabs.js, pollDue): zoom survives a replaced browsing context; a
   // permission request of a document that is gone is denied.
   function poll(t) {
     applyZoom(t);

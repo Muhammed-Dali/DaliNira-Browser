@@ -175,6 +175,9 @@ const DngBlockerWait = (() => {
         DngTabs.documentId(tab) === tab.blockerWait;
       // An empty tab stays covered until its page arrives.
       if (!live || (over && (!cover.blank || now - cover.released >= COVER_AFTER_MS))) {
+        // An endless animation outlives its element: the window would be
+        // composited at every refresh from then on.
+        for (const animation of cover.surface.getAnimations({ subtree: true })) animation.cancel();
         cover.surface.remove();
         covers.delete(tab);
         report(tab, null);

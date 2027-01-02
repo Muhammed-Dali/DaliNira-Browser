@@ -28,6 +28,7 @@ class LiveGlass : public QObject {
   // pixels under it and the global area they show (null: none).
   using Source = std::function<QImage(const QRect &globalRect, QRect *sampleGlobalRect)>;
   static constexpr int kPollIntervalMs = 33;
+  static constexpr int kPowerSavingPollIntervalMs = 200;
 
   explicit LiveGlass(QWidget *target);
   void setSource(Source source);

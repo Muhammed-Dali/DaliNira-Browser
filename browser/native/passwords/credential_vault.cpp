@@ -149,8 +149,15 @@ CredentialVault::CredentialVault(const QString &dataDirectory, QObject *parent, 
   autoLockTimeoutMs_ = storedAutoLockTimeoutMs(configured, autoLockTimeoutMs_);
   // 5 s granularity so short timeouts (30 s / 60 s) lock promptly.
   idleTimer_ = new QTimer(this); idleTimer_->setInterval(5000);
-  connect(idleTimer_, &QTimer::timeout, this, [this] { if (!isLocked() && QDateTime::currentMSecsSinceEpoch() - lastActivityMs_ >= autoLockTimeoutMs_) lock(); });
-  idleTimer_->start();
+  // It runs only while the vault is open. touch() starts it: an open vault
+  // always had one, or the next tick would lock it at once.
+  connect(idleTimer_, &QTimer::timeout, this, [this] {
+    if (!isLocked() && QDateTime::currentMSecsSinceEpoch() - lastActivityMs_ >= autoLockTimeoutMs_) lock();
+    if (!isLocked()) return;
+    idleTimer_->stop();
+    idleTimerArmed_ = false;
+    if (!isLocked()) armIdleTimer();  // opened by another thread meanwhile
+  });
   loadSecurityState();
   loadOriginIndex();
 }
@@ -609,7 +616,11 @@ bool CredentialVault::setAutoLockTimeoutMs(int timeoutMs) {
 QString CredentialVault::lastError() const { QMutexLocker locker(&mutex_); return lastError_; }
 bool CredentialVault::setError(const QString &error) const { QMutexLocker locker(&mutex_); lastError_ = error; return false; }
 void CredentialVault::secureClear(QByteArray *value) const { if (!value) return; std::fill(value->begin(), value->end(), '\0'); value->clear(); }
-void CredentialVault::touch() const { lastActivityMs_ = QDateTime::currentMSecsSinceEpoch(); }
+void CredentialVault::touch() const { lastActivityMs_ = QDateTime::currentMSecsSinceEpoch(); armIdleTimer(); }
+// From any thread: the timer lives in the vault's own.
+void CredentialVault::armIdleTimer() const {
+  if (idleTimer_ && !idleTimerArmed_.exchange(true)) QMetaObject::invokeMethod(idleTimer_, qOverload<>(&QTimer::start), Qt::QueuedConnection);
+}
 
 bool CredentialVault::create(const QString &masterPassword) {
   QMutexLocker locker(&mutex_);

@@ -169,6 +169,11 @@ class TabPerformanceManager : public QObject {
   // overridden (setBackgroundFreezeDelayMs; setPolicyMode clears it).
   int64_t backgroundFreezeDelayMs() const;
   void setBackgroundFreezeDelayMs(int64_t delayMs);
+  // While DaliNira saves power, background tabs enter light sleep after a
+  // minute at the latest: their scripts stop, and waking needs no reload.
+  // Full sleep keeps its own time.
+  static constexpr int64_t kPowerSavingFreezeMs = 60 * 1000;
+  void setPowerSaving(bool saving);
   // When automatic full sleep may happen: the timeout (Aggressive, or under
   // memory pressure) or the long-inactivity threshold (Balanced).
   int64_t fullSleepDelayMs() const;
@@ -388,6 +393,7 @@ class TabPerformanceManager : public QObject {
   PerformancePolicyMode policyMode_ = PerformancePolicyMode::Balanced;
   bool discardEnabled_ = true;
   int64_t sleepAfterMs_ = 0;
+  bool powerSaving_ = false;
   bool sleepMediaTabs_ = false;
 
   QTimer *deadlineTimer_ = nullptr;

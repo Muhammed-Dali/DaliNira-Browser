@@ -330,6 +330,10 @@ The complete list, with the features you have to turn on yourself, is in
   effect after a restart. The tab in use, private windows, Tor tabs, tabs that
   play audio or video, and calls are left out. Off by default
   (**Settings → Performance → Sleep timing**).
+- **Battery saver:** off, on battery or always. Background tabs sleep earlier,
+  moving decorations are drawn less often, and sites send video that the
+  graphics card can decode. Off by default
+  (**Settings → Performance → Power and battery**).
 
 ### Downloads, media and audio
 
@@ -337,7 +341,7 @@ The complete list, with the features you have to turn on yourself, is in
   media analysis and downloads for supported sites (`dalinira://downloads`).
   Media downloads use `yt-dlp` and `ffmpeg` when they are installed.
 - **Media Player** (main menu): plays music and videos from your computer and
-  your downloads. Some formats, such as AVI and WMA, need `ffmpeg` to be
+  your downloads, with a playlist and optional spectrum bars. Some formats, such as AVI and WMA, need `ffmpeg` to be
   installed.
 - **Audio effects** (`dalinira://audio-effects`):
   - **Effects:**

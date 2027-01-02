@@ -96,8 +96,11 @@ class EngineView : public QWidget {
   // true means accepted; only completion confirms that the state was reached.
   // Existing engines complete within this call. Native IPC engines override it.
   // Only an explicit user request may ask about beforeunload during discard.
-  virtual bool requestLifecycleState(TabLifecycleState state, std::function<void(bool)> done, bool userInitiated = false) {
+  // evenPlaying: an automatic discard may also stop sound or video.
+  virtual bool requestLifecycleState(TabLifecycleState state, std::function<void(bool)> done, bool userInitiated = false,
+                             bool evenPlaying = false) {
     Q_UNUSED(userInitiated);
+    Q_UNUSED(evenPlaying);
     const bool reached = setLifecycleState(state);
     done(reached);
     return reached;

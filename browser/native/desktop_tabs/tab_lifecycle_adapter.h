@@ -29,8 +29,10 @@ class TabLifecycleAdapter : public QObject {
   // without its own recommendation only objects while the page is on screen.
   virtual TabLifecycleState recommendedState() const = 0;
   virtual bool setLifecycleState(TabLifecycleState state) = 0;
-  virtual bool requestLifecycleState(TabLifecycleState state, std::function<void(bool)> done, bool userInitiated = false) {
+  virtual bool requestLifecycleState(TabLifecycleState state, std::function<void(bool)> done, bool userInitiated = false,
+                             bool evenPlaying = false) {
     Q_UNUSED(userInitiated);
+    Q_UNUSED(evenPlaying);
     const bool reached = setLifecycleState(state);
     done(reached);
     return reached;

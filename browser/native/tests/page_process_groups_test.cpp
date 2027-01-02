@@ -4,6 +4,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 
 #include <unistd.h>
@@ -59,8 +60,8 @@ class FakeTree {
   QString mount() const { return dir_.path(); }
   QString unit() const { return QStringLiteral("app-dalinira-%1.scope").arg(::getpid()); }
   QString root() const { return mount() + "/app.slice/" + unit(); }
-  QString main() const { return root() + "/main"; }
-  QString page(qint64 pid) const { return root() + "/page-" + QString::number(pid); }
+  QString main() const { return root() + "/app-dalinira-main.scope"; }
+  QString page(qint64 pid) const { return root() + QStringLiteral("/app-dalinira-page%1.scope").arg(pid); }
 
   QList<qint64> procs(const QString &group) const {
     QList<qint64> pids;
@@ -233,12 +234,12 @@ void createFailures() {
     QDir(tree.root()).removeRecursively();
     system.startScope = [](const QString &, QString *) { return true; };
   });
-  failingStep("main is not a group", [](FakeTree &tree, System &) { put(tree.root() + "/main", {}); });
-  failingStep("move to main refused", [](FakeTree &tree, System &) { failOn(tree, "/main/cgroup.procs", EACCES); });
+  failingStep("main is not a group", [](FakeTree &tree, System &) { put(tree.main(), {}); });
+  failingStep("move to main refused", [](FakeTree &tree, System &) { failOn(tree, "/app-dalinira-main.scope/cgroup.procs", EACCES); });
   failingStep("processes keep appearing in the root", [](FakeTree &tree, System &) {
     tree.fail = [&tree](const QString &path, const QByteArray &) {
-      if (path.endsWith("/main/cgroup.procs")) tree.putProcs(tree.root(), {::getpid(), kHost});
-      return path.endsWith("/main/cgroup.procs") ? ESRCH : 0;
+      if (path.endsWith("/app-dalinira-main.scope/cgroup.procs")) tree.putProcs(tree.root(), {::getpid(), kHost});
+      return path.endsWith("/app-dalinira-main.scope/cgroup.procs") ? ESRCH : 0;
     };
   });
   failingStep("subtree_control not writable", [](FakeTree &tree, System &) { failOn(tree, "+memory", EACCES); });
@@ -359,7 +360,7 @@ void reclaimCases() {
   check("reclaim: not adopted", groups.reclaimChunk(kPage, kChunk) == Chunk::Gone && tree.reclaims.isEmpty());
   groups.adopt(kPage);
   check("reclaim", groups.reclaimChunk(kPage, kChunk) == Chunk::Reclaimed);
-  check("reclaim: exact request", tree.reclaims == QList<QByteArray>{"page-4242: 33554432 swappiness=max"});
+  check("reclaim: exact request", tree.reclaims == QList<QByteArray>{"app-dalinira-page4242.scope: 33554432 swappiness=max"});
   check("reclaim: nothing asked", groups.reclaimChunk(kPage, 0) == Chunk::Exhausted &&
                                       groups.reclaimChunk(kPage, -1) == Chunk::Exhausted && tree.reclaims.size() == 1);
 
@@ -403,10 +404,39 @@ void movableCases() {
   check("movable: not told", ready.groups->movableBytes(kPage) == -1);
 }
 
+// KDE's System Monitor (libksysguard, cgroup.cpp): the application a group
+// belongs to. Only groups named .scope, .service or .slice are looked at.
+QString kdeApplication(const QString &group) {
+  static const QRegularExpression rule(QStringLiteral(
+      "(apps|app|flatpak|dbus)-(?:[^-]*-)?([^-]+(?=-.*\\.scope)|[^@]+(?=(?:@.*)?\\.service|.slice))"));
+  return rule.match(group.section('/', -1)).captured(2);
+}
+
+void systemMonitorNames() {
+  check("names: KDE's rule", kdeApplication("app-org.kde.konsole-12.scope") == "org.kde.konsole" &&
+                                 kdeApplication("app-dalinira-page-123.scope") == "page" && kdeApplication("main").isEmpty());
+  Ready ready;
+  FakeTree &tree = ready.tree;
+  check("names: adopt", ready.groups->adopt(kPage) && ready.groups->adopt(kHost));
+  // What is really there, not what the helpers of this test expect.
+  const auto groups = QDir(tree.root()).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+  check("names: main and two pages", groups.size() == 3);
+  for (const QString &group : groups)
+    check("names: each belongs to DaliNira", group.endsWith(".scope") && kdeApplication(group) == "dalinira");
+  check("names: so does the scope itself", kdeApplication(tree.root()) == "dalinira");
+
+  // Empty page groups go; the main group is none of them, even when empty.
+  tree.end(tree.page(kPage), kPage);
+  tree.end(tree.page(kHost), kHost);
+  check("names: forget leaves main", ready.groups->forget(kPage) && ready.groups->forget(kHost) &&
+                                         QDir(tree.root()).entryList(QDir::Dirs | QDir::NoDotAndDotDot) ==
+                                             QStringList{"app-dalinira-main.scope"});
+}
+
 // The real writer, on plain files.
 void defaultWriter() {
   QTemporaryDir dir;
-  const QString page = dir.path() + "/page-4242";
+  const QString page = dir.path() + "/app-dalinira-page4242.scope";
   QDir().mkpath(page);
   put(page + "/cgroup.procs", "4242\n");
   PageProcessGroups groups(dir.path());
@@ -463,6 +493,7 @@ int main() {
   adoptFailures();
   reclaimCases();
   movableCases();
+  systemMonitorNames();
   defaultWriter();
   workerThread();
   if (failures) std::fprintf(stderr, "%d check(s) failed\n", failures);

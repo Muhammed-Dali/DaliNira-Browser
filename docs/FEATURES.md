@@ -43,6 +43,7 @@ these features are still off. Turn on the ones you want:
 | Notes | Off | **Settings → Features → Notes** |
 | Tab archive | Off | **Settings → Performance → Tab archive → Archive unused tabs** |
 | Compress the memory of sleeping tabs | Off | **Settings → Performance → Sleep timing** (needs zram; takes effect after a restart) |
+| Battery saver | Off | **Settings → Performance → Power and battery** |
 | Tab preview images | Off | **Settings → Features → Tab preview images**, or **Settings → Performance** |
 | Translucent side panel | Off | **Settings → Appearance → Translucent side panel** (side layouts) |
 | Icons while the side panel is hidden | Off | **Settings → Appearance → Show icons while hidden (narrow strip)** (needs **Auto-hide side tabs**) |
@@ -131,6 +132,16 @@ the first start.
   Firefox themes.
 - **New Tab page** with a search box, shortcuts, an analog clock and built-in
   or custom wallpapers.
+- **Media card on New Tab** (off by default; **Customize → Cards**): what plays
+  in your tabs, with cover, title, a progress bar to drag, and buttons for
+  previous, play or pause and next. Previous and next are dimmed where a site
+  offers none; on YouTube and YouTube Music they do what the player's own two
+  buttons do. Social networks (TikTok, Instagram, Facebook, X, Reddit and the
+  like) are left out. Click the title to go to the tab, or the site name to
+  choose between several sources. With sound effects on, the live spectrum bars
+  play above it. The gear next to the card's switch has sliders for the card's
+  background and the bars. The card is hidden while nothing plays; private
+  windows and Tor tabs have none and never appear in one.
 - **Keyboard shortcuts:** every shortcut can be changed under **Settings →
   Keyboard Shortcuts**, with conflict detection and reset.
 
@@ -203,8 +214,10 @@ Open the Sound effects page from the toolbar or at `dalinira://audio-effects`.
   favorites can also be chosen on the equalizer page.
 - **Live spectrum bars** above the equalizer sliders show the sound after the
   effects. The small buttons at the top right switch them on or off and choose
-  the style (bars, LED, wave, turbine) and the colour. They need the native PipeWire
-  connection and stop completely while the equalizer is not on screen.
+  the style (bars, LED, turbine, center bass) and the colour. They need the
+  native PipeWire connection and stop completely while the equalizer is not on
+  screen. **Center bass** puts the strongest bass in one bar in the middle and
+  higher frequencies outwards on both sides.
 - A compressor, a limiter and automatic gain; a bass enhancer, an exciter and
   reverb; crossfeed; dialogue clarity, levelling and night mode.
 - **Spatial audio:** headphones (speakers in front), wide speakers, or 8D /
@@ -285,10 +298,16 @@ anonymity protections.
   Settings and Permissions → PDF documents**.
 - **Printing** and **Save as PDF** for any page (**Ctrl+P**).
 - **Media Player** (main menu): music and videos from your computer or your
-  downloads. Choose a file or drop it on the page. Common formats play
+  downloads, in one tab. **Open** adds several files or a folder; you can also
+  drop them on the page. The see-through list at the top right plays an entry
+  with a click and goes on by itself; ✕ removes an entry from the list, never
+  the file. The list (up to 500 files) ends with its tab. Common formats play
   directly; others (AVI, WMV, FLV, MPEG, TS, WMA, AIFF and more) are converted
   by `ffmpeg` while they play, if it is installed. Nothing is remembered about
-  the files, and DaliNira never becomes the system's default player.
+  the files, and DaliNira never becomes the system's default player. Songs can
+  show live bars that mirror those above the equalizer, in the colour chosen
+  there; they are off until you switch them on with the bars button, which also
+  chooses the style.
 - **Notes** (main menu, off by default): a small panel beside the page with
   plain-text notes, for **This site** or **General**. Notes save themselves, can
   be searched, deleted (with undo) and exported as a text file. They stay on this
@@ -307,7 +326,9 @@ anonymity protections.
   eases the processor, full sleep frees the memory. Each has its own time in
   **Settings → Performance → Sleep timing**. Tabs with
   unsaved form input are never put to sleep automatically. Sites you add to the
-  never-sleep list stay awake.
+  never-sleep list stay awake, and so do tabs that play audio or video unless
+  you allow it there. **Sleep this tab** in a tab's menu works on any of them,
+  also while it plays.
 - **Compress the memory of sleeping tabs** (off by default, **Settings →
   Performance → Sleep timing**): tabs in light sleep use less RAM and come back
   without reloading. It needs zram (swap in RAM), takes effect after a restart
@@ -317,6 +338,11 @@ anonymity protections.
   nothing is moved and the browser works as before.
 - At startup only the tab you were on loads; the other tabs load when you open
   them.
+- **Battery saver** (**Settings → Performance → Power and battery**): off, on
+  battery or always. Background tabs enter light sleep after one minute at the
+  latest, the spectrum bars and the live glass are drawn less often, and sites
+  send video that the graphics card can decode instead of AV1 if the card
+  cannot decode AV1. Off by default.
 - **Settings → Performance** shows how much memory DaliNira is using.
 - **Native Wayland** with GPU drawing (Intel and AMD through Mesa) when it is
   available, and an X11 fallback.

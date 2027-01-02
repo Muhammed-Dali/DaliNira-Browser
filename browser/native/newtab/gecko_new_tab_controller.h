@@ -13,6 +13,7 @@ class BrowserProfileService;
 namespace dalinira::engine {
 class GeckoEngineView;
 }
+class NewTabMediaCard;
 class GeckoNewTabController final : public QObject {
   Q_OBJECT
 public:
@@ -49,6 +50,8 @@ private:
   void action(const QJsonObject &event);
   bool active() const;
   bool suggestionsAllowed() const;
+  // Never in private windows and Tor tabs.
+  bool mediaCardAllowed() const;
   bool suggestionsEnabled() const;
   // A bounded PNG data URL of the page's icon from DaliNira's shared favicon
   // cache (or a packaged preset), re-encoded here; empty when there is none.
@@ -64,6 +67,7 @@ private:
   QPointer<dalinira::engine::GeckoEngineView> view_;
   QPointer<BrowserWindow> window_;
   QPointer<BrowserProfileService> profile_;
+  NewTabMediaCard *mediaCard_;
   QJsonObject state_;
   QHash<QString, QUrl> items_;
   QHash<QString, QString> itemNames_;

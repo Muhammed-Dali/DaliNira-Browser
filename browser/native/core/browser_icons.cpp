@@ -269,70 +269,26 @@ QIcon BrowserIcons::forwardIcon() {
 
 QIcon BrowserIcons::reloadIcon() {
   return themedIcon(QStringLiteral("reload"), [](int size, const QColor &color) {
-    const qreal S = size;
-    const qreal stroke = std::max(1.5, S * (2.0 / 24.0));
+    const qreal unit = size / 24.0;
     QPixmap pm(size, size);
     pm.fill(Qt::transparent);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
 
-    const qreal cx = S * 0.5;
-    const qreal cy = S * 0.5;
-    const qreal r  = S * 0.29;
-    const QRectF bounds(cx - r, cy - r, 2 * r, 2 * r);
-
-    // --- Arc ---
-    // Qt drawArc: 0° = 3 o'clock, angles increase CCW, negative span = CW sweep.
-    // Start at 90° (12 o'clock), sweep 295° clockwise → ends at ~10-11 o'clock.
-    // The gap (≈65°) sits at the top of the circle where the arrowhead will be.
+    // An open circle, clockwise from the lower right to the upper right...
     QPen pen(color);
-    pen.setWidthF(stroke);
-    pen.setCapStyle(Qt::RoundCap);
-    pen.setJoinStyle(Qt::RoundJoin);
+    pen.setWidthF(std::max(1.5, 2.0 * unit));
+    pen.setCapStyle(Qt::FlatCap);
     p.setPen(pen);
-    p.setBrush(Qt::NoBrush);
-    p.drawArc(bounds, 90 * 16, -295 * 16);
+    p.drawArc(QRectF(5 * unit, 5 * unit, 14 * unit, 14 * unit), -17 * 16, -302 * 16);
 
-    // --- Arrowhead ---
-    // Position: arc START = 90° in Qt = 12 o'clock = (cx, cy - r)
-    // CW tangent formula at Qt angle θ (derived from d/dθ of circle pos, negated):
-    //   t = (sin(θ), cos(θ))  in screen coords (Y-down)
-    // Verified:  θ=90°  → (1,  0) = rightward  ✓ (CW at 12 o'clock)
-    //            θ=0°   → (0,  1) = downward    ✓ (CW at  3 o'clock)
-    //            θ=270° → (-1, 0) = leftward    ✓ (CW at  6 o'clock)
-    //            θ=180° → (0, -1) = upward      ✓ (CW at  9 o'clock)
-    const qreal arrowRad = 90.0 * M_PI / 180.0;  // 12 o'clock
-
-    const qreal tipX = cx + r * std::cos(arrowRad);       // = cx
-    const qreal tipY = cy - r * std::sin(arrowRad);       // = cy - r  (top)
-
-    // CW tangent: (sin θ, cos θ) in screen coords
-    const qreal tx = std::sin(arrowRad);   //  1.0  (rightward)
-    const qreal ty = std::cos(arrowRad);   //  0.0
-
-    // Inward normal (toward center, perpendicular to tangent, rotated 90° CCW from tangent):
-    // n = (-cos θ, sin θ)
-    const qreal nx = -std::cos(arrowRad);  //  0.0
-    const qreal ny =  std::sin(arrowRad);  //  1.0  (downward = toward center from top)
-
-    // Triangle: tip points in CW direction, base extends behind + sideways
-    const qreal ahead = S * 0.145;   // depth (along tangent, behind tip)
-    const qreal aside = S * 0.090;   // half-width (perpendicular)
-
-    QPointF pt0(tipX, tipY);
-    QPointF pt1(tipX - tx * ahead + nx * aside, tipY - ty * ahead + ny * aside);
-    QPointF pt2(tipX - tx * ahead - nx * aside, tipY - ty * ahead - ny * aside);
-
+    // ...ending in a large filled arrowhead, clear at toolbar size too.
     p.setPen(Qt::NoPen);
     p.setBrush(color);
-    QPolygonF arrow;
-    arrow << pt0 << pt1 << pt2;
-    p.drawPolygon(arrow);
-
+    p.drawPolygon(QPolygonF{QPointF(20, 4) * unit, QPointF(20, 11) * unit, QPointF(13, 11) * unit});
     return pm;
   }, kDarkArrows, kLightArrows);
 }
-
 
 QIcon BrowserIcons::stopIcon() {
   return themedIcon(QStringLiteral("stop"), [](int size, const QColor &color) {

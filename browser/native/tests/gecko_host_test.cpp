@@ -302,8 +302,8 @@ int runSleepingTabSwitch(GeckoSession &session, PageServer &pages) {
     if (first) result(view->load(url));
     return view;
   };
-  const auto titled = [](View *view, const char *title) {
-    const bool ok = waitUntil([&] { return view->title() == QLatin1String(title); }, 10000);
+  const auto titled = [](View *view, const char *title, int limitMs = 10000) {
+    const bool ok = waitUntil([&] { return view->title() == QLatin1String(title); }, limitMs);
     if (!ok) std::cout << "title: " << view->title().toStdString() << ", wanted " << title << std::endl;
     return ok;
   };
@@ -324,7 +324,12 @@ int runSleepingTabSwitch(GeckoSession &session, PageServer &pages) {
   };
   // Tab order: a, b, c, d.
   View *a = open("a", true), *b = open("b", false), *c = open("c", false), *d = open("d", false);
-  CHECK(titled(a, "a:visible") && titled(b, "b:hidden") && titled(c, "c:hidden") && titled(d, "d:hidden"));
+  // A new profile's first page waits for the ad blocker, 30 seconds at most.
+  QElapsedTimer firstPage;
+  firstPage.start();
+  const bool arrived = titled(a, "a:visible", 35000);
+  std::cout << "first page after " << firstPage.elapsed() << " ms" << std::endl;
+  CHECK(arrived && titled(b, "b:hidden") && titled(c, "c:hidden") && titled(d, "d:hidden"));
   activate(b);
   CHECK(titled(b, "b:visible") && titled(a, "a:hidden"));
 
@@ -396,11 +401,11 @@ int runAutomaticSleep(GeckoSession &session, PageServer &pages) {
     // The frame gets the focus a moment after its tab.
     return typeInto(typeInto, view, title, QByteArray(title).startsWith("Frame") ? 5 : 1);
   };
-  const auto sleep = [&](View *view, const char *status) {
+  const auto sleep = [&](View *view, const char *status, bool manual = false, bool confirmed = false) {
     CHECK(waitUntil([&] { return !view->isLoading(); }));
     return result(session.submit(QStringLiteral("set_lifecycle"),
                                  {{"tabId", view->tabId()}, {"documentId", view->documentId()}, {"serial", ++serial},
-                                  {"state", "discarded"}, {"manual", false}, {"discard", false}}, 8000),
+                                  {"state", "discarded"}, {"manual", manual}, {"discard", confirmed}, {"playing", false}}, 8000),
                   QString::fromLatin1(status)).value("code").toString();
   };
   const auto asleep = [](View *view) { return view->snapshot().value("tabLifecycle") == QLatin1String("discarded"); };
@@ -414,6 +419,9 @@ int runAutomaticSleep(GeckoSession &session, PageServer &pages) {
   View *unused = open("/dirty", "Unused");  // objects, but nobody used it: Gecko's own rule
   CHECK(waitUntil([&] { return unused->hasBeforeUnload(); }));
   sleep(unused, "completed");
+  View *byHand = open("/listens", "ByHand");
+  CHECK(waitUntil([&] { return byHand->hasBeforeUnload(); }));
+  sleep(byHand, "completed", true);  // no question to the user either
   std::cout << "PASS a page that does not object sleeps" << std::endl;
 
   const auto unsaved = [&](View *view) {
@@ -445,11 +453,13 @@ int runAutomaticSleep(GeckoSession &session, PageServer &pages) {
   const QString document = objects->documentId();
   CHECK(sleep(objects, "rejected") == QLatin1String("unload-refused"));
   CHECK(!asleep(objects) && objects->documentId() == document && objects->title() == QStringLiteral("Objects:activated"));
+  CHECK(sleep(objects, "rejected", true) == QLatin1String("beforeunload-confirmation-required") && !asleep(objects));
   std::cout << "PASS a page that objects stays, with its text" << std::endl;
 
   View *typed = open("/listens", "Typed", true);
   CHECK(type(typed, "Typed:x"));
   CHECK(sleep(typed, "rejected") == QLatin1String("tab-busy"));
+  CHECK(sleep(typed, "rejected", true) == QLatin1String("beforeunload-confirmation-required"));
   CHECK(!asleep(typed) && typed->title() == QStringLiteral("Typed:x"));
   std::cout << "PASS typed text keeps a page that does not object" << std::endl;
 
@@ -477,6 +487,9 @@ int runAutomaticSleep(GeckoSession &session, PageServer &pages) {
 
   CHECK(dialogs == 0 && session.activeTabId() == front->tabId());
   std::cout << "PASS no window was shown" << std::endl;
+  sleep(objects, "completed", true, true);
+  CHECK(waitUntil([&] { return asleep(objects); }));
+  std::cout << "PASS a page that objects sleeps once the user has agreed" << std::endl;
   session.stopHost(10000);
   return 0;
 }

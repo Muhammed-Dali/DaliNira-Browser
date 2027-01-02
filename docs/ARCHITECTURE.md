@@ -67,6 +67,7 @@ Application initialization follows a strict order so that the display, the Gecko
 ### Core Foundation (`browser/native/core/`)
 - `application_identity.h/.cpp`: Application branding, user-agent formatting, and desktop window class naming (`StartupWMClass=DaliNiraBrowser`).
 - `browser_profile_service.h/.cpp`: Profile-level owner of browsing data (history SQLite, bookmarks JSON, site permissions JSON, search engine providers).
+- `power_saver.h/.cpp`: the battery saver's one state (setting, UPower's `OnBattery` by signal). `TabPerformanceManager` and the engine (`applyPowerSaving` in `page-tools.js`) follow `activeChanged`; what draws repeatedly reads `power_saving_flag.h`.
 - `address_input_resolver.h/.cpp`: Omnibox parser classifying user input as URL, search query, or internal scheme.
 
 ### Desktop Tabs & Windowing (`browser/native/desktop_tabs/` & `browser_window.cpp`)
@@ -97,7 +98,8 @@ Application initialization follows a strict order so that the display, the Gecko
 - Live spectrum bars above the equalizer, in the order the sound travels:
   - `spectrum_tap.h`: lock-free ring the audio thread copies the processed sound into, only while someone reads it.
   - `spectrum_analyzer.h/.cpp`: turns those samples into one level per bar (FFT, UI thread, no Qt).
-  - `audio_spectrum_widget.h/.cpp`: motion, styles (bars, LED, wave, turbine), colours and the three buttons.
+  - `audio_spectrum_widget.h/.cpp`: motion, styles (bars, LED, turbine, center bass), colours and the three buttons.
+  - `downloads/local_media_levels.h/.cpp`: the same levels for the audio player's page (`local_media_player_page.cpp` draws them). `ffmpeg` decodes the file a second time, a few seconds ahead; the playing element, its sound and the effects are not involved.
 - Equalizer presets (`browser/native/eq/`), `dalinira://eq-presets`:
   - `eq_preset_page.h/.cpp`: the page: filters, search, applying and undo.
   - `eq_preset_cards.h/.cpp`: the rows: model, drawing, mouse and keyboard.
@@ -114,7 +116,12 @@ Application initialization follows a strict order so that the display, the Gecko
 ### Downloads Engine (`browser/native/downloads/`)
 - `general_download_manager.h/.cpp`: Segmented parallel HTTP/HTTPS downloader dynamically scaling from 1 to 2, 4, or 8 connections with chunk pre-allocation, work-stealing, and resume capabilities.
 - `media_download_service.h/.cpp`: Bounded `QProcess` wrapper executing `yt-dlp` and `ffmpeg` for media stream extraction, transcoding, and tagging.
-- `local_media_player_page.h/.cpp`: Native internal media player (`dalinira://player`) routing downloaded files through the DALI audio DSP suite.
+- The Media Player (`dalinira://media-player`), one engine tab per window (`BrowserWindow::mediaPlayerTab`):
+  - `media_player_tab.h/.cpp`: the browser's side, a child of the tab's view: dialogs, dropped files, finished downloads, the bars' settings and their live pictures. `audio/live_spectrum.h/.cpp` works out the heights from the sound after the effects, for the equalizer's bars and for these.
+  - `local_media_delivery.h/.cpp`: serves the page and the file that plays on loopback under an unguessable address. The page knows files by their number in the list only; no request takes a path.
+  - `local_media_playlist.h/.cpp`: the list. Files are examined by `local_media_routing` on a worker thread before they get a number; never saved.
+  - `local_media_source.h/.cpp`: the one open file: bytes, cover, conversion by `ffmpeg`, and levels for the bars while the effects are off. It also tells songs in a video's container from videos. Deleting it ends its connections and processes.
+  - `local_media_player_page.h/.cpp`: the page itself, the same document for every file; names reach it as data.
 
 ### Content blocking and site protection
 - The native DaliNira filter engine (`browser/native/blocker/`) and its rulesets were removed in 9.0.0.
@@ -172,6 +179,7 @@ Use this practical directory and file reference to quickly find the code respons
 | **Change Web Audio DSP, equalizer, or AutoEQ** | `browser/native/audio/web_audio_effects_controller.cpp`, `browser/native/eq/eq_preset_repository.cpp`, `browser/dali/` |
 | **Change the equalizer presets page or its data** | `browser/native/eq/`, `browser/resources/eq-presets/`; tests: `browser/native/tests/eq_preset_page_test.cpp`, `eq_preset_repository_test.cpp` |
 | **Change the live spectrum bars (look, motion, styles, colours)** | `browser/native/audio/audio_spectrum_widget.cpp`; style and colour lists in `web_audio_effects_controller.cpp`; test: `browser/native/tests/audio_spectrum_test.cpp` |
+| **Change the New Tab media card** | `browser/native/media/media_card_sources.cpp` (which source), `browser/native/newtab/new_tab_media_card.cpp` (when, bars), `new_tab_html.cpp` and `gecko-host/chrome/content/newtab-presentation.js` (look); test: `browser-gecko-media-card` |
 | **Change ad and tracker blocking** | `browser/native/core/site_protection_service.cpp`, `browser/native/core/privacy_defaults.h`, `browser/native/engine/gecko/gecko_session.cpp` (bundled uBlock Origin) |
 | **Change internal `dalinira://` pages** | `browser/native/browser_window.cpp` (`showSettings`, `showPasswords`, etc.), `browser/native/newtab/` |
 | **Change the Gecko host, IPC or actors** | `browser/native/engine/gecko/`, `browser/resources/gecko-host/` |
@@ -201,6 +209,12 @@ Pages containing sensitive settings or media playback controls are implemented a
 The New Tab page is a Gecko page served by the host (`NewTabAbout.sys.mjs` and the `DaliNiraNewTab` actors), with its data supplied by `GeckoNewTabController`:
 - Its HTML, CSS and JS are bundled in `browser/native/newtab/new_tab_html.cpp`.
 - Search and tile actions are messages to DaliNira through the fixed New Tab actor; the page cannot run arbitrary commands.
+- The media card (off by default) has a small path of its own, so a song's progress never rebuilds the page's state:
+  - `mediacontrol.js` in the host reports every tab with media (`media-sources`, `media-art`) only while a visible card asks for it. The report for the desktop's media controls is separate and unchanged.
+  - `DaliNiraPlayerSteps.sys.mjs`: the only code for a single site. When YouTube or YouTube Music reports no next or previous, the card looks at the player's own two buttons, and clicks one only on the user's press. It asks when the media changes while the card is seen, never on a timer; not in private windows or Tor. Test: `browser-gecko-player-steps-unit`.
+  - `media/media_card_sources.h/.cpp`: the list, which source the card shows, and commands to exactly that tab. The page gets passing ids only, never a tab's id or an address.
+  - `newtab/new_tab_media_card.h/.cpp`: one per New Tab; sends the card, cover and bars (`internal_media`, at most 30 pictures a second) only while its page is seen. The bars come from `audio/live_spectrum.h/.cpp`.
+  - Private windows and Tor have no card; `tor/tor_ipc_guard.cpp` refuses these messages in both directions.
 
 ---
 

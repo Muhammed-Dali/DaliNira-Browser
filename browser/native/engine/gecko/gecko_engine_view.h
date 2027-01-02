@@ -14,6 +14,10 @@
 #include "engine/engine_download_context.h"
 #include "engine/gecko/extension_registry.h"
 
+namespace dalinira::media {
+class MediaCardSources;
+}
+
 namespace dalinira::engine {
 
 class GeckoBackend;
@@ -75,7 +79,8 @@ class GeckoEngineView : public EngineView {
   TabLifecycleState lifecycleState() const override;
   bool supportsLifecycleState(TabLifecycleState state) const override;
   bool setLifecycleState(TabLifecycleState state) override { return lifecycleState() == state; }
-  bool requestLifecycleState(TabLifecycleState state, std::function<void(bool)> done, bool userInitiated = false) override;
+  bool requestLifecycleState(TabLifecycleState state, std::function<void(bool)> done, bool userInitiated = false,
+                             bool evenPlaying = false) override;
   void cancelLifecycleTransition() override;
   QString lifecycleRefusal() const override { return lifecycleRefusal_; }
 
@@ -146,6 +151,13 @@ class GeckoEngineView : public EngineView {
   QJsonObject extensionMenu() const;
   // The user chose the item `token` of that menu (once per menu).
   void clickExtensionMenu(const QString &token);
+  // The New Tab document shown now, empty without one.
+  QString newTabInstance() const;
+  // Its media card: what plays (null in Tor and private hosts), the page of a
+  // source's tab, and one small message to the card.
+  dalinira::media::MediaCardSources *mediaCardSources() const;
+  QWidget *mediaCardTab(const QString &tabId) const;
+  GeckoRequest *deliverNewTabMedia(const QString &kind, const QJsonValue &data);
   void deliverNewTabSuggestions(qint64 requestId, const QString &query, const QJsonArray &rows);
   void commitNewTabAction(const QJsonObject &event, const QJsonObject &effect, std::function<void()> committed);
   bool isHostSelectionConfirmed() const { return engineActive_ && activationConfirmed_ && activationRequest_.isNull(); }
@@ -182,6 +194,7 @@ class GeckoEngineView : public EngineView {
   void networkRequested(const QJsonObject &request);
   void newTabRequested();
   void internalAction(const QJsonObject &event);
+  void newTabDocumentChanged();
   // One extension's action on this page changed; empty: all of them.
   void extensionActionChanged(const QString &extensionId);
   // Gecko opened a tab for this window. Only page popups carry a blocker opener.
@@ -243,6 +256,16 @@ class GeckoEngineView : public EngineView {
   void syncInactivePresentation();
   qint64 lifecycleSerial_ = 0;
   bool lifecyclePending_ = false;
+  // One set_lifecycle command; a page that objects to the user's own request
+  // is asked about in a window and, if confirmed, sent again with that answer.
+  struct LifecycleCommand {
+    TabLifecycleState state;
+    std::function<void(bool)> done;
+    bool userInitiated, evenPlaying, restoring;
+    QString document;
+    quint64 intent;
+  };
+  void sendLifecycle(LifecycleCommand command, bool confirmed);
   QString lifecycleRefusal_;
   qint64 lifecycleConfirmationSerial_ = 0;
   TabLifecycleState lifecycleTarget_ = TabLifecycleState::Active;
@@ -272,6 +295,7 @@ class GeckoEngineView : public EngineView {
   void onWindowChanged();
   QByteArray pendingNewTab_;
   QJsonObject newTabState_;
+  QString newTabInstance_;  // as last reported by newTabDocumentChanged
   QHash<QString, QJsonObject> extensionActions_;
   QHash<QString, QJsonObject> pageActions_;
   bool newTabLoading_ = false;

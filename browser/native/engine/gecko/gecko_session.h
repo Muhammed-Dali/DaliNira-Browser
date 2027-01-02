@@ -112,6 +112,8 @@ class GeckoSessionView : public QObject {
   GeckoRequest *loadNewTab(const QString &bundleId, const QJsonObject &state);
   GeckoRequest *updateNewTabState(const QString &instance, const QJsonObject &state);
   // Search suggestion rows for the New Tab instance's latest request (data only).
+  // The New Tab's media card (kind "card", "art", "bars" or "rest").
+  GeckoRequest *newTabMedia(const QString &instance, const QString &kind, const QJsonValue &data);
   GeckoRequest *newTabSuggestions(const QString &instance, qint64 requestId, const QString &query, const QJsonArray &rows);
   GeckoRequest *commitNewTabAction(const QJsonObject &event, const QJsonObject &effect);
   GeckoRequest *retireNewTab(const QString &instance);
@@ -611,6 +613,9 @@ class GeckoSession : public QObject {
   void drmStatusChanged(const QJsonObject &status);
   // Active media-session snapshot for Linux MPRIS2 (media-session-v1, normal sessions only).
   void mediaSessionChanged(const QJsonObject &state);
+  // What plays in every tab, and a cover (see dalinira::media::MediaCardSources).
+  void mediaSourcesChanged(const QJsonObject &report);
+  void mediaArtReceived(const QJsonObject &art);
   // page-swap-v1: a page process of the host started or ended. Those born
   // before the connection are reported right after it, before ready(). Ended
   // means its connection to the host closed: it may still be exiting. When

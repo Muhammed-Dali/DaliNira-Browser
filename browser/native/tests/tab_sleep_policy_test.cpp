@@ -82,12 +82,15 @@ class FakeEngineView final : public dalinira::engine::EngineView {
     TabLifecycleState target;
     std::function<void(bool)> done;
     bool userInitiated = false;
+    bool evenPlaying = false;
     bool cancelled = false;
     bool completed = false;
   };
-  bool requestLifecycleState(TabLifecycleState state, std::function<void(bool)> done, bool userInitiated = false) override {
-    if (!asyncLifecycle) return EngineView::requestLifecycleState(state, std::move(done), userInitiated);
-    requests.append({state, std::move(done), userInitiated});
+  bool requestLifecycleState(TabLifecycleState state, std::function<void(bool)> done, bool userInitiated = false,
+                             bool evenPlaying = false) override {
+    playingAllowed = evenPlaying;
+    if (!asyncLifecycle) return EngineView::requestLifecycleState(state, std::move(done), userInitiated, evenPlaying);
+    requests.append({state, std::move(done), userInitiated, evenPlaying});
     return true;
   }
   void cancelLifecycleTransition() override {
@@ -95,6 +98,7 @@ class FakeEngineView final : public dalinira::engine::EngineView {
     for (auto &request : requests)
       if (!request.completed) request.cancelled = true;
   }
+  bool playingAllowed = false;  // what the last request said
   void confirmationPending(bool waiting) { emit lifecycleConfirmationPendingChanged(waiting); }
   void complete(int index, bool reached) {
     auto &request = requests[index];
@@ -312,6 +316,7 @@ int runPolicyChecks(int argc, char *argv[]) {
     tabs.perf->setSleepMediaTabs(true);
     pump(600);
     assert(tabs.state(1) == TabLifecycleState::Discarded && "allowed by the user");
+    assert(tabs.views[1]->playingAllowed && "the engine is told so, or it refuses a playing page");
     std::cout << "[PASS]" << std::endl;
   }
 

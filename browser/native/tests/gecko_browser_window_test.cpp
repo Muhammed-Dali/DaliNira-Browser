@@ -14,9 +14,20 @@
 // process left, the run directory removed, the profile kept.
 
 #include "audio/web_audio_effects_controller.h"
+// (Sound without PipeWire: inline functions of the header only.)
+#ifndef DALINIRA_PIPEWIRE_TEST_HOOKS
+#define DALINIRA_PIPEWIRE_TEST_HOOKS
+#endif
+#include "audio/pipewire_audio_bridge.h"
 #include "core/simple_mode.h"
+#include "audio/audio_spectrum_widget.h"
+#include "downloads/local_media_delivery.h"
+#include "downloads/local_media_levels.h"
 #include "downloads/local_media_routing.h"
-#include "downloads/media_player_page.h"
+#include "downloads/media_player_tab.h"
+#include "media/mpris_settings.h"
+#include "newtab/gecko_new_tab_controller.h"
+#include "downloads/download_toolbar_ui.h"
 #include "layout/toolbar_features.h"
 #include "notes/notes_panel.h"
 #include "notes/notes_settings.h"
@@ -5951,6 +5962,13 @@ int runLocalMediaPlayback(BrowserProfileService &profile, GeckoSession *session,
     QElapsedTimer played;
     played.start();
     CHECK(waitUntil([&] { return !playing(view); }, 15000));
+    std::cout << name.toStdString() << " played for " << played.elapsed() << " ms" << std::endl;
+    if (played.elapsed() < 4500) {
+      // The change from the file itself to its conversion may be reported as a
+      // short stop.
+      CHECK(waitUntil([&] { return playing(view); }, 2000));
+      CHECK(waitUntil([&] { return !playing(view); }, 15000));
+    }
     CHECK(played.elapsed() > 4500 && played.elapsed() < 9000);
     std::cout << "PASS " << name.toStdString() << " is converted and plays to its end" << std::endl;
     browser.closeTab(index);
@@ -5960,9 +5978,2009 @@ int runLocalMediaPlayback(BrowserProfileService &profile, GeckoSession *session,
   return 0;
 }
 
-// --media-player: the Media Player page, its files and what is kept of them.
+// 40 inaudible seconds: ten with a bass tone only, then a high tone that comes
+// and goes twice a second.
+QByteArray barsWav() {
+  constexpr int rate = 16000, seconds = 40;
+  QByteArray wav;
+  QDataStream out(&wav, QIODevice::WriteOnly);
+  out.setByteOrder(QDataStream::LittleEndian);
+  const quint32 bytes = rate * seconds * 2;
+  out.writeRawData("RIFF", 4);
+  out << quint32(36 + bytes);
+  out.writeRawData("WAVEfmt ", 8);
+  out << quint32(16) << quint16(1) << quint16(1) << quint32(rate) << quint32(rate * 2) << quint16(2) << quint16(16);
+  out.writeRawData("data", 4);
+  out << bytes;
+  for (int i = 0; i < rate * seconds; ++i) {
+    const double t = double(i) / rate;
+    const double sound = t < 10 ? std::sin(2 * M_PI * 60 * t) : std::sin(2 * M_PI * 5000 * t) * (std::fmod(t, 0.5) < 0.25);
+    out << qint16(std::lround(30 * sound));
+  }
+  return wav;
+}
+
+// What the player's page does, watched from inside: the rectangles of every
+// picture, the requests, and the element's own time.
+const char kBarsProbe[] = R"HTML(<script>(() => {
+  // Without a window the engine refreshes the page about once a second only.
+  if (@@OFFSCREEN@@) {
+    window.requestAnimationFrame = next => setTimeout(() => next(performance.now()), 10);
+    window.cancelAnimationFrame = clearTimeout;
+  }
+  const rects = [];
+  let pictures = 0, shot = [];
+  const fill = CanvasRenderingContext2D.prototype.fillRect;
+  CanvasRenderingContext2D.prototype.fillRect = function(...a) {
+    if (a[2] === this.canvas.width) { ++pictures; shot = rects.splice(0); } else rects.push(a);
+    return fill.apply(this, a);
+  };
+  const get = window.fetch;
+  let levels = 0;
+  window.fetch = function(url, options) { if (String(url).includes('/levels')) ++levels; return get.call(this, url, options); };
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const tell = async (name, value = '') => (await get('report/' + name, {method: 'POST', body: JSON.stringify(value)})).text();
+  const failed = [], errors = [];
+  addEventListener('error', event => errors.push(event.message + ' ' + event.lineno));
+  addEventListener('unhandledrejection', event => errors.push(String(event.reason)));
+  const check = (ok, what, more) => { if (!ok) failed.push(what + ' ' + JSON.stringify(more === undefined ? null : more)); };
+  // The heights now: of the middle bar and of the highest other one.
+  const now = () => {
+    const middle = document.getElementById('bars').width / 2;
+    const bars = (rects.length ? rects : shot).filter(r => r[3] > 0 && r[1] + r[3] === document.getElementById('bars').height);
+    const own = bars.find(r => r[0] < middle && r[0] + r[2] > middle);
+    const side = bars.filter(r => r !== own);
+    const uneven = side.filter(r => !side.some(o => o[0] + o[2] === 2 * middle - r[0] && o[3] === r[3]));
+    return {middle: own ? own[3] : 0, side: Math.max(0, ...side.map(r => r[3])), uneven: uneven.length};
+  };
+  const watch = async (ms) => {
+    const from = pictures, seen = [];
+    for (const end = performance.now() + ms; performance.now() < end; await wait(40)) seen.push(now());
+    return {pictures: pictures - from, middle: Math.max(...seen.map(s => s.middle)), side: Math.max(...seen.map(s => s.side)),
+            low: Math.min(...seen.map(s => Math.max(s.middle, s.side))), uneven: Math.max(...seen.map(s => s.uneven))};
+  };
+  const choose = what => document.querySelector(`#bars-menu [data-choice="${what}"]`).click();
+  async function run() {
+    const m = document.getElementById('media'), button = document.getElementById('c-bars-btn'), canvas = document.getElementById('bars');
+    const toggle = () => choose('shown');
+    const until = async (test, what, ms = 15000) => {
+      for (const end = performance.now() + ms; performance.now() < end; await wait(30)) if (test()) return;
+      check(false, 'waited for ' + what, {time: m.currentTime, paused: m.paused, now: now(), pictures, levels, on: document.body.className, hidden: document.hidden, canvas: [canvas.width, canvas.height], last: shot.length, errors});
+    };
+    const advance = async (what, factor = 1) => {
+      const time = m.currentTime, at = performance.now();
+      const seen = await watch(1200);
+      const played = m.currentTime - time, passed = (performance.now() - at) / 1000 * factor;
+      check(Math.abs(played - passed) < 0.35 * factor, what + ': the sound does not run evenly', {played, passed});
+      return seen;
+    };
+    await until(() => m.currentTime > 1 && now().middle > 0, 'playing bars', 4000);
+    if (failed.length) return;
+    check(!button.hidden && button.classList.contains('active'), 'the button is not on');
+    // Some fifteen seconds after its start the engine once lets everything wait
+    // for two or three seconds, with and without bars.
+    while (performance.now() < 22000) await wait(100);
+    m.currentTime = 1;
+    await until(() => m.currentTime > 1.5, 'the start');
+    let seen = await advance('bass');
+    check(seen.pictures > 12 && seen.middle > 20 && seen.middle > 1.2 * seen.side, 'the bass is not in the middle', seen);
+    check(seen.uneven === 0, 'left and right differ', seen);
+    await tell('effects-on');
+    await wait(600);  // the sound takes its new way
+    seen = await advance('effects on');
+    check(seen.pictures > 12 && seen.low > 20, 'no bars with effects', seen);
+    await tell('effects-off');
+    seen = await advance('effects off');
+    check(seen.pictures > 12 && seen.low > 20, 'no bars after the effects', seen);
+
+    m.pause();
+    await wait(60);
+    const falling = now().middle;
+    await wait(1500);
+    check(falling > 0 && now().middle === 0 && now().side === 0, 'the bars do not come down', {falling, rest: now()});
+    let asked = levels;
+    seen = await watch(1000);
+    check(seen.pictures === 0 && levels === asked, 'work while paused', seen);
+    const kept = () => canvas.width * canvas.height;
+    check(kept() === 1, 'memory kept while paused', kept());
+    m.play();
+    seen = await advance('after a pause');
+    check(seen.middle > 20 && seen.pictures < 50, 'no bars after a pause', seen);
+
+    m.currentTime = 12;
+    await wait(700);
+    seen = await watch(1200);
+    check(seen.side > 20 && seen.side > 2 * seen.middle && seen.low < seen.side / 2, 'no beat after a jump', seen);
+    m.playbackRate = 2;
+    await wait(200);
+    seen = await advance('double speed', 2);
+    check(seen.side > 20 && seen.low < seen.side / 2, 'no beat at double speed', seen);
+    m.playbackRate = 1;
+    m.muted = true;
+    await wait(1500);
+    seen = await advance('muted');
+    check(seen.pictures === 0, 'work while muted', seen);
+    check(kept() === 1, 'memory kept while muted', kept());
+    m.muted = false;
+    seen = await advance('heard again');
+    check(seen.side > 20, 'no bars after muting', seen);
+    // From one answer to the next one.
+    await until(() => levels > 1 && m.currentTime > 21, 'the next part', 20000);
+    seen = await watch(1200);
+    check(seen.side > 20 && seen.pictures > 12, 'no bars in the next part', seen);
+
+    toggle();
+    await wait(100);
+    asked = levels;
+    seen = await advance('switched off');
+    check(seen.pictures === 0 && levels === asked && getComputedStyle(canvas).display === 'none' && kept() === 1, 'work while switched off', seen);
+    m.currentTime = 2;
+    await wait(500);
+    check(levels === asked, 'reads while switched off');
+    toggle();
+    await wait(500);
+    seen = await advance('switched on');
+    check(seen.middle > 20, 'no bars after switching on', seen);
+
+    await tell('hide');
+    await until(() => document.hidden, 'a hidden page');
+    await wait(300);
+    asked = levels;
+    const drawn = pictures, time = m.currentTime;
+    await wait(2500);
+    check(kept() === 1 && pictures === drawn && levels === asked, 'work while hidden', {pictures: pictures - drawn, levels: levels - asked});
+    check(m.currentTime - time > 1.8, 'the sound stopped while hidden', m.currentTime - time);
+    await tell('show');
+    await until(() => !document.hidden, 'a shown page');
+    await wait(400);
+    seen = await watch(800);
+    check(seen.pictures > 8 && seen.side + seen.middle > 20, 'no bars after coming back', seen);
+
+    // Every style in every colour, looked at as it is drawn.
+    m.currentTime = 1;
+    await wait(700);
+    const look = (part = 1) => {
+      const height = canvas.height, width = Math.round(canvas.width * part), data = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+      const on = (x, y) => { const i = 4 * (y * width + x); return Math.abs(data[i] - 13) + Math.abs(data[i + 1] - 19) + Math.abs(data[i + 2] - 25) > 60; };
+      const sum = [0, 0, 0];
+      let lit = 0, upper = 0, mirrored = 0, folded = 0;
+      for (let y = 0; y < height; ++y) for (let x = 0; x < width; x += 3) if (on(x, y)) {
+        ++lit; if (y < height / 2) ++upper;
+        if (on(width - 1 - x, y)) ++mirrored;
+        if (on(x, Math.min(height - 1, Math.max(0, 2 * Math.round(height / 2) - 1 - y)))) ++folded;
+        for (let k = 0; k < 3; ++k) sum[k] += data[4 * (y * width + x) + k];
+      }
+      return {lit, upper: upper / lit, mirrored: mirrored / lit, folded: folded / lit, colour: sum.map(v => Math.round(v / lit))};
+    };
+    for (const style of ['bars', 'led', 'turbine', 'center']) {
+      choose('style/' + style);
+      const colours = [];
+      for (const palette of ['blue', 'traffic', 'purple', 'orange', 'white', 'rainbow']) {
+        // (Chosen in the equalizer; the page hears of it.)
+        await tell('palette-' + palette);
+        await wait(400);
+        const seen = look();
+        check(seen.lit > 100, 'nothing drawn for ' + style + ' ' + palette, seen);
+        check((seen.mirrored > 0.97) === (style === 'center') && (seen.folded > 0.97) === (style === 'turbine'), 'wrong shape for ' + style, seen);
+        check(!colours.some(c => c.every((v, k) => Math.abs(v - seen.colour[k]) < 8)), 'the same colour twice in ' + style + ' ' + palette, [colours, seen.colour]);
+        colours.push(seen.colour);
+      }
+      // (At one end only: all of it together always has every colour.)
+      const before = look(0.1).colour;
+      await wait(1700);
+      const after = look(0.1).colour;
+      check(before.some((v, k) => Math.abs(v - after[k]) > 25), 'the rainbow stands still in ' + style, [before, after]);
+      check([...document.querySelectorAll('#bars-menu [aria-checked="true"]')].map(e => e.dataset.choice).join() === 'shown,style/' + style, 'wrong marks in the menu');
+      check(!document.querySelector('#bars-menu [data-choice^="palette"]'), 'colours in the menu');
+    }
+    // The processor's work with and without bars, for the record.
+    m.currentTime = 11;
+    await wait(1500);
+    await tell('cpu/start'); await wait(5000); await tell('cpu/on');
+    // How long the sound needs after a jump, with and without bars.
+    const jump = async to => {
+      const at = performance.now();
+      m.currentTime = to;
+      while (!(m.currentTime > to + 0.02 && !m.seeking) && performance.now() - at < 8000) await wait(10);
+      return Math.round(performance.now() - at);
+    };
+    const jumps = {on: [], off: []};
+    for (const to of [3, 22, 7, 15]) { jumps.on.push(await jump(to)); await wait(300); }
+    toggle(); m.currentTime = 11;
+    await wait(1500);
+    await tell('cpu/start'); await wait(5000); await tell('cpu/off');
+    for (const to of [3, 22, 7, 15]) { jumps.off.push(await jump(to)); await wait(300); }
+    await tell('note', jumps);
+    check(m.volume === 1 && !m.muted && m.playbackRate === 1, 'the element was changed');
+  }
+  addEventListener('load', () => run().catch(error => failed.push('ERROR ' + error + error.stack)).then(() => tell('end', failed)));
+})();</script>)HTML";
+
+// Live sound: a beat is seen as soon as the browser plays it.
+const char kLiveProbe[] = R"HTML(<script>(() => {
+  if (@@OFFSCREEN@@) {
+    window.requestAnimationFrame = next => setTimeout(() => next(performance.now()), 10);
+    window.cancelAnimationFrame = clearTimeout;
+  }
+  let shot = [], highest = 0, levels = 0;
+  const fill = CanvasRenderingContext2D.prototype.fillRect;
+  CanvasRenderingContext2D.prototype.fillRect = function(...a) {
+    if (a[2] === this.canvas.width) shot = []; else if (a[1] + a[3] === this.canvas.height) { shot.push(a[3]); highest = Math.max(...shot); }
+    return fill.apply(this, a);
+  };
+  const get = window.fetch;
+  window.fetch = function(url, options) { if (String(url).includes('/levels')) ++levels; return get.call(this, url, options); };
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const tell = async (name, value = '') => (await get('report/' + name, {method: 'POST', body: JSON.stringify(value)})).text();
+  const failed = [];
+  const check = (ok, what, more) => { if (!ok) failed.push(what + ' ' + JSON.stringify(more === undefined ? null : more)); };
+  async function run() {
+    const m = document.getElementById('media'), canvas = document.getElementById('bars');
+    for (let i = 0; i < 200 && !(m.currentTime > 0.5); ++i) await wait(50);
+    check(m.currentTime > 0.5, 'it does not play');
+    await tell('silence');
+    await wait(1200);
+    check(levels === 0, 'the file is read although there is live sound', levels);
+    for (let i = 0; i < 8; ++i) {
+      highest = 0;
+      await tell('beat');
+      const from = performance.now();
+      let last = from, gap = 0;
+      while (highest < canvas.height * 0.5 && performance.now() - from < 2000) { await wait(2); const now = performance.now(); gap = Math.max(gap, now - last); last = now; }
+      check(highest >= canvas.height * 0.5, 'no beat', [highest, canvas.height]);
+      await tell('seen', Math.round(gap));
+      await tell('silence');
+      await wait(900);
+    }
+    m.pause();
+    await wait(1500);
+    check(canvas.width === 1, 'work while paused');
+    await tell('paused');
+    m.play();
+    await wait(700);
+    await tell('off');
+    await wait(1500);
+    check(levels > 0 && canvas.width > 1, 'no bars from the file once the effects are off', [levels, canvas.width]);
+    await tell('off-seen');
+  }
+  addEventListener('load', () => run().catch(error => failed.push('ERROR ' + error + error.stack)).then(() => tell('end', failed)));
+})();</script>)HTML";
+
+// The player in frames of several sizes: nothing covers anything, all of it fits.
+const char kBarsSizes[] = R"HTML(<!doctype html><meta charset="utf-8"><body><script>
+const failed = [];
+async function run() {
+  for (const [width, height] of [[1860, 960], [1000, 700], [800, 560], [620, 440], [420, 380]]) {
+    const frame = document.createElement('iframe'), size = width + 'x' + height;
+    frame.style.cssText = `border:0;width:${width}px;height:${height}px`;
+    frame.src = 'plain';
+    await new Promise(resolve => { frame.onload = resolve; document.body.append(frame); });
+    const doc = frame.contentDocument;
+    for (let i = 0; i < 100 && !doc.body.classList.contains('bars-on'); ++i) await new Promise(resolve => setTimeout(resolve, 50));
+    const parts = [...doc.querySelectorAll('.player-top-header,.art,.title,.kind,.media-controls-bar,.external-btn,#bars')]
+        .map(e => e.getBoundingClientRect()).filter(b => b.height > 0), bars = parts[parts.length - 1], view = doc.documentElement;
+    for (let i = 1; i < parts.length; ++i)
+      if (parts[i].top < parts[i - 1].bottom - 0.5) failed.push(`covered at ${size}: ${i} ${parts[i - 1].bottom} ${parts[i].top}`);
+    // The open list: below its button, on the right, over neither the controls nor the bars.
+    doc.getElementById('c-list-btn').click();
+    const list = doc.getElementById('list-box').getBoundingClientRect(), open = doc.getElementById('open-btn').getBoundingClientRect();
+    if (!(list.height > 60) || list.top < open.bottom || list.right > width || list.right < width - 40 || list.bottom > height) failed.push(`wrong list at ${size}: ${JSON.stringify(list)}`);
+    const bar = doc.querySelector('.media-controls-bar').getBoundingClientRect();
+    if (width >= 800 && bar.left < list.right && bar.right > list.left && bar.top < list.bottom && bar.bottom > list.top)
+      failed.push(`the list covers the controls at ${size}`);
+    if (width >= 800 && bars.top < list.bottom) failed.push(`the list covers the bars at ${size}: ${list.bottom} ${bars.top}`);
+    if (doc.defaultView.getComputedStyle(doc.getElementById('list-box')).backgroundColor.indexOf('rgba') !== 0) failed.push('the list is not see-through');
+    if (view.scrollHeight > height || view.scrollWidth > width) failed.push(`does not fit at ${size}: ${view.scrollWidth}x${view.scrollHeight}`);
+    if (parts.length < 4 || bars.width < width * 0.85 || bars.height < 60) failed.push(`wrong bars at ${size}: ${parts.length} ${bars.width}x${bars.height}`);
+    frame.remove();
+  }
+}
+addEventListener('load', () => run().catch(error => failed.push('ERROR ' + error + error.stack))
+    .then(() => fetch('report/end', {method: 'POST', body: JSON.stringify(failed)})));
+</script>)HTML";
+
+// The list, used as a person does. The browser's side adds files on request.
+const char kListProbe[] = R"HTML(<script>(() => {
+  // Without a window the engine refreshes the page about once a second only.
+  window.requestAnimationFrame = next => setTimeout(() => next(performance.now()), 10);
+  window.cancelAnimationFrame = clearTimeout;
+  const get = window.fetch, posts = [], actions = {};
+  window.fetch = function(url, options) { if (options && options.method === 'POST') posts.push(String(url)); return get.call(this, url, options); };
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const tell = async (name, value = '') => (await get('report/' + name, {method: 'POST', body: JSON.stringify(value)})).text();
+  const failed = [], errors = [];
+  addEventListener('error', event => { if (event.message) errors.push(event.message + ' ' + event.lineno); });
+  addEventListener('unhandledrejection', event => errors.push(String(event.reason)));
+  const set = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
+  navigator.mediaSession.setActionHandler = (name, act) => { actions[name] = act; set(name, act); };
+  const check = (ok, what, more) => { if (!ok) failed.push(what + ' ' + JSON.stringify(more === undefined ? null : more)); };
+  const $ = id => document.getElementById(id);
+  const rows = () => [...document.querySelectorAll('#list .row')];
+  const titles = () => rows().map(row => row.querySelector('.row-title').textContent);
+  const at = () => rows().findIndex(row => row.classList.contains('playing'));
+  const status = () => ({at: at(), titles: titles(), time: $('media').currentTime, paused: $('media').paused, src: $('media').getAttribute('src'),
+                         body: document.body.className, problem: [$('error').hidden, $('play-error').hidden], message: $('message').textContent, errors});
+  const until = async (test, what, ms = 15000) => {
+    for (const end = performance.now() + ms; performance.now() < end; await wait(30)) if (test()) return true;
+    check(false, 'waited for ' + what, status());
+    return false;
+  };
+  const m = () => $('media'), plays = n => at() === n && !m().paused && m().currentTime > 0.15;
+  async function run() {
+    const element = m();
+    await until(() => $('downloads').textContent.length > 0, 'the downloads');
+    check(document.body.classList.contains('library') && $('list-box').hidden, 'the empty page is wrong', status());
+    check($('open-btn').getBoundingClientRect().right <= $('header-effects-btn').getBoundingClientRect().left, 'the Open button is not left of the effects button');
+    $('open-btn').click();
+    check(!$('open-menu').hidden && $('open-menu').querySelectorAll('button').length === 2, 'the Open menu is wrong');
+    $('add-files').click();
+    await until(() => posts.includes('add/files') && $('open-menu').hidden, 'the file dialog');
+    // Ten files: the first plays, the list shows itself on the right below the button.
+    await tell('add/ten');
+    if (!await until(() => rows().length === 10 && plays(0), 'the first of ten')) return;
+    const list = $('list-box').getBoundingClientRect();
+    check(!$('list-box').hidden && list.right > innerWidth - 40 && list.top >= $('open-btn').getBoundingClientRect().bottom && list.left > innerWidth / 3,
+          'the list is not below the button on the right', list);
+    check(titles()[2].includes('<img') && !window.hacked && !document.querySelector('#list img, #list script'), 'a file name became markup', titles());
+    check($('c-prev-btn').disabled && !$('c-next-btn').disabled && !actions.previoustrack && actions.nexttrack, 'wrong buttons at the start');
+    m().volume = 0.5;
+    $('c-next-btn').click();
+    await until(() => plays(1), 'the next button');
+    rows()[2].querySelector('.row-play').click();
+    await until(() => plays(2), 'a click in the list');
+    check($('title').textContent === titles()[2] && !window.hacked && !document.querySelector('#title *'), 'the title is not plain text');
+    $('c-prev-btn').click();
+    await until(() => plays(1), 'the previous button');
+    await tell('media/next');
+    await until(() => plays(2), 'the desktop\'s next button');
+    await tell('media/previous');
+    await until(() => plays(1), 'the desktop\'s previous button');
+    check(m() === element && m().volume === 0.5, 'the sound settings changed with the song');
+
+    // By itself to the next one.
+    m().currentTime = 5.2;
+    await until(() => plays(2), 'the next song by itself', 6000);
+    // Adding does not interrupt.
+    let time = m().currentTime, before = posts.length;
+    await tell('add/more');
+    await until(() => rows().length === 14 && !$('message').hidden && $('message').textContent.includes('1'), 'the added files');
+    check(at() === 2 && !m().paused && m().currentTime >= time && !posts.slice(before).some(p => p.startsWith('play/')), 'adding interrupted the song', status());
+    // Taken out: another one, then the one that plays.
+    rows()[0].querySelector('.row-remove').click();
+    await until(() => rows().length === 13 && plays(1), 'a removed song');
+    const next = titles()[2];
+    rows()[1].querySelector('.row-remove').click();
+    await until(() => rows().length === 12 && plays(1) && titles()[1] === next, 'the song after the removed one');
+
+    // Song, broken file, video, song: marked, passed over, and the bars only for songs.
+    await tell('effects-on');
+    rows()[7].querySelector('.row-play').click();
+    await until(() => plays(7) && document.body.classList.contains('bars-on'), 'the last good song');
+    check(m() === element, 'another element');
+    m().currentTime = 5.2;
+    await until(() => plays(9), 'the video after the broken file', 25000);
+    check(rows()[8].classList.contains('failed') && document.body.classList.contains('video-mode') && !document.body.classList.contains('bars-on') &&
+          $('c-bars-btn').hidden && getComputedStyle($('bars')).display === 'none', 'wrong page for a video', status());
+    $('c-next-btn').click();
+    await until(() => plays(10) && document.body.classList.contains('audio-mode') && document.body.classList.contains('bars-on') && $('bars').width > 1, 'bars after the video');
+    await tell('effects-off');
+    // The last one is broken too: marked, and everything stops.
+    m().currentTime = 5.2;
+    await until(() => rows()[11].classList.contains('failed'), 'the broken last file', 25000);
+    await wait(500);
+    before = posts.length;
+    await wait(2500);
+    check(posts.length === before && m().paused && $('c-next-btn').disabled && !actions.nexttrack && !$('error').hidden, 'no end after a broken last file', posts.slice(before));
+    // Only broken files.
+    await tell('clear-broken');
+    await until(() => rows().length === 2 && rows().every(row => row.classList.contains('failed')), 'two broken files', 40000);
+    before = posts.length;
+    await wait(2500);
+    check(posts.length === before, 'an endless loop', posts.slice(before));
+
+    $('downloads-btn').click();
+    check(document.body.classList.contains('library') && getComputedStyle($('list-box')).display === 'none', 'the downloads do not show');
+    $('downloads-btn').click();
+    check(!document.body.classList.contains('library'), 'the player does not come back');
+    $('list-clear').click();
+    await until(() => rows().length === 0 && document.body.classList.contains('library') && !m().getAttribute('src'), 'the empty list');
+    check($('bars').width === 1, 'memory kept by an empty list');
+    // Nothing but numbers of the list.
+    for (const bad of ['i/1/media', 'i/9999/media', 'i/' + encodeURIComponent('/etc/passwd') + '/media', 'media?path=/etc/passwd'])
+      check((await get(bad)).status === 404, 'served ' + bad);
+    for (const bad of ['play/9999', 'play/' + encodeURIComponent('/etc/passwd'), 'add?path=/etc/passwd'])
+      check((await get(bad, {method: 'POST', headers: {'X-DaliNira-Player': '1'}})).status === 404, 'accepted ' + bad);
+    check(errors.length === 0, 'script errors', errors);
+  }
+  addEventListener('load', () => run().catch(error => failed.push('ERROR ' + error + error.stack)).then(() => tell('end', failed)));
+})();</script>)HTML";
+
+// Processor time of this process and everything it started, in seconds, by name.
+QMap<QString, double> processorSeconds() {
+  QHash<qint64, std::pair<qint64, double>> all;
+  QHash<qint64, QString> names;
+  for (const QString &entry : QDir(QStringLiteral("/proc")).entryList(QDir::Dirs)) {
+    QFile stat(QStringLiteral("/proc/%1/stat").arg(entry));
+    if (!entry.at(0).isDigit() || !stat.open(QIODevice::ReadOnly)) continue;
+    const QByteArray line = stat.readAll();
+    const QList<QByteArray> fields = line.mid(line.lastIndexOf(')') + 2).split(' ');
+    if (fields.size() < 15) continue;
+    names.insert(entry.toLongLong(), QString::fromLocal8Bit(line.mid(line.indexOf('(') + 1, line.lastIndexOf(')') - line.indexOf('(') - 1)));
+    // With what its finished children used (every ffmpeg).
+    all.insert(entry.toLongLong(), {fields[1].toLongLong(), (fields[11].toDouble() + fields[12].toDouble() + fields[13].toDouble() +
+                                                            fields[14].toDouble()) / double(sysconf(_SC_CLK_TCK))});
+  }
+  QMap<QString, double> sum;
+  for (auto it = all.cbegin(); it != all.cend(); ++it)
+    for (qint64 pid = it.key(); pid > 1; pid = all.value(pid).first)
+      if (pid == QCoreApplication::applicationPid()) { sum[names.value(it.key())] += it.value().second; break; }
+  return sum;
+}
+
+// The player's own document, passed on by a server that adds a script to it;
+// what the script reports goes to `act`.
+class ProbedPlayer final : public QTcpServer {
+ public:
+  using Act = std::function<QByteArray(const QByteArray &name, const QByteArray &value)>;
+  ProbedPlayer(const LocalMediaDelivery &player, const char *probe, Act act) : player_(player), probe_(probe), act_(std::move(act)) {
+    CHECK(listen(QHostAddress::LocalHost, 0));
+    connect(this, &QTcpServer::newConnection, this, [this] {
+      while (QTcpSocket *socket = nextPendingConnection()) {
+        auto request = std::make_shared<QByteArray>();
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket, request] {
+          if (socket->property("answered").toBool()) return;
+          *request += socket->readAll();
+          const qsizetype head = request->indexOf("\r\n\r\n");
+          if (head < 0) return;
+          const QByteArray target = request->split(' ').value(1);
+          const qsizetype report = target.indexOf("/report/");
+          if (report >= 0) {
+            const auto length = QRegularExpression(QStringLiteral("content-length: (\\d+)"), QRegularExpression::CaseInsensitiveOption)
+                                    .match(QString::fromLatin1(request->left(head)));
+            if (request->size() - head - 4 < length.captured(1).toLongLong()) return;
+            socket->setProperty("answered", true);
+            const QByteArray answer = act_(target.mid(report + 8), request->mid(head + 4));
+            socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " + QByteArray::number(answer.size()) + "\r\n\r\n" + answer);
+            socket->disconnectFromHost();
+            return;
+          }
+          socket->setProperty("answered", true);
+          if (target.endsWith("/sizes")) {
+            socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + QByteArray(kBarsSizes));
+            socket->disconnectFromHost();
+            return;
+          }
+          const bool page = target.endsWith("/player");
+          auto *way = new QTcpSocket(socket);
+          way->setReadBufferSize(256 * 1024);
+          auto document = std::make_shared<QByteArray>();
+          const auto pass = [socket, way] {
+            while (way->bytesAvailable() && socket->bytesToWrite() < 256 * 1024) socket->write(way->read(64 * 1024));
+            if (way->state() == QAbstractSocket::UnconnectedState && !way->bytesAvailable()) socket->disconnectFromHost();
+          };
+          QObject::connect(way, &QTcpSocket::readyRead, socket, [=] { if (page) *document += way->readAll(); else pass(); });
+          QObject::connect(socket, &QTcpSocket::bytesWritten, way, [=] { if (!page) pass(); });
+          QObject::connect(way, &QTcpSocket::disconnected, socket, [=, this] {
+            if (!page) { pass(); return; }
+            *document += way->readAll();
+            QByteArray html = document->mid(document->indexOf("\r\n\r\n") + 4);
+            const bool offscreen = QGuiApplication::platformName() == QLatin1String("offscreen");
+            html.replace("<style>", QByteArray(probe_).replace("@@OFFSCREEN@@", offscreen ? "true" : "false") + "<style>");
+            socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " +
+                          QByteArray::number(html.size()) + "\r\n\r\n" + html);
+            socket->disconnectFromHost();
+          });
+          way->connectToHost(QHostAddress::LocalHost, player_.playerUrl().port());
+          way->write(QByteArray(*request).replace(address(*this), address(player_)).replace("/plain HTTP", "/player HTTP"));
+        });
+      }
+    });
+  }
+  QUrl url(const char *page = "/player") const {
+    return QUrl(QString::fromLatin1("http://" + address(*this) + player_.playerUrl().path().toLatin1().replace("/player", page)));
+  }
+
+ private:
+  static QByteArray address(const QTcpServer &server) { return "127.0.0.1:" + QByteArray::number(server.serverPort()); }
+  const LocalMediaDelivery &player_;
+  const char *probe_;
+  Act act_;
+};
+
+// --player-bars, real Gecko host (--player-bars-window: in a window on the
+// screen, with the sound passing DaliNira's own PipeWire effects as in the
+// application; by hand only, DALINIRA_GUI_TESTS=1): the audio player's live bars. The player's
+// own document is passed on by a server here that adds the probe above.
+int runPlayerBars(BrowserProfileService &profile, const QString &base, dalinira::audio::PipeWireAudioBridge *bridge) {
+  QProcess sound;
+  sound.start(QStringLiteral("pactl"), {"info"});
+  const QString ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+  if (!sound.waitForFinished(5000) || sound.exitCode() != 0 || ffmpeg.isEmpty()) {
+    std::cout << "SKIPPED no sound server or no ffmpeg" << std::endl;
+    EngineBackend::shutdown();
+    return 77;
+  }
+  const QString path = base + QStringLiteral("/bars.wav");
+  QFile file(path);
+  CHECK(file.open(QIODevice::WriteOnly) && file.write(barsWav()) > 0);
+  file.close();
+
+  const auto ask = [](const LocalMediaDelivery &player, const QByteArray &method, const QByteArray &name, const QByteArray &header = {}) {
+    QTcpSocket socket;
+    QByteArray answer;
+    socket.connectToHost(QHostAddress::LocalHost, player.playerUrl().port());
+    CHECK(waitUntil([&] { return socket.state() == QAbstractSocket::ConnectedState; }));
+    socket.write(method + ' ' + player.playerUrl().path().toLatin1().replace("/player", (name.startsWith("levels") ? "/i/1/" : "/") + name) + " HTTP/1.1\r\nHost: 127.0.0.1:" +
+                 QByteArray::number(player.playerUrl().port()) + "\r\n" + header + "\r\n");
+    CHECK(waitUntil([&] { answer += socket.readAll(); return socket.state() == QAbstractSocket::UnconnectedState; }, 20000));
+    return answer + socket.readAll();
+  };
+  const auto body = [](const QByteArray &answer) { return answer.mid(answer.indexOf("\r\n\r\n") + 4); };
+
+  // The numbers belong to the right moment, wherever an answer starts.
+  constexpr int kBars = 224, kStart = 285;  // 9.5 s
+  for (const QStringList &codec : {QStringList{"bars.wav"}, {"b.mp3", "-c:a", "libmp3lame", "-q:a", "6"}, {"b.flac", "-c:a", "flac"},
+                                   {"b.opus", "-c:a", "libopus"}, {"b.m4a", "-c:a", "aac"}, {"b.wma", "-c:a", "wmav2"}}) {
+    const QString song = base + QLatin1Char('/') + codec.first();
+    if (song != path) {
+      QProcess encoder;
+      encoder.start(ffmpeg, QStringList{"-nostdin", "-v", "error", "-i", path, "-af", "volume=20", "-ar", "48000"} + codec.mid(1) + QStringList{song});
+      CHECK(encoder.waitForFinished(20000) && encoder.exitCode() == 0);
+    }
+    const auto request = LocalMediaRouting::chosenFileRequest(song);
+    CHECK(request && request->playerKind == LocalMediaPlayerKind::Audio);
+    LocalMediaDelivery player;
+    CHECK(player.start() && player.select(player.playNow(*request)));
+    const QByteArray start = body(ask(player, "GET", "levels?t=0")), jumped = body(ask(player, "GET", "levels?t=9.5"));
+    CHECK(start.size() == LocalMediaLevels::kSeconds * LocalMediaLevels::kPerSecond * kBars * 2 && jumped.size() == start.size());
+    const auto level = [](const QByteArray &all, int picture, int bar) {
+      return qFromLittleEndian<qint16>(all.constData() + 2 * (picture * kBars + bar)) / 100.0;
+    };
+    const auto loudest = [&](const QByteArray &all, int picture) {
+      int best = 0;
+      for (int bar = 1; bar < kBars; ++bar) if (level(all, picture, bar) > level(all, picture, best)) best = bar;
+      return best;
+    };
+    const std::vector<float> frequencies = AudioSpectrumWidget::barFrequencies();
+    CHECK(std::abs(frequencies[loudest(start, 150)] - 60) < 5 && std::abs(frequencies[loudest(start, 303)] - 5000) < 400);
+    int off = 0;
+    for (int picture = 0; picture < 300; ++picture) {
+      const int bar = loudest(start, kStart + picture);
+      off += std::abs(level(start, kStart + picture, bar) - level(jumped, picture, bar)) > 3.0;
+    }
+    std::cout << "levels of " << codec.first().toStdString() << ": " << off << " of 300 pictures differ after a jump" << std::endl;
+    CHECK(off < 15);
+    CHECK(body(ask(player, "GET", "levels?t=35")).size() < 5.1 * LocalMediaLevels::kPerSecond * kBars * 2);
+    // (Past the end some formats give their last moment again.)
+    CHECK(body(ask(player, "GET", "levels?t=100")).size() < LocalMediaLevels::kPerSecond * kBars * 2);
+    for (const char *bad : {"levels?t=", "levels?t=-1", "levels?t=nan", "levels?t=1;x", "levels"})
+      CHECK(ask(player, "GET", bad).startsWith("HTTP/1.1 404"));
+    CHECK(ask(player, "POST", "bars/off").startsWith("HTTP/1.1 405"));
+    CHECK(ask(player, "GET", "levels?t=0", "Origin: https://evil.example\r\n").startsWith("HTTP/1.1 403"));
+  }
+  {
+    auto request = LocalMediaRouting::chosenFileRequest(path);
+    request->playerKind = LocalMediaPlayerKind::Video;
+    LocalMediaDelivery video;
+    CHECK(video.start() && video.select(video.playNow(*request)) && body(ask(video, "GET", "bars")).contains("\"available\":false") &&
+          ask(video, "GET", "levels?t=0").startsWith("HTTP/1.1 404"));
+  }
+  // Songs in a video's container, with and without a cover, and a real video.
+  const QString cover = base + QStringLiteral("/cover.png");
+  const auto encode = [&](const QStringList &arguments) {
+    QProcess encoder;
+    encoder.start(ffmpeg, QStringList{"-nostdin", "-v", "error", "-y"} + arguments);
+    CHECK(encoder.waitForFinished(20000) && encoder.exitCode() == 0);
+  };
+  encode({"-f", "lavfi", "-i", "color=red:s=320x320", "-frames:v", "1", cover});
+  const QStringList withCover{"-i", path, "-i", cover, "-map", "0:a", "-map", "1:v", "-t", "3", "-c:a", "aac", "-c:v"};
+  const QString songs = base + QStringLiteral("/kind-");
+  encode(withCover + QStringList{"mjpeg", "-disposition:v", "attached_pic", songs + "cover.m4a"});
+  encode(withCover + QStringList{"mjpeg", "-disposition:v", "attached_pic", songs + "cover.mp4"});
+  encode(withCover + QStringList{"mjpeg", songs + "still.mp4"});
+  encode({"-i", path, "-t", "3", "-c:a", "aac", songs + "plain.mp4"});
+  encode({"-i", path, "-t", "3", "-c:a", "libopus", songs + "plain.webm"});
+  encode({"-f", "lavfi", "-i", "testsrc=s=160x120:r=10", "-i", path, "-t", "3", "-c:v", "mpeg4", "-c:a", "aac", songs + "real.mp4"});
+  for (const char *name : {"cover.m4a", "cover.mp4", "still.mp4", "plain.mp4", "plain.webm", "real.mp4"}) {
+    LocalMediaDelivery player;
+    CHECK(player.start());
+    player.playlist().addPaths({songs + QLatin1String(name)});
+    CHECK(waitUntil([&] { return player.playlist().items().size() == 1; }));
+    const QByteArray kind = body(ask(player, "POST", "play/1", "X-DaliNira-Player: 1\r\n"));
+    std::cout << name << ": " << kind.constData() << std::endl;
+    const bool video = qstrcmp(name, "real.mp4") == 0;
+    CHECK(kind == (video ? "video" : "audio"));
+    CHECK(body(ask(player, "GET", "bars")).contains(video ? "\"available\":false" : "\"available\":true"));
+    CHECK(waitUntil([&] { return player.playlist().items().first().seconds > 2; }));
+    CHECK((player.playlist().items().first().request.playerKind == LocalMediaPlayerKind::Video) == video);
+    if (qstrncmp(name, "cover", 5) == 0)
+      CHECK(waitUntil([&] { return ask(player, "GET", "i/1/artwork").startsWith("HTTP/1.1 200"); }));
+  }
+  std::cout << "PASS songs with a cover in a video's container are songs" << std::endl;
+  std::cout << "PASS levels at the right time in six formats; refusals; none for videos" << std::endl;
+
+  TabManager tabs;
+  SessionStore store(base + QStringLiteral("/bars-session.json"));
+  WebAudioEffectsController effects;
+  if (bridge) effects.attachNativePipeWireBridge(bridge);
+  effects.setEnabled(false);
+  BrowserServices services;
+  services.profileService = &profile;
+  services.tabManager = &tabs;
+  services.sessionStore = &store;
+  services.audioEffects = &effects;
+  BrowserWindow browser(services);
+  browser.resize(1000, 700);
+  browser.show();
+
+  // The first look: center bass in the equalizer's colour.
+  effects.setSpectrumPalette(QStringLiteral("orange"));
+  // Off until the user wants them.
+  CHECK(effects.playerBarsStyle() == QLatin1String("center") && !effects.playerBarsShown());
+  effects.setPlayerBarsShown(true);
+  MediaPlayerTab ownTab({nullptr, &profile, &effects, false});
+  CHECK(!ownTab.start().isEmpty());
+  LocalMediaDelivery &player = *ownTab.delivery();
+  player.audioReady = [] { return true; };
+  CHECK(player.playNow(*LocalMediaRouting::chosenFileRequest(path)) == 1);
+  int playerTab = -1, otherTab = -1;
+  QMap<QString, double> cpu;
+  std::optional<QByteArray> result;
+  const auto act = [&](const QByteArray &name, const QByteArray &value) -> QByteArray {
+    if (name.startsWith("effects-")) effects.setEnabled(name.endsWith("on"));
+    if (name.startsWith("palette-")) effects.setSpectrumPalette(QString::fromLatin1(name.mid(8)));
+    if (name == "hide") browser.switchTab(otherTab);
+    if (name == "show") browser.switchTab(playerTab);
+    if (name == "cpu/start") cpu = processorSeconds();
+    else if (name.startsWith("cpu/")) {
+      double all = 0;
+      const auto used = processorSeconds();
+      for (auto it = used.cbegin(); it != used.cend(); ++it) {
+        const double part = (it.value() - cpu.value(it.key())) / 5 * 100;
+        all += part;
+        if (part >= 0.5) std::cout << "  " << it.key().toStdString() << ' ' << part << std::endl;
+      }
+      std::cout << "processor with bars " << name.mid(4).constData() << ": " << all << " % of one core" << std::endl;
+    }
+    if (name == "note") std::cout << "milliseconds until the sound goes on after a jump: " << value.constData() << std::endl;
+    if (name == "end") result = value;
+    return {};
+  };
+  ProbedPlayer server(player, kBarsProbe, act);
+  otherTab = browser.addNewTab(QUrl(QStringLiteral("about:blank")));
+  playerTab = browser.addNewTab(server.url());
+  CHECK(playerTab >= 0 && otherTab >= 0);
+  browser.switchTab(playerTab);
+  CHECK(waitUntil([&] { return result.has_value(); }, 150000));
+  const auto passed = [&] {
+    for (const QJsonValue &line : QJsonDocument::fromJson(*result).array()) std::cerr << line.toString().toStdString() << std::endl;
+    return *result == "[]";
+  };
+  CHECK(passed());
+  CHECK(!effects.playerBarsShown() && effects.playerBarsStyle() == QLatin1String("center"));
+  std::cout << "PASS live bars: playing, effects on and off, pause, jump, speed, mute, switch, hidden tab" << std::endl;
+  result.reset();
+  effects.setPlayerBarsShown(true);
+  browser.closeTab(playerTab);
+  CHECK(waitUntil([&] { return browser.tabCount() == 2; }));
+  browser.addNewTab(server.url("/sizes"));
+  CHECK(waitUntil([&] { return result.has_value(); }, 40000));
+  CHECK(passed());
+  std::cout << "PASS the page fits with its bars in windows of five sizes" << std::endl;
+
+  const int opened = browser.openLocalMedia(*LocalMediaRouting::chosenFileRequest(path));
+  CHECK(opened >= 0);
+  auto *ownPlayer = browser.tabInfo(opened).content->findChild<MediaPlayerTab *>();
+  CHECK(ownPlayer);
+  LocalMediaDelivery &own = *ownPlayer->delivery();
+  const auto look = [&] { return QJsonDocument::fromJson(body(ask(own, "GET", "bars"))).object(); };
+  const QByteArray key = "X-DaliNira-Player: 1\r\n";
+  for (const char *bad : {"bars/style/wave", "bars/style/", "bars/palette/white", "bars/x", "bars/style/led/x"})
+    CHECK(ask(own, "POST", bad, key).startsWith("HTTP/1.1 404"));
+  CHECK(look().value("styles").toArray().size() == 4 && !look().contains("palettes"));
+  // Each choice is there again after a restart.
+  for (const char *style : {"bars", "led", "turbine", "center"}) {
+    CHECK(ask(own, "POST", QByteArray("bars/style/") + style, key).startsWith("HTTP/1.1 204"));
+    CHECK(waitUntil([&] { return WebAudioEffectsController().playerBarsStyle() == QLatin1String(style); }));
+  }
+  // The colour is the equalizer's.
+  for (const char *palette : {"blue", "traffic", "purple", "orange", "white", "rainbow"}) {
+    effects.setSpectrumPalette(QLatin1String(palette));
+    CHECK(look().value("palette").toString() == QLatin1String(palette) && look().value("stops").toArray().size() >= 2);
+  }
+  CHECK(ask(own, "POST", "bars/off", key).startsWith("HTTP/1.1 204") && !effects.playerBarsShown());
+  CHECK(waitUntil([] { return !WebAudioEffectsController().playerBarsShown(); }));
+  QSettings().setValue(QStringLiteral("audioEffects/web/spectrum/playerStyle"), QStringLiteral("wave"));
+  CHECK(WebAudioEffectsController().playerBarsStyle() == QLatin1String("bars"));
+  std::cout << "PASS every style is remembered, the colour is the equalizer's" << std::endl;
+  browser.closeTab(opened);
+
+  // The equalizer's own bars are the source: live sound, here from a test.
+  if (!bridge) {
+    dalinira::audio::PipeWireAudioBridge sound;
+    sound.setActiveForTest(true);
+    effects.attachNativePipeWireBridge(&sound);
+    effects.setEnabled(true);
+    effects.setPlayerBarsShown(true);
+    effects.setPlayerBarsStyle(QStringLiteral("center"));
+    const auto tap = effects.spectrumTap();
+    CHECK(tap);
+    bool loud = false;
+    std::vector<float> block(2 * 480);
+    QTimer writer;
+    writer.setTimerType(Qt::PreciseTimer);
+    QElapsedTimer clock, beat;
+    clock.start();
+    qint64 written = 0;
+    QObject::connect(&writer, &QTimer::timeout, &writer, [&] {
+      for (; written < clock.elapsed() / 10; ++written) {
+        for (std::size_t i = 0; i < 480; ++i)
+          block[2 * i] = block[2 * i + 1] = loud ? float(0.6 * std::sin(2 * M_PI * 50 * double(written * 480 + qint64(i)) / 48000)) : 0.0f;
+        if (tap->readerCount() > 0) tap->write(block.data(), 480, 48000);
+      }
+    });
+    writer.start(5);
+    MediaPlayerTab liveTab({nullptr, &profile, &effects, false});
+    CHECK(!liveTab.start().isEmpty());
+    LocalMediaDelivery &live = *liveTab.delivery();
+    live.audioReady = [] { return true; };
+    CHECK(live.playNow(*LocalMediaRouting::chosenFileRequest(path)) == 1);
+    QList<qint64> delays;
+    int pausedReaders = -1, offReaders = -1, standstill = 0;
+    result.reset();
+    ProbedPlayer liveServer(live, kLiveProbe, [&](const QByteArray &name, const QByteArray &value) -> QByteArray {
+      if (name == "silence") loud = false;
+      if (name == "beat") { loud = true; beat.start(); }
+      if (name == "seen") { delays << beat.elapsed(); standstill = std::max(standstill, value.toInt()); }
+      if (name == "paused") pausedReaders = tap->readerCount();
+      if (name == "off") effects.setEnabled(false);
+      if (name == "off-seen") offReaders = tap->readerCount();
+      if (name == "end") result = value;
+      return {};
+    });
+    browser.addNewTab(liveServer.url());
+    CHECK(waitUntil([&] { return result.has_value(); }, 60000));
+    std::cout << "a beat is seen after (ms):";
+    for (const qint64 delay : std::as_const(delays)) std::cout << ' ' << delay;
+    std::cout << "; longest standstill of the page " << standstill << "; readers while paused " << pausedReaders << ", effects off " << offReaders << std::endl;
+    CHECK(passed());
+    std::sort(delays.begin(), delays.end());
+    CHECK(delays.size() == 8 && delays[4] < 150 && pausedReaders == 0 && offReaders == 0);
+    effects.setEnabled(true);
+    browser.closeTab(browser.tabStrip()->currentIndex());
+    CHECK(waitUntil([&] { return tap->readerCount() == 0; }));
+    effects.attachNativePipeWireBridge(nullptr);
+    std::cout << "PASS the bars mirror the live sound; at rest nobody listens" << std::endl;
+  }
+  // To look at: a file of one's own.
+  if (const QString shown = qEnvironmentVariable("DALINIRA_PLAYER_BARS_FILE"); bridge && !shown.isEmpty()) {
+    effects.setPlayerBarsStyle(QStringLiteral("center"));
+    effects.setSpectrumPalette(QStringLiteral("traffic"));
+    effects.setPlayerBarsShown(true);
+    browser.showMaximized();
+    effects.setEnabled(true);
+    browser.showMediaPlayer();
+    std::cout << "SHOWN empty" << std::endl;
+    waitUntil([] { return false; }, 8000);
+    auto *shownPlayer = browser.currentEngineView()->findChild<MediaPlayerTab *>();
+    CHECK(shownPlayer);
+    // The desktop's own dialogs, asked for by the page.
+    for (const char *what : {"add/folder", "add/files"}) {
+      CHECK(ask(*shownPlayer->delivery(), "POST", what, key).startsWith("HTTP/1.1 204"));
+      QPointer<QFileDialog> dialog;
+      CHECK(waitUntil([&] { dialog = browser.currentEngineView()->findChild<QFileDialog *>(); return dialog && dialog->isVisible(); }));
+      waitUntil([] { return false; }, 2500);
+      std::cout << "PASS dialog " << what << (dialog->testOption(QFileDialog::DontUseNativeDialog) ? " (Qt)" : " (desktop)") << std::endl;
+      dialog->reject();
+      CHECK(waitUntil([&] { return !dialog; }));
+    }
+    // Dropped where a file manager drops it: on the engine's own window.
+    QWindow *surface = nullptr;
+    for (QWindow *window : QGuiApplication::allWindows())
+      if (window->inherits("dalinira::engine::wayland::GeckoWaylandPageWindow") && window->isVisible()) surface = window;
+    CHECK(surface);
+    const auto drop = [&](const QUrl &url) {
+      QMimeData data;
+      data.setUrls({url});
+      const QPoint at(surface->width() / 2, surface->height() / 2);
+      QDragEnterEvent enter(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+      QApplication::sendEvent(surface, &enter);
+      QDragMoveEvent move(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+      QApplication::sendEvent(surface, &move);
+      QDropEvent event(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+      if (move.isAccepted()) QApplication::sendEvent(surface, &event);
+      return move.isAccepted();
+    };
+    CHECK(!drop(QUrl(QStringLiteral("https://evil.test/a.mp3"))) && drop(QUrl::fromLocalFile(shown)));
+    const LocalMediaPlaylist &list = shownPlayer->delivery()->playlist();
+    CHECK(waitUntil([&] { return !list.isAdding() && !list.items().isEmpty(); }));
+    std::cout << "PASS files dropped on the page's Wayland window" << std::endl;
+    waitUntil([] { return false; }, 6000);
+    std::cout << "SHOWN list" << std::endl;
+    waitUntil([] { return false; }, 9000);
+  }
+  browser.close();
+  EngineBackend::shutdown();
+  return 0;
+}
+
+// --- the New Tab's media card -------------------------------------------------
+
+// A web page that plays: /name?title=…&next&live. It asks the test's server
+// what to do and tells it what happens.
+const char kMediaSite[] = R"HTML(<!doctype html><meta charset="utf-8"><title>site</title><script>
+const name = location.pathname.slice(1), asked = new URLSearchParams(location.search), session = navigator.mediaSession;
+let before = '';
+const tell = what => fetch('/tell?' + name + '=' + what).catch(() => {});
+const sound = new Audio();
+if (asked.has('live')) {  // a stream without an end
+  sound.volume = 0.002;
+  const stream = new MediaSource();
+  sound.src = URL.createObjectURL(stream);
+  stream.addEventListener('sourceopen', async () => {
+    const part = await (await fetch('/part.webm')).arrayBuffer(), buffer = stream.addSourceBuffer('video/webm; codecs="vp9,opus"');
+    for (let i = 0; i < 30; ++i) {
+      buffer.timestampOffset = i * 4;
+      buffer.appendBuffer(part);
+      await new Promise(done => buffer.addEventListener('updateend', done, {once: true}));
+      if (stream.duration !== Infinity) stream.duration = Infinity;
+    }
+  }, {once: true});
+} else {
+  sound.src = '/song.wav';
+  sound.loop = true;
+}
+const picture = document.createElement('canvas');
+picture.width = 640; picture.height = 360;
+const brush = picture.getContext('2d');
+brush.fillStyle = asked.get('colour') || 'teal';
+brush.fillRect(0, 0, 640, 360);
+let cover = picture.toDataURL();
+if (asked.get('colour')) {
+  picture.width = picture.height = 160;
+  brush.fillStyle = asked.get('colour'); brush.fillRect(0, 0, 160, 160);
+  brush.fillStyle = '#ffffff66'; brush.arc(95, 70, 38, 0, 7); brush.fill();
+  cover = picture.toDataURL('image/jpeg', 0.4);
+}
+session.metadata = new MediaMetadata({title: asked.get('title'), artist: asked.get('artist') || 'Artist of ' + name,
+                                      artwork: [{src: cover, sizes: '640x360'}]});
+if (asked.has('next')) for (const step of ['nexttrack', 'previoustrack']) session.setActionHandler(step, () => { tell(step); if (asked.has('stops')) sound.pause(); });
+// A site that stops itself for a jump.
+if (asked.has('stops')) session.setActionHandler('seekto', to => { sound.currentTime = to.seekTime; sound.pause(); });
+for (const what of ['play', 'pause', 'seeked']) sound.addEventListener(what, () => { { const now = what === 'seeked' ? 'at' + Math.round(sound.currentTime) : what; if (now !== before) tell(before = now); } });
+setInterval(async () => {
+  const order = await (await fetch('/order?' + name)).text();
+  if (order === 'play') sound.play(); else if (order === 'pause') sound.pause();
+}, 150);
+sound.play().catch(error => tell('refused'));
+if (asked.has('leaves')) addEventListener('beforeunload', () => {});  // listens, never objects
+</script><div id="movie_player"><a class="ytp-prev-button" href="/b">b</a><a class="ytp-next-button" href="/n" onclick="tell('clicked')">n</a></div>)HTML";
+
+// The card in the New Tab's own page, with the state and the card the real tabs
+// gave: every position, size, width and language.
+const char kCardLayout[] = R"HTML(<!doctype html><meta charset="utf-8"><title>card</title><script>
+const found = [], state = @@STATE@@, card = @@CARD@@;
+let checked = 0;
+const check = (ok, what) => { ++checked; if (!ok) found.push(what); };
+const shows = e => e.getClientRects().length > 0 && e.ownerDocument.defaultView.getComputedStyle(e).visibility !== 'hidden';
+const box = e => e.getBoundingClientRect();
+const covers = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 3;
+const inside = (a, b) => a.left >= b.left - 1 && a.right <= b.right + 1 && a.top >= b.top - 1 && a.bottom <= b.bottom + 1;
+const text = r => [r.left, r.top, r.right, r.bottom].map(Math.round).join(',');
+async function run() {
+  for (const language of ['tr', 'en', 'fr', 'ar']) {
+    const frame = document.createElement('iframe');
+    frame.style.cssText = 'border:0;width:1280px;height:900px';
+    frame.src = '/card/' + language;
+    await new Promise(done => { frame.onload = done; document.body.append(frame); });
+    const view = frame.contentWindow, doc = frame.contentDocument, $ = id => doc.getElementById(id);
+    // (Without a window the engine hardly refreshes the page.)
+    view.requestAnimationFrame = next => view.setTimeout(() => next(view.performance.now()), 10);
+    view.cancelAnimationFrame = view.clearTimeout;
+    const send = (name, detail) => doc.dispatchEvent(new view.CustomEvent(name, {detail}));
+    const media = (kind, data) => send('DngNewTabMedia', {kind, data});
+    const set = visual => send('DngNewTabState', {...state, visual: {...state.visual, showMediaWidget: true, ...visual}});
+    const root = $('media-card');
+    set({});
+    check(root.hidden, language + ' a card without media');
+    media('card', {...card, look: @@LOOK@@});
+    const title = card.sources.find(s => s.source === card.source).title;
+    check(!root.hidden && $('np-title').textContent === title && !root.querySelector('script,[onerror]') && !doc.querySelector('img[src=x]'), language + ' the title as text');
+    check(card.sources.length === 3 && !$('np-site').disabled, language + ' three to choose from');
+    for (const width of [1600, 1280, 900, 700, 500, 340]) {
+      frame.style.width = width + 'px';
+      for (const widgetPosition of ['bottom', 'left', 'right']) for (const widgetSize of ['compact', 'medium', 'large']) for (const others of [false, true]) {
+        set({widgetPosition, widgetSize, showDownloadsCard: others, showBookmarksWidget: others});
+        view.dispatchEvent(new view.Event('resize'));
+        const where = `${language} ${width}px ${widgetPosition} ${widgetSize}${others ? ' with other cards' : ''}`;
+        const own = box(root);
+        check(shows(root) && own.left >= -1 && own.right <= width + 1 && own.width >= 140, `${where}: card at ${text(own)}`);
+        check(doc.documentElement.scrollWidth <= width, `${where}: scrolls sideways ${doc.documentElement.scrollWidth}`);
+        if (widgetPosition === 'bottom' && width >= 900) check(own.width > 420 && box($('np-play')).left > box($('np-title')).left && covers({...box($('np-play')).toJSON(), left: 0, right: 9e3}, {...box(root.querySelector('.np-cover')).toJSON(), left: 0, right: 9e3}), `${where}: not wide ${text(own)}`);
+        if (widgetPosition !== 'bottom') check(box($('np-play')).top >= box(root.querySelector('.np-cover')).bottom - 1, `${where}: not narrow`);
+        const parts = ['np-bars', 'np-title', 'np-artist', 'np-site', 'np-previous', 'np-play', 'np-next', 'np-time', 'np-seek', 'np-length'].map($)
+          .concat(root.querySelector('.np-cover')).filter(shows);
+        check(parts.length === 11, `${where}: ${parts.length} parts`);
+        for (const part of parts) {
+          check(inside(box(part), own), `${where}: ${part.id || part.className} outside, ${text(box(part))} / ${text(own)}`);
+          if (part.id === 'np-seek') check(box(part).width >= 40 && box(part).height >= 16, `${where}: the slider only ${text(box(part))}`);
+          if (part.closest('.np-controls')) check(box(part).width >= 26 && box(part).height >= 26, `${where}: ${part.id} only ${box(part).width}`);
+        }
+        parts.forEach((a, i) => parts.slice(i + 1).forEach(b => check(!covers(box(a), box(b)), `${where}: ${a.id} covers ${b.id || b.className}`)));
+        for (const other of ['search', 'shortcut-list', 'downloads-card', 'bookmarks-widget'].map($).filter(shows))
+          check(!covers(own, box(other)), `${where}: covers ${other.id}, ${text(own)} / ${text(box(other))}`);
+      }
+    }
+    frame.style.width = '1280px';
+    set({});
+    // The list of sources, by click; it closes again.
+    $('np-site').click();
+    const rows = [...$('np-list').querySelectorAll('button')];
+    check(rows.length === 3 && rows.every(row => shows(row) && inside(box(row), box(root))) && rows.filter(row => row.getAttribute('aria-pressed') === 'true').length === 1, language + ' the list');
+    rows[0]?.click();
+    check($('np-list').hidden, language + ' the list closes');
+    // Bars: every style is drawn, and gone at rest.
+    const heights = new Uint8Array(448).fill(120);
+    for (const style of ['bars', 'led', 'turbine', 'center']) for (const palette of ['blue', 'rainbow']) {
+      media('card', {...card, look: {...@@LOOK@@, style, palette}});
+      media('bars', btoa(String.fromCharCode(...heights)));
+      await new Promise(done => setTimeout(done, 60));
+      const canvas = $('np-bars'), data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+      let lit = 0;
+      for (let i = 3; i < data.length; i += 4) lit += data[i] > 100;
+      check(lit > data.length / 4 * 0.15 && lit < data.length / 4 * 0.75, `${language} ${style} ${palette}: ${lit} of ${data.length / 4}`);
+    }
+    media('rest', null);
+    await new Promise(done => setTimeout(done, 700));
+    check($('np-bars').width === 1, language + ' the picture is let go');
+    // Live: no time, nothing to jump in; what a site cannot do is off.
+    media('card', {...card, look: null, hasPosition: false, duration: 0, canSeek: false, canNext: false, canPrevious: true});
+    check(!shows($('np-progress')) && !shows($('np-bars')) && shows($('np-next')), language + ' live');
+    check($('np-next').disabled && !$('np-previous').disabled && Number(view.getComputedStyle($('np-next')).opacity) < 0.5, language + ' next is off');
+    // The slider: the time goes with it, a message does not pull it away, and
+    // it stays where it was put until the site is there.
+    const long = {...card, look: null, playing: false, hasPosition: true, canSeek: true, duration: 300, position: 20}, seek = $('np-seek');
+    const does = what => seek.dispatchEvent(new view.Event(what, {bubbles: true}));
+    media('card', long);
+    check(!seek.disabled && seek.max === '300' && seek.value === '20' && $('np-time').textContent === '0:20' && $('np-length').textContent === '5:00' && seek.getAttribute('aria-label').length > 3, language + ' the slider at ' + seek.value);
+    does('pointerdown'); seek.value = 150; does('input');
+    media('card', {...long, position: 21});
+    check(seek.value === '150' && $('np-time').textContent === '2:30', language + ' dragged to ' + seek.value);
+    does('change');
+    media('card', {...long, position: 22});
+    check(seek.value === '150', language + ' put at ' + seek.value);
+    media('card', {...long, position: 151});
+    check(seek.value === '151', language + ' jumped to ' + seek.value);
+    media('card', {...long, canSeek: false});
+    check(seek.disabled && shows(seek), language + ' a slider for what cannot jump');
+    // Its text on dark and light wallpapers: a colour, a gradient, a picture.
+    const drawn = document.createElement('canvas');
+    drawn.width = 160; drawn.height = 90;
+    for (const [ground, light] of [['#101820', false], ['#f4f6f8', true], ['linear-gradient(#ffffff,#dce6f2)', true], ['linear-gradient(#1e1b4b,#4338ca)', false], ['picture #fbfbf4', true], ['picture #180a2c', false]]) {
+      set({theme: 'flow', backgroundVisible: true});
+      if (ground.startsWith('picture')) {
+        drawn.getContext('2d').fillStyle = ground.slice(8); drawn.getContext('2d').fillRect(0, 0, 160, 90);
+        doc.body.style.backgroundImage = 'url("' + drawn.toDataURL() + '")';
+      } else {
+        doc.body.style.backgroundImage = ground[0] === '#' ? 'none' : ground;
+        doc.body.style.backgroundColor = ground[0] === '#' ? ground : '';
+      }
+      media('card', {...card, look: null});
+      await new Promise(done => setTimeout(done, 150));
+      check((root.dataset.tone === 'light') === light, `${language} text on ${ground}: ${root.dataset.tone}`);
+    }
+    for (const [theme, visible] of [['plain', true], ['flow', false]]) {
+      set({theme, backgroundVisible: visible});
+      const light = doc.documentElement.dataset.theme === 'light';
+      check((root.dataset.tone === 'light') === light, `${language} text on the page's own ground (${theme}): ${root.dataset.tone}`);
+    }
+    // Both sliders at once, and the state's values.
+    set({mediaCardOpacity: 0, mediaBarsOpacity: 100});
+    check(view.getComputedStyle(root).backgroundColor.endsWith(', 0)') && view.getComputedStyle(root).backdropFilter === 'none', language + ' see-through: ' + view.getComputedStyle(root).backgroundColor);
+    for (const [id, value] of [['media-card-opacity', '100'], ['media-bars-opacity', '40']]) {
+      $(id).value = value;
+      $(id).dispatchEvent(new view.Event('input', {bubbles: true}));
+    }
+    view.getComputedStyle(root).backgroundColor;
+    for (const change of root.getAnimations()) change.finish();  // it does not run without a window
+    check(!view.getComputedStyle(root).backgroundColor.startsWith('rgba') && $('media-card-opacity-value').textContent === '100%' && root.style.getPropertyValue('--np-bars') === '0.4', language + ' the sliders ' + view.getComputedStyle(root).backgroundColor);
+    media('card', null);
+    check(root.hidden, language + ' nothing plays');
+    send('DngNewTabState', {...state, mediaCard: false});
+    check($('media-widget-row').hidden && $('media-widget-sliders').hidden, language + ' no card in private windows');
+    frame.remove();
+  }
+  fetch('/tell?layout=done', {method: 'POST', body: checked + '\n' + found.slice(0, 60).join('\n')});
+}
+addEventListener('load', () => run().catch(error => fetch('/tell?layout=done', {method: 'POST', body: '0\nERROR ' + error + error.stack})));
+</script><body>)HTML";
+
+class MediaSites final : public QTcpServer {
+ public:
+  MediaSites() {
+    CHECK(listen(QHostAddress::LocalHost, 0));
+    connect(this, &QTcpServer::newConnection, this, [this] {
+      while (QTcpSocket *socket = nextPendingConnection()) {
+        connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        connect(socket, &QTcpSocket::readyRead, socket, [this, socket] {
+          const QByteArray request = socket->property("request").toByteArray() + socket->readAll();
+          socket->setProperty("request", request);
+          const qsizetype head = request.indexOf("\r\n\r\n");
+          if (head < 0 || socket->property("answered").toBool()) return;
+          const auto length = QRegularExpression(QStringLiteral("content-length: (\\d+)"), QRegularExpression::CaseInsensitiveOption)
+                                  .match(QString::fromLatin1(request.left(head)));
+          if (request.size() - head - 4 < length.captured(1).toLongLong()) return;
+          socket->setProperty("answered", true);
+          const QByteArray target = request.split(' ').value(1), query = target.mid(target.indexOf('?') + 1);
+          QByteArray body, type = "text/plain";
+          if (target.startsWith("/tell?")) {
+            const QByteArray site = query.left(query.indexOf('=')), what = query.mid(query.indexOf('=') + 1);
+            if (site == "layout") result = request.mid(head + 4);
+            told[site].append(what);
+            if (what == "play" || what == "pause") playing[site] = what == "play";
+          } else if (pages.contains(target)) {
+            body = pages.value(target);
+            type = "text/html; charset=utf-8";
+          } else if (target.startsWith("/order?")) {
+            body = orders.take(query);
+          } else if (target == "/song.wav") {
+            body = song;
+            type = "audio/wav";
+          } else if (target == "/part.webm") {
+            QFile part(QStringLiteral(DALINIRA_FILE_ISOLATION_MEDIA));
+            CHECK(part.open(QIODevice::ReadOnly));
+            body = part.readAll();
+            type = "video/webm";
+          } else if (!target.startsWith("/favicon")) {
+            body = kMediaSite;
+            type = "text/html; charset=utf-8";
+          }
+          socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: " + type + "\r\nContent-Length: " +
+                        QByteArray::number(body.size()) + "\r\n\r\n" + body);
+          socket->disconnectFromHost();
+        });
+      }
+    });
+  }
+  QUrl url(const QString &site, const QString &name, const QString &title, const QString &more = {}) const {
+    return QUrl(QStringLiteral("http://%1.localhost:%2/%3?title=%4%5")
+                    .arg(site).arg(serverPort()).arg(name, QString::fromLatin1(QUrl::toPercentEncoding(title)), more));
+  }
+  QMap<QByteArray, QByteArray> pages;
+  QByteArray result;
+  QMap<QByteArray, QList<QByteArray>> told;
+  QMap<QByteArray, bool> playing;
+  QMap<QByteArray, QByteArray> orders;
+  QByteArray song = barsWav();
+};
+
+// --media-card, real Gecko host: sites that really play, inaudibly, in several
+// tabs; what reaches the New Tab, and which tab each button reaches.
+// (--media-card-window: on the screen, with real clicks; by hand only,
+// DALINIRA_GUI_TESTS=1.)
+int runMediaCard(BrowserProfileService &profile, GeckoSession *session, const QString &base, dalinira::audio::PipeWireAudioBridge *bridge) {
+  QProcess server;
+  server.start(QStringLiteral("pactl"), {"info"});
+  if (!server.waitForFinished(5000) || server.exitCode() != 0) {
+    std::cout << "SKIPPED no sound server" << std::endl;
+    EngineBackend::shutdown();
+    return 77;
+  }
+  const QString prefix = QStringLiteral("ui_gecko/browser/geckoNewTab/");
+  // Off at first; an order from before this card is kept; both opacities stay.
+  {
+    QJsonObject visual = GeckoNewTabController::currentVisualState();
+    CHECK(visual.value("showMediaWidget") == QJsonValue(false) && visual.value("mediaCardOpacity").toInt(-1) == 0 &&
+          visual.value("mediaBarsOpacity").toInt() == 100 && visual.value("widgetOrder").toString() == QLatin1String("downloads,bookmarks,recent,sleeping,media"));
+    QSettings settings;
+    settings.setValue(prefix + "widgetOrder", "sleeping,recent,downloads,bookmarks");
+    settings.setValue(prefix + "mediaCardOpacity", "35");  // as an INI file gives it back
+    settings.setValue(prefix + "mediaBarsOpacity", "60");
+    settings.sync();
+    visual = GeckoNewTabController::currentVisualState();
+    CHECK(visual.value("widgetOrder").toString() == QLatin1String("sleeping,recent,downloads,bookmarks,media") &&
+          visual.value("mediaCardOpacity").toInt() == 35 && visual.value("mediaBarsOpacity").toInt() == 60);
+    settings.setValue(prefix + "widgetOrder", "media,sleeping,recent,downloads,bookmarks");
+    CHECK(GeckoNewTabController::currentVisualState().value("widgetOrder").toString() == QLatin1String("media,sleeping,recent,downloads,bookmarks"));
+    settings.setValue(prefix + "widgetOrder", "sleeping,sleeping,recent,downloads");
+    CHECK(GeckoNewTabController::currentVisualState().value("widgetOrder").toString() == QLatin1String("downloads,bookmarks,recent,sleeping,media"));
+    for (const char *key : {"widgetOrder", "mediaCardOpacity", "mediaBarsOpacity"}) settings.remove(prefix + key);
+    settings.sync();
+  }
+  std::cout << "PASS off by default; the old order of four cards and both opacities are kept" << std::endl;
+
+  // The desktop's media controls are off all the time.
+  dalinira::media::MprisSettings::instance().setEnabled(false);
+
+  // What the New Tab is told.
+  QJsonObject card, state;
+  QString art;
+  int cards = 0, bars = 0, rests = 0, refused = 0;
+  QByteArray everything;
+  QStringList barsTabs;
+  QString mainTab;
+  QObject watcher;
+  QObject::connect(session, &GeckoSession::requestSent, &watcher, [&](const QString &id) {
+    const QJsonObject message = dalinira::engine::GeckoSessionTestAccess::pending(session, id);
+    const QString type = message.value("type").toString();
+    if (qEnvironmentVariableIsSet("DALINIRA_MEDIA_CARD_LOG") && type.contains(QLatin1String("media")) && message.value("kind") != QLatin1String("bars"))
+      std::cerr << "> " << QJsonDocument(message).toJson(QJsonDocument::Compact).left(700).constData() << std::endl;
+    if (type == QLatin1String("load_internal_page") || type == QLatin1String("internal_state")) state = message.value("state").toObject();
+    if (type != QLatin1String("internal_media")) return;
+    const QString kind = message.value("kind").toString();
+    if (kind != QLatin1String("bars") && kind != QLatin1String("art")) everything += QJsonDocument(QJsonArray{message.value("data")}).toJson();
+    if (kind == QLatin1String("card")) { card = message.value("data").toObject(); ++cards; }
+    if (kind == QLatin1String("art")) art = message.value("data").toObject().value("image").toString();
+    if (kind == QLatin1String("rest")) ++rests;
+    if (kind == QLatin1String("bars")) { ++bars; barsTabs << message.value("tabId").toString(); }
+  });
+  QObject::connect(session, &GeckoSession::eventReceived, &watcher, [&](const QJsonObject &event) {
+    if (qEnvironmentVariableIsSet("DALINIRA_MEDIA_CARD_LOG") && event.value("type").toString().startsWith(QLatin1String("media-")))
+      std::cerr << QJsonDocument(event).toJson(QJsonDocument::Compact).left(700).constData() << std::endl;
+    if (event.value("type") == QLatin1String("error") && event.value("command") == QLatin1String("internal_media")) {
+      ++refused;
+      std::cerr << "refused: " << event.value("code").toString().toStdString() << std::endl;
+    }
+  });
+  QObject::connect(session, &GeckoSession::mediaSessionChanged, &watcher, [&](const QJsonObject &report) { mainTab = report.value("tabId").toString(); });
+
+  TabManager tabs;
+  SessionStore store(base + QStringLiteral("/media-card-session.json"));
+  WebAudioEffectsController effects;
+  effects.setEnabled(false);
+  BrowserServices services;
+  services.profileService = &profile;
+  services.tabManager = &tabs;
+  services.sessionStore = &store;
+  services.audioEffects = &effects;
+  auto browserWindow = std::make_unique<BrowserWindow>(services);
+  BrowserWindow &browser = *browserWindow;
+  browser.resize(1300, 860);
+  browser.show();
+  browser.activateWindow();
+  // Why the card is at rest.
+  const auto why = [&](const char *when) {
+    GeckoEngineView *view = qobject_cast<GeckoEngineView *>(browser.currentEngineView());
+    std::cerr << when << ": front " << (view ? view->url().toString().left(40).toStdString() : "-") << ", visible " << (view && view->isVisible())
+              << ", active " << (view && view->isEngineActive()) << ", document " << (view && !view->newTabInstance().isEmpty()) << ", exposed "
+              << (browser.windowHandle() && browser.windowHandle()->isExposed()) << ", effects " << effects.enabled() << ", live " << !!effects.spectrumTap()
+              << ", shown " << QJsonDocument(card).toJson(QJsonDocument::Compact).left(300).constData() << std::endl;
+  };
+  const auto idle = [](int ms) { waitUntil([] { return false; }, ms); };
+  const auto set = [&](const char *key, const QVariant &value) {
+    QSettings settings;
+    settings.setValue(prefix + key, value);
+    settings.sync();
+    for (auto *controller : browser.findChildren<GeckoNewTabController *>()) controller->refreshNow();
+  };
+  const auto indexOf = [&](GeckoEngineView *view) {
+    for (int i = 0; i < browser.tabCount(); ++i) if (geckoView(&browser, i) == view) return i;
+    return -1;
+  };
+  const auto newTab = [&] {
+    GeckoEngineView *view = geckoView(&browser, browser.addNewTab(QUrl(QStringLiteral("dalinira://newtab/"))));
+    CHECK(view && waitUntil([&] { return !view->newTabInstance().isEmpty(); }, 30000));
+    return view;
+  };
+  QPointer<GeckoEngineView> start = newTab();
+  const auto show = [&](GeckoEngineView *view) { browser.switchTab(indexOf(view)); };
+  const auto close = [&](GeckoEngineView *view) {
+    const int count = browser.tabCount();
+    browser.closeTab(indexOf(view));
+    CHECK(waitUntil([&] { return browser.tabCount() == count - 1; }));
+    idle(300);
+    show(start);
+  };
+  set("showMediaWidget", true);
+  idle(600);
+  CHECK(cards == 0 && state.value("mediaCard") == QJsonValue(true));
+
+  MediaSites sites;
+  const auto open = [&](const QUrl &url, const char *name) {
+    GeckoEngineView *view = geckoView(&browser, browser.addNewTab(url));
+    CHECK(view && waitUntil([&] { return sites.playing.value(name); }, 20000));
+    show(start);
+    return QPointer<GeckoEngineView>(view);
+  };
+  const auto shown = [&] {
+    for (const QJsonValue &source : card.value("sources").toArray())
+      if (source.toObject().value("source") == card.value("source")) return source.toObject();
+    return QJsonObject();
+  };
+  const auto idOf = [&](const char *site) {
+    for (const QJsonValue &source : card.value("sources").toArray())
+      if (source.toObject().value("site") == QString::fromLatin1(site)) return source.toObject().value("source").toString();
+    return QString();
+  };
+  const auto shows = [&](const char *site, int count) {
+    const bool right = waitUntil([&] { return shown().value("site") == QString::fromLatin1(site) && card.value("sources").toArray().size() == count; });
+    if (!right) std::cerr << "shown instead of " << site << ": " << QJsonDocument(card).toJson().constData() << std::endl;
+    return right;
+  };
+  // A button of the page, as the host passes it on.
+  const auto press = [&](const char *op, const QString &source, double position = -1) {
+    GeckoEngineView *view = start.data();
+    QJsonObject action{{"kind", "media"}, {"op", op}, {"source", source}};
+    if (position >= 0) action.insert("position", position);
+    emit view->internalAction({{"type", "internal-action"}, {"tabId", view->hostTabId()}, {"instance", view->newTabInstance()}, {"revision", 1},
+                               {"action", action}});
+  };
+  const auto nowPlaying = [&](const char *name, bool playing) { return waitUntil([&] { return sites.playing.value(name) == playing; }); };
+
+  QWindow *surface = nullptr;
+  const auto findSurface = [&] {
+    surface = nullptr;
+    for (QWindow *window : QGuiApplication::allWindows())
+      if (window->inherits("dalinira::engine::wayland::GeckoWaylandPageWindow") && window->isVisible()) surface = window;
+    CHECK(surface);
+  };
+  const auto mouse = [&](QEvent::Type type, const QPointF &at, bool held) {
+    QMouseEvent event(type, at, surface->mapToGlobal(at), type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                      held ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(surface, &event);
+    idle(60);
+  };
+  const auto drag = [&](const QPointF &from, const QPointF &to) {
+    mouse(QEvent::MouseMove, from, false);
+    mouse(QEvent::MouseButtonPress, from, true);
+    for (int i = 1; from != to && i <= 8; ++i) mouse(QEvent::MouseMove, from + (to - from) * i / 8, true);
+    mouse(QEvent::MouseButtonRelease, to, false);
+    idle(700);
+  };
+
+  // A real site, by hand: DALINIRA_MEDIA_CARD_LIVE="address;wait 20;next 1227 413;drag 800>1000 466;…",
+  // the places read from a picture; prints what the card shows after each step.
+  if (const QStringList live = qEnvironmentVariable("DALINIRA_MEDIA_CARD_LIVE").split(QLatin1Char(';'), Qt::SkipEmptyParts); bridge && !live.isEmpty()) {
+    browser.showMaximized();
+    set("widgetSize", "medium");
+    // With the real sound effects, as in the browser: the bars of the site's own sound.
+    if (qEnvironmentVariableIsSet("DALINIRA_MEDIA_CARD_LIVE_EFFECTS")) {
+      effects.attachNativePipeWireBridge(bridge);
+      effects.setEnabled(true);
+      effects.setSpectrumStyle(QStringLiteral("center"));
+      effects.setSpectrumPalette(QStringLiteral("traffic"));
+    }
+    GeckoEngineView *site = geckoView(&browser, browser.addNewTab(QUrl(live.first())));
+    CHECK(site);
+    int barsBefore = 0;
+    for (qsizetype i = 1; i < live.size(); ++i) {
+      const QStringList parts = live[i].split(QLatin1Char(' '));
+      if (parts[0] == QLatin1String("wait")) {
+        idle(parts[1].toInt() * 1000);
+      } else if (parts[0] == QLatin1String("card")) {
+        show(start);
+        idle(2500);
+      } else if (parts[0] == QLatin1String("site")) {
+        show(site);
+        idle(1500);
+      } else if (parts[0] == QLatin1String("sleep")) {  // as in the tab's menu; a question is answered with no
+        auto *gecko = qobject_cast<GeckoBackend *>(EngineBackend::instance());
+        int questions = 0;
+        gecko->setDiscardConfirmation([&](QWidget *, const QString &) { ++questions; return false; });
+        auto *perf = tabs.performanceManager();
+        const auto id = browser.tabInfo(indexOf(site)).uuid;
+        QElapsedTimer waited;
+        waited.start();
+        waitUntil([&] { return perf->canSleepNow(id); }, 30000);  // not while it still loads, as in the menu
+        std::cout << "LIVE can sleep " << perf->canSleepNow(id) << " after " << waited.elapsed() << " ms, loading " << site->isLoading()
+                  << ", protected " << perf->protectedReasons(id).toInt() << ", playing " << site->isMediaPlaying() << std::endl;
+        const bool asked = browser.sleepTabAt(indexOf(site));
+        idle(5000);
+        std::cout << "LIVE asked " << asked << ", asleep " << browser.isTabSleeping(indexOf(site)) << ", questions " << questions << ", refusal "
+                  << site->lifecycleRefusal().toStdString() << std::endl;
+        gecko->setDiscardConfirmation({});
+      } else if (parts[0] == QLatin1String("mute")) {  // YouTube's own key for it
+        findSurface();
+        for (const QEvent::Type type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+          QKeyEvent event(type, Qt::Key_M, Qt::NoModifier, 58, 0, 0, QStringLiteral("m"));
+          QCoreApplication::sendEvent(surface, &event);
+        }
+        idle(500);
+      } else {
+        findSurface();
+        const QStringList way = parts[1].split(QLatin1Char('>'));
+        drag(QPointF(way.first().toDouble(), parts[2].toDouble()), QPointF(way.last().toDouble(), parts[2].toDouble()));
+        idle(1500);
+      }
+      std::cout << "LIVE " << live[i].toStdString() << ": " << (card.isEmpty() ? "no card" : card.value("playing").toBool() ? "playing" : "paused") << " previous "
+                << card.value("canPrevious").toBool() << " next " << card.value("canNext").toBool() << " at " << std::round(card.value("position").toDouble()) << " of "
+                << std::round(card.value("duration").toDouble()) << " \"" << shown().value("title").toString().left(50).toStdString() << "\" "
+                << site->url().toString().mid(8, 60).toStdString() << " bars " << bars - barsBefore << (card.value("look").isObject() ? "" : " (no look)") << std::endl;
+      barsBefore = bars;
+    }
+    browser.close();
+    browserWindow.reset();
+    EngineBackend::shutdown();
+    return 0;
+  }
+
+  // On the screen: what it costs, real clicks, and pictures to look at. The
+  // bars get a lively sound of the test's own; the sites stay inaudible.
+  if (bridge) {
+    dalinira::audio::PipeWireAudioBridge sound;
+    sound.setActiveForTest(true);
+    effects.attachNativePipeWireBridge(&sound);
+    effects.setEnabled(true);
+    effects.setSpectrumStyle(QStringLiteral("center"));
+    effects.setSpectrumPalette(QStringLiteral("blue"));
+    const auto tap = effects.spectrumTap();
+    CHECK(tap);
+    // Made beforehand: the sound's own arithmetic must not be in the figures.
+    constexpr qint64 kBlocks = 500;
+    std::vector<float> music(2 * 480 * kBlocks);
+    for (std::size_t i = 0; i < music.size() / 2; ++i) {
+      const double t = double(i) / 48000;
+      double value = 0;
+      for (int k = 0; k < 24; ++k)
+        value += std::pow(0.88, k) * (0.55 + 0.45 * std::sin(2 * M_PI * (0.7 + 0.13 * k) * t + k)) * std::sin(2 * M_PI * 45 * std::pow(1.28, k) * t);
+      music[2 * i] = music[2 * i + 1] = float(0.12 * value);
+    }
+    QTimer writer;
+    writer.setTimerType(Qt::PreciseTimer);
+    QElapsedTimer clock;
+    clock.start();
+    qint64 written = 0;
+    QObject::connect(&writer, &QTimer::timeout, &writer, [&] {
+      for (; written < clock.elapsed() / 10; ++written) {
+        if (tap->readerCount() > 0) tap->write(music.data() + 2 * 480 * (written % kBlocks), 480, 48000);
+      }
+    });
+    writer.start(5);
+    browser.showMaximized();
+    idle(4000);
+    const auto cost = [&](const char *what) {
+      idle(2500);
+      const QMap<QString, double> before = processorSeconds();
+      QElapsedTimer passed;
+      passed.start();
+      idle(8000);
+      const QMap<QString, double> after = processorSeconds();
+      double sum = 0;
+      std::cout << "CPU " << what << ':';
+      for (auto it = after.cbegin(); it != after.cend(); ++it) {
+        const double share = (it.value() - before.value(it.key())) / double(passed.elapsed()) * 100000;
+        sum += share;
+        if (share > 0.2) std::cout << ' ' << it.key().toStdString() << ' ' << std::round(share * 10) / 10;
+      }
+      std::cout << " | together " << std::round(sum * 10) / 10 << " %" << std::endl;
+    };
+    const auto opening = [&](const char *what) {
+      QList<qint64> times;
+      for (int i = 0; i < 9; ++i) {
+        QElapsedTimer passed;
+        passed.start();
+        GeckoEngineView *view = geckoView(&browser, browser.addNewTab(QUrl(QStringLiteral("dalinira://newtab/"))));
+        CHECK(view && waitUntil([&] { return !view->newTabInstance().isEmpty(); }, 30000));
+        times << passed.elapsed();
+        idle(500);
+        close(view);
+      }
+      std::sort(times.begin(), times.end());
+      std::cout << "OPENING " << what << ": middle " << times[4] << " ms, " << times.first() << " to " << times.last() << std::endl;
+    };
+    const auto picture = [&](const char *name) {
+      idle(1500);
+      std::cout << "SHOWN " << name << std::endl;
+      idle(4500);
+    };
+    const bool measured = !qEnvironmentVariableIsSet("DALINIRA_MEDIA_CARD_PICTURES");
+    if (measured) {
+      idle(25000);  // the start itself is over: extensions, lists
+      set("showMediaWidget", false);
+      cost("card off, no media");
+      opening("card off");
+      set("showMediaWidget", true);
+      cost("card on, no media");
+      // For comparison: any page that changes a small picture 30 times a second.
+      sites.pages["/draw"] = "<!doctype html><title>draw</title><canvas id=c width=570 height=80></canvas><script>"
+                             "let n=0;const p=c.getContext('2d');setInterval(()=>requestAnimationFrame(()=>{p.clearRect(0,0,570,80);"
+                             "for(let i=0;i<95;++i)p.fillRect(i*6,80-(i*7+n*5)%80,4,80);++n}),33)</script>";
+      GeckoEngineView *drawing = geckoView(&browser, browser.addNewTab(QUrl(QStringLiteral("http://draw.localhost:%1/draw").arg(sites.serverPort()))));
+      CHECK(drawing);
+      cost("an ordinary page drawing 30 times a second, no card");
+      show(start);
+    }
+    set("showMediaWidget", true);
+    QPointer<GeckoEngineView> one = open(sites.url("video", "a", QStringLiteral("Gece Yürüyüşü (Canlı Kayıt)"), "&next&artist=Deneme%20Orkestras%C4%B1&colour=slateblue"), "a");
+    CHECK(shows("video.localhost", 1));
+    if (measured) {
+      cost("card on, playing");
+      opening("card on, playing");
+      set("showMediaWidget", false);
+      cost("card off, the same playing");
+      card = {};  // the card of before must not count
+      set("showMediaWidget", true);
+      CHECK(shows("video.localhost", 1));
+      press("pause", idOf("video.localhost"));
+      CHECK(nowPlaying("a", false));
+      cost("card on, paused");
+      press("play", idOf("video.localhost"));
+      CHECK(nowPlaying("a", true));
+    }
+    QSettings().setValue(QStringLiteral("ui_gecko/browser/backgroundVisible"), true);
+    QSettings().setValue(prefix + "theme", "flow");
+    set("widgetSize", "medium");
+    picture("one");
+    QSettings().setValue(QStringLiteral("ui_gecko/browser/backgroundSource"), "custom-color");
+    set("customColor", "#f4f6f8");
+    picture("clear-light");
+    QSettings().setValue(QStringLiteral("ui_gecko/browser/backgroundSource"), "builtin");
+    QPointer<GeckoEngineView> two = open(sites.url("music", "b", QStringLiteral("Sabah Radyosu – Uzun Çalma Listesi"), "&next&colour=darkorange"), "b");
+    QPointer<GeckoEngineView> three = open(sites.url("podcast", "c", QStringLiteral("Teknoloji Sohbetleri 42. Bölüm"), "&colour=seagreen"), "c");
+    CHECK(shows("podcast.localhost", 3));
+    // Real clicks on the engine's own window, at places read from a picture:
+    // "name x y;…", a drag as "name x>x2 y", an arrow key as "name key Right".
+    findSurface();
+    std::cout << "page " << surface->width() << 'x' << surface->height() << " at " << surface->position().x() << ',' << surface->position().y()
+              << ", window " << browser.width() << 'x' << browser.height() << std::endl;
+    picture("three");
+    if (qEnvironmentVariableIsSet("DALINIRA_MEDIA_CARD_CLICKS")) {
+      set("mediaCardOpacity", 40);
+      set("mediaBarsOpacity", 60);
+    }
+    for (const QString &step : qEnvironmentVariable("DALINIRA_MEDIA_CARD_CLICKS").split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+      const QStringList parts = step.split(QLatin1Char(' '));
+      CHECK(parts.size() == 3);
+      sites.told.clear();
+      if (parts[1] == QLatin1String("key")) {
+        for (const QEvent::Type type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+          QKeyEvent event(type, parts[2] == QLatin1String("Left") ? Qt::Key_Left : Qt::Key_Right, Qt::NoModifier, parts[2] == QLatin1String("Left") ? 113 : 114, 0, 0);
+          QCoreApplication::sendEvent(surface, &event);
+        }
+        idle(900);
+      } else {
+        const QStringList way = parts[1].split(QLatin1Char('>'));
+        drag(QPointF(way.first().toDouble(), parts[2].toDouble()), QPointF(way.last().toDouble(), parts[2].toDouble()));
+      }
+      std::cout << "CLICK " << parts[0].toStdString() << ": shown " << shown().value("site").toString().toStdString() << (card.value("playing").toBool() ? " playing" : " paused");
+      for (auto it = sites.told.cbegin(); it != sites.told.cend(); ++it) std::cout << ", " << it.key().constData() << " told " << it.value().join(' ').constData();
+      std::cout << ", front " << browser.currentEngineView()->url().host().toStdString() << ", card background "
+                << GeckoNewTabController::currentVisualState().value("mediaCardOpacity").toInt() << " bars "
+                << GeckoNewTabController::currentVisualState().value("mediaBarsOpacity").toInt() << " on "
+                << GeckoNewTabController::currentVisualState().value("showMediaWidget").toBool() << std::endl;
+      picture(parts[0].toUtf8().constData());
+    }
+    show(start);
+    set("mediaCardOpacity", 70);
+    set("widgetPosition", "right");
+    picture("side");
+    writer.stop();
+    effects.setEnabled(false);
+    effects.attachNativePipeWireBridge(nullptr);
+    browser.close();
+    browserWindow.reset();
+    EngineBackend::shutdown();
+    return 0;
+  }
+
+  // One source: a title that looks like a program, no steps.
+  const QString evil = QStringLiteral("<script>alert(1)</script> & <img src=x onerror=alert(2)>");
+  QPointer<GeckoEngineView> a = open(sites.url("video", "a", evil), "a");
+  CHECK(shows("video.localhost", 1));
+  CHECK(waitUntil([&] { return card.value("playing").toBool() && card.value("hasPosition").toBool() && !art.isEmpty(); }));
+  CHECK(shown().value("title").toString() == evil && card.value("artist").toString() == QLatin1String("Artist of a"));
+  CHECK(!card.value("canNext").toBool() && !card.value("canPrevious").toBool() && card.value("canSeek").toBool());
+  CHECK(std::abs(card.value("duration").toDouble() - 40) < 0.5);
+  {
+    const QImage cover = QImage::fromData(QByteArray::fromBase64(art.mid(art.indexOf(',') + 1).toLatin1()), "JPEG");
+    std::cout << "cover " << cover.width() << 'x' << cover.height() << ", " << art.size() << " characters" << std::endl;
+    CHECK(art.startsWith(QLatin1String("data:image/jpeg;base64,")) && cover.width() == 256 && cover.height() == 144);
+    CHECK(QColor(cover.pixel(128, 70)).green() > 90 && QColor(cover.pixel(128, 70)).red() < 40);
+  }
+  press("next", idOf("video.localhost"));
+  sites.told.clear();
+  idle(1500);
+  press("seek", idOf("video.localhost"));  // without a place: nothing
+  for (const double place : {30.0, 12.0}) {
+    press("seek", idOf("video.localhost"), place);
+    idle(1500);
+  }
+  std::cout << "put at 30 and 12: " << sites.told.value("a").join(' ').constData() << std::endl;
+  CHECK(sites.told.value("a") == (QList<QByteArray>{"at30", "at12"}) && sites.playing.value("a") && card.value("playing").toBool());
+  const int before = cards;
+  idle(3000);
+  CHECK(cards == before);  // the time goes on in the page, without messages
+  std::cout << "PASS one source: title as text, cover from memory, seeking, no next where the site has none" << std::endl;
+
+  // Turned off and on again while the same thing plays: the page is told anew.
+  set("showMediaWidget", false);
+  idle(600);
+  card = {};
+  art.clear();
+  set("showMediaWidget", true);
+  CHECK(shows("video.localhost", 1) && waitUntil([&] { return !art.isEmpty(); }));
+
+  // Two: the newest start is shown; the title is short.
+  QPointer<GeckoEngineView> b = open(sites.url("music", "b", QString(5000, QLatin1Char('x')), "&next"), "b");
+  CHECK(shows("music.localhost", 2) && shown().value("title").toString().size() == 200);
+  CHECK(waitUntil([&] { return card.value("canNext").toBool() && card.value("canPrevious").toBool(); }) && sites.playing.value("a"));
+  sites.told.clear();
+  press("next", card.value("source").toString());
+  CHECK(waitUntil([&] { return sites.told.value("b").contains("nexttrack"); }) && sites.told.value("a").isEmpty());
+  // Chosen: nothing starts or stops.
+  press("select", idOf("video.localhost"));
+  CHECK(shows("video.localhost", 2));
+  idle(700);
+  CHECK(sites.playing.value("a") && sites.playing.value("b"));
+  // Paused on the card: it stays there although the other one plays; the
+  // desktop's controls go to the playing one, as ever.
+  press("pause", idOf("video.localhost"));
+  CHECK(nowPlaying("a", false) && waitUntil([&] { return !card.value("playing").toBool(); }));
+  idle(2500);
+  CHECK(shows("video.localhost", 2) && sites.playing.value("b") && !sites.playing.value("a") && mainTab == b->hostTabId());
+  press("play", idOf("video.localhost"));
+  CHECK(nowPlaying("a", true) && waitUntil([&] { return card.value("playing").toBool(); }) && shows("video.localhost", 2));
+  std::cout << "PASS two sources: choosing, pausing and playing on the card" << std::endl;
+
+  // A site that stops itself for a jump or for the next song goes on playing;
+  // paused on the card it stays paused, and a jump starts nothing.
+  {
+    QPointer<GeckoEngineView> s = open(sites.url("stops", "s", QStringLiteral("Stops"), "&next&stops"), "s");
+    CHECK(shows("stops.localhost", 3) && waitUntil([&] { return card.value("canSeek").toBool() && card.value("canNext").toBool(); }));
+    for (const char *op : {"seek", "next", "previous"}) {
+      sites.told.clear();
+      if (QByteArrayView(op) == "seek") press(op, idOf("stops.localhost"), 25);
+      else press(op, idOf("stops.localhost"));
+      CHECK(waitUntil([&] { return sites.told.value("s").contains("pause"); }) && nowPlaying("s", true));
+      std::cout << op << ": " << sites.told.value("s").join(' ').constData() << std::endl;
+      idle(600);
+    }
+    press("seek", idOf("stops.localhost"), 10);
+    idle(300);
+    press("pause", idOf("stops.localhost"));
+    CHECK(nowPlaying("s", false));
+    idle(2500);
+    CHECK(!sites.playing.value("s"));
+    press("seek", idOf("stops.localhost"), 20);
+    idle(2500);
+    CHECK(!sites.playing.value("s") && sites.playing.value("a") && sites.playing.value("b"));
+    close(s);
+    CHECK(waitUntil([&] { return card.value("sources").toArray().size() == 2; }));
+  }
+  std::cout << "PASS a site that stops itself for a jump or the next song goes on playing" << std::endl;
+
+  // Every test page has YouTube's own buttons; an address that only looks like
+  // YouTube's gets no help from them.
+  {
+    QPointer<GeckoEngineView> y = open(sites.url("www.youtube.com", "y", QStringLiteral("Alike")), "y");
+    CHECK(shows("youtube.com.localhost", 3));
+    idle(1200);
+    CHECK(card.value("canSeek").toBool() && !card.value("canNext").toBool() && !card.value("canPrevious").toBool());
+    press("next", idOf("youtube.com.localhost"));
+    idle(700);
+    CHECK(!sites.told.value("y").contains("clicked"));
+    close(y);
+    CHECK(waitUntil([&] { return card.value("sources").toArray().size() == 2; }));
+  }
+  std::cout << "PASS a site that only looks like YouTube keeps its buttons off" << std::endl;
+
+  // A playing tab sleeps when the user says so, without a question, and the
+  // card goes with it. By the clock only if the setting allows it.
+  {
+    auto *perf = tabs.performanceManager();
+    int questions = 0;
+    auto *gecko = qobject_cast<GeckoBackend *>(EngineBackend::instance());
+    CHECK(perf && gecko);
+    gecko->setDiscardConfirmation([&](QWidget *, const QString &) { ++questions; return false; });
+    QPointer<GeckoEngineView> z = open(sites.url("sleepy", "z", QStringLiteral("Sleepy"), "&leaves"), "z");
+    CHECK(shows("sleepy.localhost", 3) && waitUntil([&] { return z->isMediaPlaying() && z->isAudible() && !z->isLoading(); }, 15000));
+    const auto id = browser.tabInfo(indexOf(z)).uuid;
+    const auto gone = [&] { return perf->isTabDiscarded(id) && card.value("sources").toArray().size() == 2; };
+    const auto again = [&] {
+      show(z);  // wakes it; a page starts its sound only once it was seen
+      CHECK(waitUntil([&] { return z->isMediaPlaying() && z->isAudible() && !z->isLoading(); }, 20000));
+      show(start);
+    };
+    const bool asked = browser.sleepTabAt(indexOf(z)), slept = asked && waitUntil(gone, 10000);
+    if (!slept)
+      std::cerr << "asked " << asked << ", can " << perf->canSleepNow(id) << ", asleep " << perf->isTabDiscarded(id) << ", protected "
+                << perf->protectedReasons(id).toInt() << ", loading " << z->isLoading() << ", refusal " << z->lifecycleRefusal().toStdString()
+                << ", sources " << card.value("sources").toArray().size() << std::endl;
+    CHECK(slept && questions == 0 && !z->isAudible());
+    again();
+    // The other tabs are pinned: those stay awake in any case.
+    const auto pinOthers = [&](bool pinned) {
+      for (int i = 0; i < browser.tabCount(); ++i)
+        if (browser.tabInfo(i).uuid != id) perf->setTabPinned(browser.tabInfo(i).uuid, pinned);
+    };
+    pinOthers(true);
+    const auto mode = perf->policyMode();
+    const auto delay = perf->sleepAfterMs();
+    perf->setSleepMediaTabs(false);
+    perf->setPolicyMode(dalinira::PerformancePolicyMode::MemorySaver);
+    perf->setSleepAfterMs(500);
+    idle(4000);
+    CHECK(!perf->isTabDiscarded(id) && !perf->isTabFrozen(id) && z->isMediaPlaying());
+    perf->setSleepMediaTabs(true);
+    const bool byTheClock = waitUntil(gone, 20000);
+    if (!byTheClock)
+      std::cerr << "by the clock: asleep " << perf->isTabDiscarded(id) << ", protected " << perf->protectedReasons(id).toInt() << ", refusal "
+                << z->lifecycleRefusal().toStdString() << ", sources " << card.value("sources").toArray().size() << std::endl;
+    CHECK(byTheClock && questions == 0);
+    perf->setPolicyMode(mode);
+    perf->setSleepAfterMs(delay);
+    perf->setSleepMediaTabs(false);
+    pinOthers(false);
+    close(z);
+  }
+  std::cout << "PASS a playing tab sleeps by hand, and by the clock only if allowed" << std::endl;
+
+  // Three, one of them live.
+  QPointer<GeckoEngineView> c = open(sites.url("radio", "c", QStringLiteral("Canlı yayın"), "&live"), "c");
+  CHECK(shows("radio.localhost", 3) && waitUntil([&] { return !card.value("hasPosition").toBool(); }));
+  CHECK(!card.value("canSeek").toBool());
+  press("select", idOf("music.localhost"));
+  CHECK(shows("music.localhost", 3));
+  const QJsonObject three = card;
+  // Started anew by the user, in its own tab.
+  show(c);
+  sites.orders["c"] = "pause";
+  CHECK(nowPlaying("c", false));
+  sites.orders["c"] = "play";
+  CHECK(nowPlaying("c", true));
+  show(start);
+  CHECK(shows("radio.localhost", 3));
+  // Something in the background going on by itself takes nothing over.
+  press("select", idOf("music.localhost"));
+  CHECK(shows("music.localhost", 3));
+  sites.orders["a"] = "pause";
+  CHECK(nowPlaying("a", false));
+  sites.orders["a"] = "play";
+  CHECK(nowPlaying("a", true));
+  idle(700);
+  CHECK(shows("music.localhost", 3));
+  // Its tab closed: another one, and its old button does nothing any more.
+  const QString gone = idOf("music.localhost");
+  close(b);
+  CHECK(waitUntil([&] { return !shown().isEmpty() && card.value("sources").toArray().size() == 2 && idOf("music.localhost").isEmpty(); }));
+  show(start);
+  const QString left = card.value("source").toString();
+  press("pause", gone);
+  press("pause", QStringLiteral("0123456789abcdef"));
+  idle(900);
+  CHECK(sites.playing.value("a") && sites.playing.value("c") && card.value("source").toString() == left);
+  std::cout << "PASS three sources: live, a new start, a closed tab; no command for another tab" << std::endl;
+
+  // The title leads to the tab.
+  press("raise", idOf("video.localhost"));
+  CHECK(waitUntil([&] { return browser.currentEngineView() == a; }));
+  show(start);
+
+  // Another site in the same tab is another source.
+  const QString radio = idOf("radio.localhost");
+  c->load(sites.url("talk", "d", QStringLiteral("Söyleşi")));
+  CHECK(waitUntil([&] { return !idOf("talk.localhost").isEmpty() && idOf("talk.localhost") != radio; }, 20000));
+
+  // DaliNira's own player.
+  const QString path = base + QStringLiteral("/own.wav");
+  QFile file(path);
+  CHECK(file.open(QIODevice::WriteOnly) && file.write(sites.song) > 0);
+  file.close();
+  const int own = browser.openLocalMedia(*LocalMediaRouting::chosenFileRequest(path));
+  CHECK(own >= 0);
+  QPointer<GeckoEngineView> player = geckoView(&browser, own);
+  const QByteArray ownName = I18n::text(QStringLiteral("menu.media_player")).toUtf8();
+  idle(1500);
+  start = newTab();  // the player took the empty New Tab's place
+  CHECK(waitUntil([&] { return shown().value("site").toString().toUtf8() == ownName; }, 15000));
+  CHECK(!shown().contains("icon") && shown().value("title").toString().contains(QLatin1String("own")));
+  const QUrl address = player->findChild<MediaPlayerTab *>()->delivery()->playerUrl();
+  for (const QByteArray &secret : {QByteArray("127.0.0.1"), QByteArray("http"), address.path().split('/').value(1).toLatin1(), a->hostTabId().toLatin1(),
+                                   player->hostTabId().toLatin1(), path.toUtf8()})
+    CHECK(!secret.isEmpty() && !everything.contains(secret));
+  close(player);
+  CHECK(waitUntil([&] { return card.value("sources").toArray().size() == 2; }));
+  std::cout << "PASS the own player is a source; no address and no tab's id reaches the page" << std::endl;
+
+  // Private windows: no card, and their media in nobody's card.
+  {
+    const auto privateProfile = std::make_shared<BrowserProfileService>(base + QStringLiteral("/private-profile"), nullptr, nullptr, true);
+    BrowserServices privateServices;
+    privateServices.profileService = privateProfile.get();
+    privateServices.privateProfileOwner = privateProfile;
+    privateServices.audioEffects = &effects;
+    CHECK(privateProfile->isPrivate());
+    privateProfile->setAutoplayPolicy(QStringLiteral("allow"));
+    auto privateWindow = std::make_unique<BrowserWindow>(privateServices);
+    privateWindow->show();
+    const int count = cards;
+    state = {};
+    GeckoEngineView *view = geckoView(privateWindow.get(), privateWindow->addNewTab(QUrl(QStringLiteral("dalinira://newtab/"))));
+    CHECK(view && waitUntil([&] { return !view->newTabInstance().isEmpty(); }, 30000));
+    CHECK(state.value("mediaCard") == QJsonValue(false));
+    const int page = privateWindow->addNewTab(sites.url("secret", "p", QStringLiteral("Gizli")));
+    CHECK(page >= 0 && waitUntil([&] { return sites.playing.value("p"); }, 20000));
+    idle(1500);
+    CHECK(!everything.contains("secret") && !everything.contains("Gizli") && card.value("sources").toArray().size() == 2);
+    for (auto *controller : privateWindow->findChildren<GeckoNewTabController *>()) controller->refreshNow();
+    Q_UNUSED(count);
+    privateWindow->close();
+    privateWindow.reset();
+    idle(300);
+    browser.activateWindow();
+  }
+  std::cout << "PASS private windows have no card and appear in none" << std::endl;
+
+  // The bars: read only while they can be seen and their source plays.
+  if (!bridge) {
+    dalinira::audio::PipeWireAudioBridge sound;
+    sound.setActiveForTest(true);
+    effects.attachNativePipeWireBridge(&sound);
+    effects.setEnabled(true);
+    const auto tap = effects.spectrumTap();
+    CHECK(tap);
+    std::vector<float> block(2 * 480);
+    QTimer writer;
+    writer.setTimerType(Qt::PreciseTimer);
+    QElapsedTimer clock;
+    clock.start();
+    qint64 written = 0;
+    QObject::connect(&writer, &QTimer::timeout, &writer, [&] {
+      for (; written < clock.elapsed() / 10; ++written) {
+        for (std::size_t i = 0; i < 480; ++i) {
+          const double t = double(written * 480 + qint64(i)) / 48000;
+          block[2 * i] = block[2 * i + 1] = float(0.5 * std::sin(2 * M_PI * 50 * t) * (0.5 + 0.5 * std::sin(2 * M_PI * 3 * t)));
+        }
+        if (tap->readerCount() > 0) tap->write(block.data(), 480, 48000);
+      }
+    });
+    writer.start(5);
+    const auto listening = [&](int readers) { return waitUntil([&] { return tap->readerCount() == readers; }, 5000); };
+    const auto silent = [&](const char *when) {
+      const bool stopped = listening(0);
+      idle(200);
+      const int count = bars, told = cards;
+      idle(700);
+      if (!stopped || bars != count || cards != told) std::cerr << "not at rest: " << when << ' ' << tap->readerCount() << ' ' << bars - count << std::endl;
+      return stopped && bars == count && cards == told;
+    };
+    const auto running = [&] {
+      const bool on = listening(1);
+      const int count = bars;
+      const bool moving = on && waitUntil([&] { return bars > count + 5; }, 5000);
+      if (!moving) why("no bars");
+      return moving;
+    };
+    CHECK(card.value("playing").toBool() && running());
+    CHECK(waitUntil([&] { return card.value("look").toObject().value("style").toString() == effects.spectrumStyle(); }));
+    int count = bars;
+    idle(3000);
+    std::cout << "pictures in three seconds: " << bars - count << std::endl;
+    CHECK(bars - count > 45 && bars - count <= 91);
+    effects.setSpectrumStyle(QStringLiteral("led"));
+    effects.setSpectrumPalette(QStringLiteral("orange"));
+    CHECK(waitUntil([&] { return card.value("look").toObject().value("style") == QLatin1String("led") && card.value("look").toObject().value("palette") == QLatin1String("orange"); }));
+    // Several New Tabs: only the one that is seen.
+    QPointer<GeckoEngineView> second = newTab();
+    CHECK(running());
+    barsTabs.clear();
+    idle(500);
+    CHECK(!barsTabs.isEmpty() && barsTabs.count(second->hostTabId()) == barsTabs.size());
+    close(second);
+    CHECK(running());
+    show(a);
+    CHECK(silent("another tab in front"));
+    show(start);
+    CHECK(running());
+    press("pause", card.value("source").toString());
+    CHECK(silent("paused") && rests > 0);
+    press("play", card.value("source").toString());
+    CHECK(running());
+    browser.showMinimized();
+    CHECK(silent("minimised"));
+    browser.showNormal();
+    CHECK(running());
+    set("mediaBarsOpacity", 0);
+    CHECK(silent("bars see-through") && card.value("look").isNull());
+    set("mediaBarsOpacity", 100);
+    CHECK(running());
+    QSettings().setValue(QStringLiteral("ui/reduceMotion"), true);
+    set("mediaBarsOpacity", 90);
+    CHECK(silent("less motion") && card.value("look").isNull());
+    QSettings().remove(QStringLiteral("ui/reduceMotion"));
+    set("mediaBarsOpacity", 100);
+    CHECK(running());
+    effects.setEnabled(false);
+    CHECK(silent("effects off"));
+    effects.setEnabled(true);
+    CHECK(running());
+    set("showMediaWidget", false);
+    CHECK(silent("card off"));
+    sites.orders["a"] = "pause";
+    idle(1200);
+    CHECK(silent("card off, something changes"));
+    set("showMediaWidget", true);
+    CHECK(waitUntil([&] { return card.value("sources").toArray().size() == 2; }));
+    writer.stop();
+    effects.attachNativePipeWireBridge(nullptr);
+    std::cout << "PASS bars at most 30 a second, for the seen New Tab only; at rest nobody listens" << std::endl;
+  }
+
+  // The page itself.
+  {
+    QFile script(QStringLiteral(DALINIRA_NEW_TAB_SCRIPT));
+    CHECK(script.open(QIODevice::ReadOnly) && three.value("sources").toArray().size() == 3);
+    // As in the real page: the script runs before the content is there.
+    const QByteArray code = "<!doctype html><script>" + script.readAll() + "</script>";
+    auto &i18n = dalinira::i18n::LanguageManager::instance();
+    for (const char *language : {"tr", "en", "fr", "ar"}) {
+      i18n.setLanguagePreference(QString::fromLatin1(language));
+      sites.pages.insert(QByteArray("/card/") + language,
+                         code + newTabHtml(QStringLiteral("Google"), {}, {}, 0, true, {}, NewTabTransport::GeckoDocument).toUtf8());
+    }
+    i18n.setLanguagePreference(QStringLiteral("tr"));
+    const auto json = [](const QJsonObject &object) { return QJsonDocument(object).toJson(QJsonDocument::Compact).replace("</", "<\\/"); };
+    QJsonObject look = AudioSpectrumWidget::playerLook(QStringLiteral("blue"));
+    look.insert("style", "bars");
+    QJsonObject shownCard = three;
+    shownCard.insert("hasPosition", true);
+    shownCard.insert("duration", 4000);
+    shownCard.insert("position", 3700);
+    shownCard.insert("canBack", true);
+    shownCard.insert("canForward", true);
+    shownCard.insert("source", idOf("video.localhost"));
+    sites.pages.insert("/layout?title=", QByteArray(kCardLayout).replace("@@STATE@@", json(state)).replace("@@CARD@@", json(shownCard)).replace("@@LOOK@@", json(look)));
+    browser.resize(1700, 1000);
+    CHECK(browser.addNewTab(sites.url("card", "layout", {})) >= 0);
+    CHECK(waitUntil([&] { return !sites.result.isEmpty(); }, 60000));
+    const QList<QByteArray> lines = sites.result.split('\n');
+    for (const QByteArray &line : lines) std::cerr << line.constData() << std::endl;
+    CHECK(lines.size() == 2 && lines[1].isEmpty() && lines[0].toInt() > 20000);
+    std::cout << "PASS the page: three positions, three sizes, six widths, four languages; live, bars, sliders" << std::endl;
+    close(qobject_cast<GeckoEngineView *>(browser.currentEngineView()));
+  }
+
+  // Nothing of it on the disk.
+  QSettings().sync();
+  QFile stored(QSettings().fileName());
+  CHECK(stored.open(QIODevice::ReadOnly) && !stored.readAll().contains("Artist of"));
+  CHECK(refused == 0);
+
+  // The last one closed: no card.
+  close(a);
+  close(c);
+  CHECK(waitUntil([&] { return card.isEmpty(); }));
+  std::cout << "PASS nothing plays: no card" << std::endl;
+  browser.close();
+  browserWindow.reset();
+  EngineBackend::shutdown();
+  return 0;
+}
+
+// --player-list, real Gecko host: the Media Player's list, inaudibly.
+int runPlayerList(BrowserProfileService &profile, GeckoSession *session, const QString &base) {
+  QProcess sound;
+  sound.start(QStringLiteral("pactl"), {"info"});
+  const QString ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+  if (!sound.waitForFinished(5000) || sound.exitCode() != 0 || ffmpeg.isEmpty()) {
+    std::cout << "SKIPPED no sound server or no ffmpeg" << std::endl;
+    EngineBackend::shutdown();
+    return 77;
+  }
+  const auto write = [&](const QString &name, const QByteArray &bytes) {
+    QFile file(base + QLatin1Char('/') + name);
+    CHECK(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size());
+    return file.fileName();
+  };
+  QStringList ten;
+  for (int i = 1; i <= 10; ++i)
+    ten << write(i == 3 ? QStringLiteral("<img src=x onerror=window.hacked=1><script>window.hacked=2<>.wav") : QStringLiteral("song %1.wav").arg(i), quietWav());
+  // An MP3 by its first bytes, and nothing in it.
+  const QByteArray noise = QByteArray::fromHex("49443303000000000000") + QByteArray(6000, 'x');
+  const QString broken = write(QStringLiteral("broken.mp3"), noise), last = write(QStringLiteral("last.mp3"), noise), text = write(QStringLiteral("text.txt"), "text");
+  const QString clip = base + QStringLiteral("/clip.mp4");
+  QProcess encoder;
+  encoder.start(ffmpeg, {"-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x240:r=10:d=8", "-f", "lavfi", "-i", "sine=duration=8", "-af",
+                         "volume=0.001", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", clip});
+  CHECK(encoder.waitForFinished(20000) && encoder.exitCode() == 0);
+
+  TabManager tabs;
+  SessionStore store(base + QStringLiteral("/list-session.json"));
+  WebAudioEffectsController effects;
+  effects.setEnabled(false);
+  effects.setPlayerBarsShown(true);
+  BrowserServices services;
+  services.profileService = &profile;
+  services.tabManager = &tabs;
+  services.sessionStore = &store;
+  services.audioEffects = &effects;
+  BrowserWindow browser(services);
+  browser.resize(1000, 700);
+  browser.show();
+  {
+    MediaPlayerTab own({nullptr, &profile, &effects, false});
+    CHECK(!own.start().isEmpty());
+    LocalMediaDelivery &player = *own.delivery();
+    player.audioReady = [] { return true; };
+    int dialogs = 0, tab = -1;
+    player.filesRequested = [&](bool folder) { dialogs += !folder; };
+    std::optional<QByteArray> result;
+    ProbedPlayer server(player, kListProbe, [&](const QByteArray &name, const QByteArray &value) -> QByteArray {
+      if (name == "add/ten") player.playlist().addPaths(ten);
+      if (name == "add/more") player.playlist().addPaths({broken, clip, text, ten[0], last});
+      if (name == "clear-broken") { player.playlist().clear(); player.playlist().addPaths({broken, last}); }
+      if (name.startsWith("effects-")) effects.setEnabled(name.endsWith("on"));
+      if (name.startsWith("media/"))  // as MprisService passes it on
+        if (auto *view = qobject_cast<GeckoEngineView *>(browser.tabInfo(tab).engineView.data()))
+          session->sendMediaControlAction(view->hostTabId(), QString::fromLatin1(name.mid(6)), 0, 0);
+      if (name == "end") result = value;
+      return {};
+    });
+    tab = browser.addNewTab(server.url());
+    CHECK(tab >= 0);
+    CHECK(waitUntil([&] { return result.has_value(); }, 200000));
+    for (const QJsonValue &line : QJsonDocument::fromJson(*result).array()) std::cerr << line.toString().toStdString() << std::endl;
+    CHECK(*result == "[]" && dialogs == 1);
+    for (const QString &file : std::as_const(ten)) CHECK(QFile::exists(file));
+    browser.closeTab(tab);
+  }
+  std::cout << "PASS the list: ten files, buttons, desktop buttons, by itself, removal, mixed and broken files, names as text, numbers only" << std::endl;
+
+  // The real tab: twenty songs leave nothing behind, and closing ends it all.
+  browser.showMediaPlayer();
+  auto *own = browser.currentEngineView()->findChild<MediaPlayerTab *>();
+  CHECK(own);
+  const QPointer<LocalMediaDelivery> player = own->delivery();
+  player->playlist().addPaths(ten);
+  const auto plays = [&](quint32 id) {
+    auto *view = qobject_cast<GeckoEngineView *>(browser.currentEngineView());
+    const auto *hostView = view ? session->view(view->hostTabId()) : nullptr;
+    return player->currentId() == id && hostView && hostView->isMediaInUse();
+  };
+  CHECK(waitUntil([&] { return plays(1); }, 40000));
+  struct Use { int processes = 0; double megabytes = 0; };
+  const auto use = [] {
+    Use all;
+    QHash<qint64, qint64> parents;
+    QHash<qint64, double> memory;
+    for (const QString &entry : QDir(QStringLiteral("/proc")).entryList(QDir::Dirs)) {
+      QFile status(QStringLiteral("/proc/%1/status").arg(entry));
+      if (!entry.at(0).isDigit() || !status.open(QIODevice::ReadOnly)) continue;
+      const QString text = QString::fromUtf8(status.readAll());
+      static const QRegularExpression parent(QStringLiteral("PPid:\\s+(\\d+)")), own(QStringLiteral("RssAnon:\\s+(\\d+)"));
+      parents.insert(entry.toLongLong(), parent.match(text).captured(1).toLongLong());
+      // (The extensions' process loads uBlock's lists meanwhile: its memory
+      // moves by hundreds of megabytes on its own, up and down.)
+      const bool extensions = text.startsWith(QLatin1String("Name:\tWebExtensions\n"));
+      memory.insert(entry.toLongLong(), extensions ? 0 : own.match(text).captured(1).toDouble() / 1024);
+    }
+    for (auto it = parents.cbegin(); it != parents.cend(); ++it)
+      for (qint64 pid = it.key(); pid > 1; pid = parents.value(pid))
+        if (pid == QCoreApplication::applicationPid()) { ++all.processes; all.megabytes += memory.value(it.key()); break; }
+    return all;
+  };
+  const auto change = [&](int times) {
+    for (int i = 0; i < times; ++i) {
+      const quint32 id = 2 + i % 9;
+      CHECK(player->playNow(player->playlist().find(id)->request) == id);
+      CHECK(waitUntil([&] { return player->currentId() == id; }));
+      waitUntil([] { return false; }, 350);
+    }
+    waitUntil([] { return false; }, 2500);
+    return use();
+  };
+  const Use before = change(4), after = change(20), later = change(20);
+  std::cout << "twenty songs: " << before.processes << " -> " << after.processes << " processes, " << before.megabytes << " -> " << after.megabytes
+            << " MB of their own; twenty more: " << later.processes << ", " << later.megabytes << std::endl;
+  CHECK(later.processes <= before.processes && after.megabytes < before.megabytes + 25 && later.megabytes < after.megabytes + 15);
+  CHECK(player->findChildren<QTcpSocket *>().size() < 12);
+  const quint16 port = player->serverPort();
+  browser.closeTab(browser.tabStrip()->currentIndex());
+  CHECK(waitUntil([&] { return !player; }, 20000));
+  QTcpSocket gone;
+  gone.connectToHost(QHostAddress::LocalHost, port);
+  CHECK(waitUntil([&] { return gone.state() == QAbstractSocket::UnconnectedState; }));
+  CHECK(waitUntil([] { return QProcess::execute(QStringLiteral("pgrep"), {"-P", QString::number(QCoreApplication::applicationPid()), "ffmpeg"}) == 1; }, 5000));
+  std::cout << "PASS song changes leave nothing behind; closing the tab ends the server and ffmpeg" << std::endl;
+  browser.close();
+  EngineBackend::shutdown();
+  return 0;
+}
+
+// --media-player: the Media Player tab, its files and what is kept of them.
 int runMediaPlayer(BrowserProfileService &profile, GeckoSession *session, const QString &base) {
-  const QString id = QStringLiteral("media-player"), playerId = QStringLiteral("local-media-player");
+  const QString id = QStringLiteral("media-player");
   const QString folder = base + QStringLiteral("/benim-muzigim");
   CHECK(QDir().mkpath(folder));
   const auto write = [&](const char *name, const QByteArray &bytes) {
@@ -5988,7 +8006,7 @@ int runMediaPlayer(BrowserProfileService &profile, GeckoSession *session, const 
   };
   const int first = browser.addNewTab(QUrl(QStringLiteral("https://bir.fake.test/")));
   CHECK(first >= 0);
-  CHECK(browser.findChildren<MediaPlayerPage *>().isEmpty());  // nothing runs before it is opened
+  CHECK(browser.findChildren<MediaPlayerTab *>().isEmpty());  // nothing runs before it is opened
 
   // No key is assigned; a page or a command line cannot open it.
   CHECK(dalinira::KeyboardShortcutService::instance().shortcuts(QStringLiteral("dalinira.media_player")).isEmpty());
@@ -5998,68 +8016,109 @@ int runMediaPlayer(BrowserProfileService &profile, GeckoSession *session, const 
   browser.switchTab(first);
   browser.showMediaPlayer();
   CHECK(count(id) == 1);
-  auto *page = browser.findChild<MediaPlayerPage *>();
-  auto *message = page ? page->findChild<QLabel *>(QStringLiteral("media-player-message")) : nullptr;
-  CHECK(message && message->isHidden());
+  const auto playerTab = [&] {
+    for (int i = 0; i < browser.tabCount(); ++i) if (browser.tabInfo(i).internalId == id) return i;
+    return -1;
+  };
+  QPointer<EngineView> view = browser.tabInfo(playerTab()).engineView;
+  auto *player = view->findChild<MediaPlayerTab *>();
+  CHECK(player && player->delivery()->playlist().items().isEmpty());
+  LocalMediaPlaylist &list = player->delivery()->playlist();
+  const auto files = [&] {
+    QStringList names;
+    for (const LocalMediaItem &item : list.items()) names << QFileInfo(item.request.path).fileName();
+    return names;
+  };
+  const auto settled = [&](const QStringList &names) { return waitUntil([&] { return !list.isAdding() && files() == names; }); };
+  auto *omnibox = browser.findChild<QLineEdit *>(QStringLiteral("omnibox"));
+  if (!omnibox) for (QLineEdit *edit : browser.findChildren<QLineEdit *>()) if (edit->text() == QLatin1String("dalinira://media-player")) omnibox = edit;
+  CHECK(omnibox && omnibox->text() == QLatin1String("dalinira://media-player"));
+  CHECK(browser.tabInfo(playerTab()).title == I18n::text(QStringLiteral("menu.media_player")));
   std::cout << "PASS one Media Player tab, opened by the user only" << std::endl;
 
-  // Not media: said so, nothing opens.
-  CHECK(!page->openChosenFile(text) && !message->isHidden() && message->text().contains(QStringLiteral("not.mp3")));
-  CHECK(count(playerId) == 0);
-
-  // Dropped files: one from another application.
-  const auto drop = [&](const QList<QUrl> &urls) {
+  // Files dropped on the page: from another application only, media only.
+  const auto drop = [&](const QList<QUrl> &urls, const char *format = nullptr) {
     QMimeData data;
     data.setUrls(urls);
+    if (format) data.setData(QString::fromLatin1(format), "x");
     QDragEnterEvent enter(QPoint(20, 20), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
-    QApplication::sendEvent(page, &enter);
+    QApplication::sendEvent(view, &enter);
     QDropEvent event(QPointF(20, 20), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
-    if (enter.isAccepted()) QApplication::sendEvent(page, &event);
+    if (enter.isAccepted()) QApplication::sendEvent(view, &event);
     return enter.isAccepted();
   };
-  CHECK(!drop({QUrl(QStringLiteral("https://evil.test/a.mp3"))}) && count(playerId) == 0);
-  CHECK(drop({QUrl::fromLocalFile(song)}) && count(playerId) == 1 && message->isHidden());
-  // The next one takes its place (a page without a document yet cannot close).
+  CHECK(!drop({QUrl(QStringLiteral("https://evil.test/a.mp3"))}) && !drop({QUrl::fromLocalFile(song)}, "text/x-moz-url") && files().isEmpty());
+  CHECK(drop({QUrl::fromLocalFile(song), QUrl::fromLocalFile(text), QUrl::fromLocalFile(other)}) && settled({"gizli-sarki.wav", "diger.wav"}));
+  CHECK(count(id) == 1);
+  // The Downloads page and the downloads popup play in the same tab.
+  LocalMediaOpenRequest downloaded;
+  downloaded.path = write("inen.wav", quietWav());
+  downloaded.allowedRoot = folder;
+  downloaded.playerKind = LocalMediaPlayerKind::Audio;
+  browser.switchTab(first);
+  auto *popup = browser.findChild<DownloadPopup *>();
+  CHECK(popup);
+  emit popup->openLocalMediaRequested(downloaded);
+  CHECK(browser.tabStrip()->currentIndex() == playerTab() && count(id) == 1 && settled({"gizli-sarki.wav", "diger.wav", "inen.wav"}));
+  browser.switchTab(first);
+  CHECK(browser.openLocalMedia(downloaded) == playerTab() && count(id) == 1 && files().size() == 3);
+  downloaded.path = QStringLiteral("/etc/passwd");
+  CHECK(browser.openLocalMedia(downloaded) == -1 && files().size() == 3);
+  browser.switchTab(first);
+  browser.navigateCurrentTab(QUrl(QStringLiteral("https://iki.fake.test/")));
+  browser.showMediaPlayer();
+  CHECK(count(id) == 1 && browser.tabInfo(playerTab()).engineView == view);
+  CHECK(!browser.tabInfo(playerTab()).url.toString().contains(QStringLiteral("diger")) && browser.tabInfo(playerTab()).title == I18n::text(QStringLiteral("menu.media_player")));
+  std::cout << "PASS menu, downloads and dropped files share the one tab" << std::endl;
+
+  // Closing ends it; nothing about the files is kept. (A page without a
+  // document yet cannot close.)
   const auto loaded = [&] {
-    auto *view = qobject_cast<GeckoEngineView *>(browser.currentEngineView());
-    const auto *hostView = view ? session->view(view->hostTabId()) : nullptr;
+    auto *gecko = qobject_cast<GeckoEngineView *>(view.data());
+    const auto *hostView = gecko ? session->view(gecko->hostTabId()) : nullptr;
     return hostView && !hostView->documentId().isEmpty();
   };
   CHECK(waitUntil(loaded));
-  CHECK(page->openChosenFile(other));
-  CHECK(browser.tabInfo(browser.tabStrip()->currentIndex()).title == QLatin1String("diger"));
-  CHECK(waitUntil([&] { return count(playerId) == 1; }));
-  const auto playerTab = [&] {
-    for (int i = 0; i < browser.tabCount(); ++i) if (browser.tabInfo(i).internalId == playerId) return i;
-    return -1;
-  };
-  CHECK(!browser.tabInfo(playerTab()).url.toString().contains(QStringLiteral("diger")));
-  std::cout << "PASS picked and dropped files: media only, one player at a time" << std::endl;
-
-  // Nothing about the file is kept.
+  const QPointer<LocalMediaDelivery> server = player->delivery();
+  browser.closeTab(playerTab());
+  // A file opened meanwhile gets a tab of its own.
+  downloaded.path = other;
+  const int fresh = browser.openLocalMedia(downloaded);
+  CHECK(fresh >= 0 && browser.tabInfo(fresh).engineView && browser.tabInfo(fresh).engineView != view);
+  const uint64_t freshId = browser.tabInfo(fresh).id;
+  CHECK(waitUntil([&] { return !server && count(id) == 1 && browser.tabInfo(playerTab()).id == freshId; }));
+  view = browser.tabInfo(playerTab()).engineView;
   CHECK(waitUntil(loaded));
   browser.closeTab(playerTab());
-  CHECK(waitUntil([&] { return count(playerId) == 0; }));
+  CHECK(waitUntil([&] { return count(id) == 0; }));
   const auto kept = [&](const QString &what) {
-    for (const auto &entry : profile.closedTabs()) if (entry.title.contains(what)) return true;
+    for (const auto &entry : profile.closedTabs()) if (entry.title.contains(what) || entry.url.host() == QLatin1String("127.0.0.1")) return true;
     return false;
   };
   CHECK(!kept(QStringLiteral("diger")) && !kept(QStringLiteral("gizli-sarki")));
+  browser.showMediaPlayer();
+  CHECK(count(id) == 1 && browser.currentEngineView()->findChild<MediaPlayerTab *>()->delivery()->playlist().items().isEmpty());
 
   // A private window's dialog leaves no trace of the folder.
-  MediaPlayerPage privatePage(nullptr, &profile, true);
+  QWidget privatePage;
   privatePage.show();
-  QString opened;
-  QObject::connect(&privatePage, &MediaPlayerPage::openRequested, &privatePage,
-                   [&](const LocalMediaOpenRequest &request) { opened = request.path; });
-  privatePage.findChild<QPushButton *>(QStringLiteral("media-player-open"))->click();
-  QPointer<QFileDialog> dialog = privatePage.findChild<QFileDialog *>();
-  CHECK(dialog && dialog->testOption(QFileDialog::DontUseNativeDialog));
-  dialog->setDirectory(folder);
-  dialog->selectFile(song);
-  CHECK(waitUntil([&] { return dialog->selectedFiles() == QStringList{song}; }));
-  QMetaObject::invokeMethod(dialog, "accept");
-  CHECK(waitUntil([&] { return !dialog && opened == QFileInfo(song).canonicalFilePath(); }));
+  auto *privatePlayer = new MediaPlayerTab({nullptr, &profile, nullptr, true});
+  CHECK(!privatePlayer->start().isEmpty());
+  privatePlayer->attach(&privatePage);
+  const LocalMediaPlaylist &privateList = privatePlayer->delivery()->playlist();
+  for (const bool wholeFolder : {false, true}) {
+    privatePlayer->delivery()->filesRequested(wholeFolder);
+    QPointer<QFileDialog> dialog = privatePage.findChild<QFileDialog *>();
+    CHECK(dialog && dialog->testOption(QFileDialog::DontUseNativeDialog));
+    const QStringList chosen = wholeFolder ? QStringList{folder} : QStringList{song, other};
+    dialog->setDirectory(wholeFolder ? base : folder);
+    if (auto *names = dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit")))
+      names->setText(wholeFolder ? QStringLiteral("benim-muzigim") : QStringLiteral("\"gizli-sarki.wav\" \"diger.wav\""));
+    CHECK(waitUntil([&] { return dialog->selectedFiles() == chosen; }));
+    QMetaObject::invokeMethod(dialog, "accept");
+    // Two files; then the folder's three songs, without the text.
+    CHECK(waitUntil([&] { return !dialog && !privateList.isAdding() && privateList.items().size() == (wholeFolder ? 5 : 2); }));
+  }
   QSettings(QSettings::UserScope, QStringLiteral("QtProject")).sync();
   for (const QString &root : {base, QDir::homePath(), qEnvironmentVariable("XDG_CONFIG_HOME"), qEnvironmentVariable("XDG_DATA_HOME")}) {
     if (root.isEmpty()) continue;
@@ -9445,8 +11504,11 @@ int main(int argc, char *argv[]) {
       !gui &&
       qEnvironmentVariable("DALINIRA_GECKO_HOST_TESTS") != QLatin1String("1"))
     return 77;
+  const bool mediaCardWindow = argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--media-card-window");
+  const bool playerBarsWindow = mediaCardWindow || argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--player-bars-window");
+  if (playerBarsWindow && qEnvironmentVariable("DALINIRA_GUI_TESTS") != QLatin1String("1")) return 77;
   if (!gui)
-    qputenv("QT_QPA_PLATFORM", "offscreen");
+    qputenv("QT_QPA_PLATFORM", playerBarsWindow ? "wayland" : "offscreen");
   // As main.cpp: only the selected engine runs in the process.
   EngineBackend::setSelectedEngineType(EngineType::Gecko);
   QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
@@ -9456,7 +11518,10 @@ int main(int argc, char *argv[]) {
   const bool mediaPlayerMode = !gui && app.arguments().contains(QStringLiteral("--media-player"));
   const bool playbackMode = !gui && app.arguments().contains(QStringLiteral("--local-media-playback"));
   const bool layoutMode = !gui && app.arguments().contains(QStringLiteral("--customize-layout"));
-  if ((playbackMode || layoutMode) && GeckoRuntime::developmentPaths().greDirectory.isEmpty()) return 77;
+  const bool playerListMode = !gui && app.arguments().contains(QStringLiteral("--player-list"));
+  const bool mediaCardMode = !gui && (mediaCardWindow || app.arguments().contains(QStringLiteral("--media-card")));
+  const bool playerBarsMode = playerListMode || mediaCardMode || !gui && (playerBarsWindow || app.arguments().contains(QStringLiteral("--player-bars")));
+  if ((playbackMode || layoutMode || playerBarsMode) && GeckoRuntime::developmentPaths().greDirectory.isEmpty()) return 77;
   const bool linkClicksMode = !gui && app.arguments().contains(QStringLiteral("--link-clicks"));
   const bool workspacesMode = !gui && app.arguments().contains(QStringLiteral("--workspaces"));
   const bool workspacesGridMode = !gui && app.arguments().contains(QStringLiteral("--workspaces-grid"));
@@ -9519,6 +11584,8 @@ int main(int argc, char *argv[]) {
   }
   BrowserProfileService profileService(dataDir, realCore ? &policy : nullptr,
                                        &app);
+  // There the player comes from an ordinary address, which may not start sound.
+  if (playerBarsMode) profileService.setAutoplayPolicy(QStringLiteral("allow"));
   EngineStorageManager storage(dataDir);
   GeckoBackend::Config config;
   const bool realNewTab =
@@ -9744,7 +11811,7 @@ int main(int argc, char *argv[]) {
   }
   config.runtime =
       realNewTab || realCore || lifecycle || proxyContainment || uboHandoff ||
-              waylandStartup || playbackMode || layoutMode
+              waylandStartup || playbackMode || playerBarsMode || layoutMode
           ? GeckoRuntime::developmentPaths()
           : GeckoRuntimePaths{makeFakeRuntime(base + QStringLiteral("/gre")),
                               QStringLiteral(DALINIRA_GECKO_HOST_APP_DIR)};
@@ -9754,6 +11821,13 @@ int main(int argc, char *argv[]) {
 #ifdef DALINIRA_NATIVE_WAYLAND_PREVIEW
   std::shared_ptr<dalinira::engine::wayland::GeckoWaylandHostConnection>
       waylandTransport;
+  if (playerBarsWindow) {
+    dalinira::engine::wayland::GeckoWaylandHostConnection::Config connection;
+    connection.privateRoot = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    connection.gpuFallbackToSoftware = true;
+    config.display = GeckoHostProcess::Display::IntelGpuWaylandPrototype;
+    config.nativeDisplay = std::make_shared<dalinira::engine::wayland::GeckoWaylandHostConnection>(std::move(connection));
+  }
   if (waylandStartup) {
     const QString wlRoot = base + QStringLiteral("/wl");
     CHECK(QDir().mkpath(wlRoot) &&
@@ -9770,6 +11844,12 @@ int main(int argc, char *argv[]) {
       app.arguments().contains(QStringLiteral("--sealed-software-display"))) {
     CHECK(gui);
     config.display = GeckoHostProcess::Display::SoftwareX11;
+  }
+  dalinira::audio::PipeWireAudioBridge *soundBridge = nullptr;
+  if (playerBarsWindow) {
+    soundBridge = new dalinira::audio::PipeWireAudioBridge(&app);
+    CHECK(soundBridge->start());
+    config.audioSinkName = soundBridge->sinkName();
   }
   config.testInput = true; // "test_key": keys typed into the fake host's page
   if (!gui) {
@@ -9889,6 +11969,9 @@ int main(int argc, char *argv[]) {
   if (mediaPlayerMode)
     return runMediaPlayer(profileService, session, base);
   if (layoutMode) return runCustomizeLayout(profileService, base);
+  if (mediaCardMode) return runMediaCard(profileService, session, base, soundBridge);
+  if (playerListMode) return runPlayerList(profileService, session, base);
+  if (playerBarsMode) return runPlayerBars(profileService, base, soundBridge);
   if (playbackMode)
     return runLocalMediaPlayback(profileService, session, base);
   if (linkClicksMode)

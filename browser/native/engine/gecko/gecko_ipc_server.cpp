@@ -1,5 +1,6 @@
 #include "engine/gecko/gecko_ipc_server.h"
 #include "engine/gecko/container_registry.h"
+#include "media/media_card_sources.h"
 
 #include <QDir>
 #include <QFile>
@@ -67,7 +68,7 @@ const QSet<QString> &hostMessageTypes() {
       QStringLiteral("extensions-list"), QStringLiteral("tracker-blocked"),
       QStringLiteral("extension-install"), QStringLiteral("extension-sidebar"),
       QStringLiteral("drm-status"), QStringLiteral("drm-event"),
-      QStringLiteral("media-session"), QStringLiteral("containers-changed"),
+      QStringLiteral("media-session"), QStringLiteral("media-sources"), QStringLiteral("media-art"), QStringLiteral("containers-changed"),
       QStringLiteral("content-process"), QStringLiteral("content-process-gone"),
   };
   return types;
@@ -1602,6 +1603,10 @@ bool GeckoIpcServer::handleFrame(const QByteArray &payload) {
     valid = valid && drm_ && isValidDrmEvent(msg);
   } else if (type == QLatin1String("media-session")) {
     valid = valid && mediaSession_ && isValidMediaSessionEvent(msg);
+  } else if (type == QLatin1String("media-sources")) {
+    valid = valid && mediaSession_ && dalinira::media::MediaCardSources::isValidSourcesEvent(msg);
+  } else if (type == QLatin1String("media-art")) {
+    valid = valid && mediaSession_ && dalinira::media::MediaCardSources::isValidArtEvent(msg);
   } else if (type == QLatin1String("content-process") || type == QLatin1String("content-process-gone")) {
     valid = pageSwap_ && msg.size() == 4 && isValidPageProcessId(msg.value(QStringLiteral("pid")));  // type, sessionId, sequence, pid
   } else if (type == QLatin1String("ack") || type == QLatin1String("error")) {

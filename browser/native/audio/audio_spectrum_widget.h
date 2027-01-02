@@ -2,21 +2,19 @@
 
 #include <QElapsedTimer>
 #include <QFrame>
+#include <QJsonObject>
 #include <QPointer>
 #include <QTimer>
 #include <QVector>
 
-#include <cstdint>
 #include <memory>
 #include <vector>
+
+#include "live_spectrum.h"
 
 class QToolButton;
 class WebAudioEffectsController;
 
-namespace dalinira::audio {
-class SpectrumAnalyzer;
-class SpectrumTap;
-}
 
 // Live level bars above the 32-band equalizer, showing the sound after the
 // effects. Works only while it can be seen: hidden, minimised, scrolled away
@@ -36,6 +34,13 @@ class AudioSpectrumWidget final : public QFrame {
   // False while the page is scrolled so far that this widget is out of view.
   void setScrolledIntoView(bool inView);
 
+  // For the Media Player's page, which draws the same bars itself: the
+  // frequency of every bar; and how many of the lowest belong to the middle
+  // bar of the "center" style, the styles with their names, and the palette's
+  // colours ("stops" from the bottom up).
+  static std::vector<float> barFrequencies();
+  static QJsonObject playerLook(const QString &palette);
+
   State state() const { return state_; }
   QString message() const;
   // Horizontal bar centres in this widget's coordinates.
@@ -43,12 +48,12 @@ class AudioSpectrumWidget final : public QFrame {
   // Several thin bars per slider; the middle one stands exactly above it.
   QVector<qreal> barCentres() const;
   qreal barWidth() const;
-  QVector<float> levels() const { return levels_; }
-  float sliderLevel(int slider) const { return levels_.value(slider * kBarsPerSlider + kBarsPerSlider / 2); }
+  QVector<float> levels() const { return spectrum_.levels(); }
+  float sliderLevel(int slider) const { return spectrum_.levels().value(slider * kBarsPerSlider + kBarsPerSlider / 2); }
 
-  bool isListening() const { return tap_ != nullptr; }
+  bool isListening() const { return spectrum_.tap() != nullptr; }
   bool isDrawing() const { return isListening() && state_ == State::Live; }
-  bool hasBuffersForTest() const { return analyzer_ != nullptr || !samples_.empty(); }
+  bool hasBuffersForTest() const { return spectrum_.hasBuffers(); }
   int timerIntervalForTest() const { return timer_.isActive() ? timer_.interval() : 0; }
 
  protected:
@@ -62,7 +67,7 @@ class AudioSpectrumWidget final : public QFrame {
   static constexpr int kBarsPerSlider = 7;
   class Plot;
   void refreshActivity();
-  void startListening();
+  void startListening(std::shared_ptr<dalinira::audio::SpectrumTap> tap);
   void stopListening();
   void setState(State state);
   void tick();
@@ -74,23 +79,14 @@ class AudioSpectrumWidget final : public QFrame {
   void paintBands(QPainter &painter) const;
 
   QPointer<WebAudioEffectsController> controller_;
-  std::shared_ptr<dalinira::audio::SpectrumTap> tap_;  // set while listening
-  std::unique_ptr<dalinira::audio::SpectrumAnalyzer> analyzer_;
-  std::vector<float> samples_;
-  std::uint64_t startPosition_ = 0;
-  std::uint64_t lastPosition_ = 0;
+  LiveSpectrum spectrum_;
   QElapsedTimer sinceStart_;
-  QElapsedTimer sinceTick_;
-  QElapsedTimer sinceSound_;
   float rainbowTurn_ = 0.0f;  // 0..1, how far the rainbow has moved
   QTimer timer_;
   State state_ = State::NoSound;
   bool inView_ = true;
   bool settling_ = false;  // just opened: no "no sound" text yet
-  QVector<float> levels_;  // 0..1, as drawn
-  QVector<float> peaks_;
-  QVector<float> peakHold_;  // seconds left before a peak line falls; below zero: falling for so long
-  float loudestDb_ = 0.0f;   // follows the loudest bar, so quiet music uses the height too
+  qsizetype bassBars_ = 0;  // how many of the lowest levels the "center" style joins in its middle bar
   QVector<QPointer<QWidget>> sliders_;
   QPointer<QWidget> content_;
   QPointer<QWidget> viewport_;

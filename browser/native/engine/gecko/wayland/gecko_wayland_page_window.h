@@ -528,6 +528,13 @@ class GeckoWaylandPageWindow : public QWindow {
   QTimer dmabufPollTimer_;
   bool freshContent_ = false;     // imported, not yet rendered
   bool refreshPending_ = false;   // presented, its UpdateRequest not yet seen
+  // Something to show differs from the last present. A commit that changed
+  // nothing (Gecko's frame callback commits) leaves it as it is.
+  bool sceneDirty_ = true;
+  int emptyCommitsNotPresented_ = 0;
+  // The live glass reads the page at most every so often: the last frame
+  // before the page rests is read a moment later.
+  QTimer glassCatchUpTimer_;
   quint64 dmabufSerial_ = 0;
   // Per submitted serial: what that commit applied, kept until the serial
   // is presented (or can no longer be).

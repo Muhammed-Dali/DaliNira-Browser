@@ -3,21 +3,18 @@
 #include "i18n/i18n.h"
 #include "i18n/language_manager.h"
 #include "i18n/widget_i18n.h"
-#include "spectrum_analyzer.h"
-#include "spectrum_tap.h"
 #include "web_audio_effects_controller.h"
 
 #include <QAction>
 #include <QActionGroup>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QJsonArray>
 #include <QLinearGradient>
 #include <QMenu>
 #include <QPainter>
 #include <QPaintEvent>
-#include <QPainterPath>
 #include <QPixmap>
-#include <QPolygonF>
 #include <QSignalBlocker>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -26,24 +23,14 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
+#include <utility>
 
 namespace {
-constexpr int kFrameMs = 34;        // at most 30 pictures per second
 constexpr int kIdleMs = 250;        // looking for new sound without drawing
 constexpr int kSettleMs = 400;      // no "no sound" text right after opening
-constexpr int kSoundGapMs = 250;    // longer than any PipeWire block
-constexpr int kSilenceStopMs = 3000;
-constexpr float kAudiblePeak = 3e-5f;  // about -90 dBFS
-constexpr float kStartLoudestDb = -18.0f;
-constexpr float kLeastLoudestDb = -50.0f;  // quieter than this stays low
-constexpr float kLoudestLevel = 0.94f;     // where the loudest bar stands
-constexpr float kContrast = 0.45f;         // 1: height follows the amplitude
-constexpr float kTiltDbPerOctave = 1.5f;   // treble carries less energy
-constexpr float kRiseSeconds = 0.012f;
-constexpr float kFallSeconds = 0.10f;
-constexpr float kPeakHoldSeconds = 0.2f;
-constexpr float kPeakAcceleration = 4.0f;  // heights per second, per second
 constexpr qreal kBarGap = 2.0;
+constexpr float kCentreBassHz = 80.0f;  // the "center" style's middle bar reaches up to here
 constexpr float kRainbowTurnsPerSecond = 0.1f;
 constexpr QColor kPanelColour(0x03, 0x05, 0x06);  // as in the page style
 
@@ -51,8 +38,8 @@ struct Choice { const char *id; const char *nameKey; };
 constexpr std::array<Choice, 4> kStyles{{
     {"bars", "audio.spectrum_style_bars"},
     {"led", "audio.spectrum_style_led"},
-    {"wave", "audio.spectrum_style_wave"},
     {"turbine", "audio.spectrum_style_turbine"},
+    {"center", "audio.spectrum_style_center"},
 }};
 constexpr std::array<Choice, 6> kPalettes{{
     {"blue", "audio.spectrum_color_blue"},
@@ -65,7 +52,7 @@ constexpr std::array<Choice, 6> kPalettes{{
 
 // The sliders' frequencies with evenly spread steps between them; the middle
 // one of every group is the slider's own.
-std::vector<float> barFrequencies(int perSlider) {
+std::vector<float> spreadFrequencies(int perSlider) {
   const QVector<int> &sliders = WebAudioEffectsController::equalizerFrequencies();
   std::vector<float> bars;
   bars.reserve(static_cast<std::size_t>(sliders.size() * perSlider));
@@ -79,6 +66,11 @@ std::vector<float> barFrequencies(int perSlider) {
     }
   }
   return bars;
+}
+
+// How many of the lowest levels the "center" style joins in its middle bar.
+qsizetype centreBassBars(const std::vector<float> &frequencies) {
+  return std::upper_bound(frequencies.cbegin(), frequencies.cend(), kCentreBassHz) - frequencies.cbegin();
 }
 
 QColor rainbowColour(float turn, float saturation) {
@@ -144,17 +136,14 @@ QIcon switchIcon(bool on) {
 QIcon styleIcon(const QString &style) {
   return drawnIcon([&style](QPainter &painter) {
     const QColor colour(0xc9, 0xd7, 0xdf);
-    if (style == QLatin1String("wave")) {
-      QPainterPath path(QPointF(1.5, 11));
-      path.cubicTo(QPointF(5, 11), QPointF(4.5, 3.5), QPointF(8, 3.5));
-      path.cubicTo(QPointF(11.5, 3.5), QPointF(11, 9), QPointF(14.5, 9));
-      painter.setPen(QPen(colour, 1.8, Qt::SolidLine, Qt::RoundCap));
-      painter.drawPath(path);
-      return;
-    }
     if (style == QLatin1String("turbine")) {
       constexpr qreal halves[] = {3, 6.5, 4.5};
       for (int i = 0; i < 3; ++i) painter.fillRect(QRectF(2 + i * 4.5, 8 - halves[i], 3, 2 * halves[i]), colour);
+      return;
+    }
+    if (style == QLatin1String("center")) {
+      constexpr qreal steps[] = {4, 7, 12, 7, 4};
+      for (int i = 0; i < 5; ++i) painter.fillRect(QRectF(1 + i * 3, 14 - steps[i], 2, steps[i]), colour);
       return;
     }
     constexpr qreal heights[] = {6, 12, 9};
@@ -198,11 +187,8 @@ class AudioSpectrumWidget::Plot final : public QWidget {
 };
 
 AudioSpectrumWidget::AudioSpectrumWidget(WebAudioEffectsController *controller, QWidget *parent)
-    : QFrame(parent), controller_(controller) {
-  const qsizetype bands = WebAudioEffectsController::equalizerFrequencies().size() * kBarsPerSlider;
-  levels_.fill(0.0f, bands);
-  peaks_.fill(0.0f, bands);
-  peakHold_.fill(0.0f, bands);
+    : QFrame(parent), controller_(controller), spectrum_(barFrequencies()) {
+  bassBars_ = centreBassBars(barFrequencies());
   dalinira::i18n::bindAccessibleName(this, QStringLiteral("audio.spectrum_name"));
   setStyleSheet(QStringLiteral(R"CSS(
     QToolButton { background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 0; }
@@ -282,6 +268,23 @@ AudioSpectrumWidget::AudioSpectrumWidget(WebAudioEffectsController *controller, 
 }
 
 AudioSpectrumWidget::~AudioSpectrumWidget() { stopListening(); }
+
+std::vector<float> AudioSpectrumWidget::barFrequencies() { return spreadFrequencies(kBarsPerSlider); }
+
+QJsonObject AudioSpectrumWidget::playerLook(const QString &palette) {
+  QJsonArray styles, stops;
+  for (const Choice &choice : kStyles)
+    styles.append(QJsonObject{{QStringLiteral("id"), QLatin1String(choice.id)},
+                              {QStringLiteral("name"), I18n::text(QString::fromLatin1(choice.nameKey))}});
+  const QGradientStops colours = paletteGradient(palette, 1, 0).stops();
+  for (const QGradientStop &stop : colours) stops.append(QJsonArray{stop.first, stop.second.name()});
+  const std::vector<float> frequencies = barFrequencies();
+  return {{QStringLiteral("bars"), static_cast<int>(frequencies.size())},
+          {QStringLiteral("bass"), static_cast<int>(centreBassBars(frequencies))},
+          {QStringLiteral("styles"), styles},
+          {QStringLiteral("palette"), palette},
+          {QStringLiteral("stops"), stops}};
+}
 
 void AudioSpectrumWidget::followSliders(const QVector<QWidget *> &sliders, QWidget *content, QWidget *viewport) {
   sliders_ = QVector<QPointer<QWidget>>(sliders.cbegin(), sliders.cend());
@@ -397,32 +400,23 @@ void AudioSpectrumWidget::refreshActivity() {
   if (state_ != State::Live) setState(State::NoSound);
   if (!canBeSeen()) {
     stopListening();
-  } else if (tap_ != source) {
+  } else if (spectrum_.tap() != source) {
     stopListening();
-    tap_ = source;
-    startListening();
+    startListening(source);
   }
 }
 
-void AudioSpectrumWidget::startListening() {
-  tap_->addReader();
-  lastPosition_ = startPosition_ = tap_->position();
-  samples_.resize(dalinira::audio::SpectrumAnalyzer::kFrames * 2);
+void AudioSpectrumWidget::startListening(std::shared_ptr<dalinira::audio::SpectrumTap> tap) {
+  spectrum_.start(std::move(tap));
   sinceStart_.start();
   settling_ = true;
-  timer_.start(kFrameMs);
+  timer_.start(LiveSpectrum::frameMs());
 }
 
 void AudioSpectrumWidget::stopListening() {
   timer_.stop();
   settling_ = false;
-  if (tap_) tap_->removeReader();
-  tap_.reset();
-  analyzer_.reset();
-  std::vector<float>().swap(samples_);
-  levels_.fill(0.0f);
-  peaks_.fill(0.0f);
-  peakHold_.fill(0.0f);
+  spectrum_.stop();
   if (state_ == State::Live) setState(State::NoSound);
 }
 
@@ -439,87 +433,26 @@ void AudioSpectrumWidget::refreshMessage() {
 }
 
 void AudioSpectrumWidget::tick() {
-  using dalinira::audio::SpectrumAnalyzer;
-  if (!tap_) return;
-  const std::uint64_t end = tap_->position();
-  const auto fresh = static_cast<std::size_t>(std::min<std::uint64_t>(end - lastPosition_, SpectrumAnalyzer::kFrames));
-  lastPosition_ = end;
-  bool audible = false;
-  if (fresh > 0 && tap_->read(end, samples_.data(), fresh))
-    audible = std::any_of(samples_.cbegin(), samples_.cbegin() + static_cast<std::ptrdiff_t>(2 * fresh),
-                          [](float sample) { return std::abs(sample) > kAudiblePeak; });
-  if (audible) sinceSound_.start();
-
-  if (state_ != State::Live) {
-    if (!audible) {
-      if (settling_ && sinceStart_.elapsed() >= kSettleMs) {
-        settling_ = false;
-        timer_.start(kIdleMs);
-        update();
-      }
-      return;
-    }
+  const bool changed = spectrum_.step();
+  if (spectrum_.isLive() && state_ != State::Live) {
     settling_ = false;
-    analyzer_ = std::make_unique<SpectrumAnalyzer>(barFrequencies(kBarsPerSlider));
-    loudestDb_ = kStartLoudestDb;
-    sinceTick_.start();
     setState(State::Live);
-    timer_.start(kFrameMs);
+    timer_.start(LiveSpectrum::frameMs());
   }
-
-  const float seconds = std::min(0.1f, static_cast<float>(sinceTick_.restart()) / 1000.0f);
-  const std::vector<float> *decibels = nullptr;
-  if (sinceSound_.elapsed() < kSoundGapMs) {
-    // Only sound heard since this widget started listening; silence before it.
-    const auto available = static_cast<std::size_t>(
-        std::min<std::uint64_t>(end - startPosition_, SpectrumAnalyzer::kFrames));
-    const auto missing = static_cast<std::ptrdiff_t>(2 * (SpectrumAnalyzer::kFrames - available));
-    std::fill(samples_.begin(), samples_.begin() + missing, 0.0f);
-    if (!tap_->read(end, samples_.data() + missing, available)) return;  // overtaken; the next picture is close
-    decibels = &analyzer_->analyze(samples_.data(), tap_->sampleRate());
+  if (state_ == State::Live && timer_.interval() != LiveSpectrum::frameMs()) timer_.start(LiveSpectrum::frameMs());
+  if (changed) {
+    rainbowTurn_ += spectrum_.seconds() * kRainbowTurnsPerSecond;
+    rainbowTurn_ -= std::floor(rainbowTurn_);
+    plot_->update();
   }
-
-  const auto bars = static_cast<std::size_t>(levels_.size());
-  const auto shownDb = [&](std::size_t bar) {
-    return (*decibels)[bar] + kTiltDbPerOctave * 10.0f * static_cast<float>(bar) / static_cast<float>(bars);
-  };
-  if (decibels) {
-    float loudest = kLeastLoudestDb;
-    for (std::size_t bar = 0; bar < bars; ++bar) loudest = std::max(loudest, shownDb(bar));
-    // Up at once with a loud passage, down slowly after it.
-    loudestDb_ += (loudest - loudestDb_) * (1.0f - std::exp(-seconds / (loudest > loudestDb_ ? 0.08f : 0.8f)));
-  }
-  rainbowTurn_ += seconds * kRainbowTurnsPerSecond;
-  rainbowTurn_ -= std::floor(rainbowTurn_);
-  const float rise = 1.0f - std::exp(-seconds / kRiseSeconds);
-  const float fall = 1.0f - std::exp(-seconds / kFallSeconds);
-  bool changed = false;
-  bool resting = true;
-  for (qsizetype band = 0; band < levels_.size(); ++band) {
-    const float target = decibels
-        ? std::min(1.0f, kLoudestLevel * std::pow(10.0f, (shownDb(static_cast<std::size_t>(band)) - loudestDb_) *
-                                                             kContrast / 20.0f))
-        : 0.0f;
-    float level = levels_[band] + (target - levels_[band]) * (target > levels_[band] ? rise : fall);
-    if (level < 0.004f) level = 0.0f;
-    float peak = peaks_[band];
-    if (level >= peak) {
-      peak = level;
-      peakHold_[band] = kPeakHoldSeconds;
-    } else {
-      peakHold_[band] -= seconds;
-      if (peakHold_[band] < 0.0f) peak = std::max(level, peak + kPeakAcceleration * peakHold_[band] * seconds);
-    }
-    changed |= level != levels_[band] || peak != peaks_[band];
-    resting &= level == 0.0f && peak == 0.0f;
-    levels_[band] = level;
-    peaks_[band] = peak;
-  }
-  if (changed) plot_->update();
-  if (resting && sinceSound_.elapsed() >= kSilenceStopMs) {
-    analyzer_.reset();
+  if (spectrum_.isLive()) return;
+  if (state_ == State::Live) {
     setState(State::NoSound);
     timer_.start(kIdleMs);
+  } else if (settling_ && sinceStart_.elapsed() >= kSettleMs) {
+    settling_ = false;
+    timer_.start(kIdleMs);
+    update();
   }
 }
 
@@ -555,7 +488,8 @@ void AudioSpectrumWidget::paintEvent(QPaintEvent *event) {
 
 void AudioSpectrumWidget::paintBands(QPainter &painter) const {
   const QVector<qreal> centres = barCentres();
-  if (!controller_ || centres.size() < 2 || centres.size() != levels_.size()) return;
+  const QVector<float> &levels = spectrum_.levels(), &peaks = spectrum_.peaks();
+  if (!controller_ || centres.size() < 2 || centres.size() != levels.size()) return;
   const QRectF plot = plotRect();
   QRectF visible = plot;
   if (viewport_ && viewport_->window() == window()) {
@@ -586,35 +520,6 @@ void AudioSpectrumWidget::paintBands(QPainter &painter) const {
   };
   const auto heightOf = [&plot](float level) { return plot.height() * static_cast<qreal>(level); };
 
-  if (style == QLatin1String("wave")) {
-    // Softened over the neighbouring bars. Many short smoothed lines are drawn
-    // several times faster than one long smoothed path.
-    const auto point = [&](qsizetype bar) {
-      const float before = levels_[std::max<qsizetype>(0, bar - 1)];
-      const float after = levels_[std::min(levels_.size() - 1, bar + 1)];
-      const float level = 0.25f * before + 0.5f * levels_[bar] + 0.25f * after;
-      return QPointF(centres[bar], plot.bottom() - 1.5 - (plot.height() - 3.0) * static_cast<qreal>(level));
-    };
-    QPolygonF curve;
-    curve.reserve(centres.size() + 2);
-    for (qsizetype bar = 0; bar < centres.size(); ++bar) curve.push_back(point(bar));
-    QVector<QLineF> line;
-    line.reserve(curve.size() - 1);
-    for (qsizetype i = 1; i < curve.size(); ++i) line.push_back({curve[i - 1], curve[i]});
-    curve.push_back({centres.last(), plot.bottom()});
-    curve.push_back({centres.first(), plot.bottom()});
-    // The line covers the fill's edge, so only the line needs smoothing.
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(brush);
-    painter.setOpacity(0.22);
-    painter.drawPolygon(curve);
-    painter.setOpacity(1.0);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(QPen(brush, 2.0, Qt::SolidLine, Qt::SquareCap));
-    painter.drawLines(line);
-    return;
-  }
-
   // Whole pixels with the same gap everywhere, so thin bars stay sharp.
   const qreal slot = centres[1] - centres[0];
   const auto leftOf = [&](qsizetype bar) { return std::round(centres[bar] - slot / 2.0); };
@@ -638,7 +543,7 @@ void AudioSpectrumWidget::paintBands(QPainter &painter) const {
     for (qsizetype band = 0; band < centres.size(); ++band) {
       const qreal left = leftOf(band);
       const qreal width = widthOf(band);
-      const int lit = static_cast<int>(std::lround(blocks * static_cast<qreal>(levels_[band])));
+      const int lit = static_cast<int>(std::lround(blocks * static_cast<qreal>(levels[band])));
       painter.fillRect(QRectF(left, plot.bottom() - blocks * kBlock, width, (blocks - lit) * kBlock), unlit);
       painter.fillRect(QRectF(left, plot.bottom() - lit * kBlock, width, lit * kBlock), barBrush(band));
     }
@@ -655,10 +560,10 @@ void AudioSpectrumWidget::paintBands(QPainter &painter) const {
       const qreal left = leftOf(band);
       const qreal width = widthOf(band);
       // At least a dash, so the middle line stays visible where it is quiet.
-      const qreal height = std::max(1.0, std::round(half * static_cast<qreal>(levels_[band])));
+      const qreal height = std::max(1.0, std::round(half * static_cast<qreal>(levels[band])));
       painter.fillRect(QRectF(left, middle - height, width, 2.0 * height), barBrush(band));
-      if (peaks_[band] > 0.0f) {
-        const qreal peak = std::max(height, std::round(half * static_cast<qreal>(peaks_[band])));
+      if (peaks[band] > 0.0f) {
+        const qreal peak = std::max(height, std::round(half * static_cast<qreal>(peaks[band])));
         painter.fillRect(QRectF(left, middle - peak - 2.0, width, 2.0), peakBrush(band));
         painter.fillRect(QRectF(left, middle + peak, width, 2.0), peakBrush(band));
       }
@@ -666,13 +571,46 @@ void AudioSpectrumWidget::paintBands(QPainter &painter) const {
     return;
   }
 
-  for (qsizetype band = 0; band < centres.size(); ++band) {
-    const qreal left = leftOf(band);
-    const qreal width = widthOf(band);
-    const qreal height = heightOf(levels_[band]);
-    painter.fillRect(QRectF(left, plot.bottom() - height, width, height), barBrush(band));
-    if (peaks_[band] > 0.0f)
-      painter.fillRect(QRectF(left, std::max(plot.top(), plot.bottom() - heightOf(peaks_[band]) - 3.0), width, 2.0),
-                       peakBrush(band));
+  const auto drawBar = [&](qreal left, qreal width, float level, float peak, qsizetype colourOf) {
+    const qreal height = heightOf(level);
+    painter.fillRect(QRectF(left, plot.bottom() - height, width, height), barBrush(colourOf));
+    if (peak > 0.0f)
+      painter.fillRect(QRectF(left, std::max(plot.top(), plot.bottom() - heightOf(peak) - 3.0), width, 2.0),
+                       peakBrush(colourOf));
+  };
+
+  if (style == QLatin1String("center")) {
+    // One bar with the strongest bass in the middle of what can be seen, and
+    // from there the higher levels outwards, the same on both sides. Not tied
+    // to the sliders: it fills the visible width and stays put when they are
+    // scrolled. Levels without room of their own share a bar, which shows the
+    // highest of them.
+    const auto strongest = [](const QVector<float> &values, qsizetype from, qsizetype to) {
+      return *std::max_element(values.cbegin() + from, values.cbegin() + to);
+    };
+    const int whole = static_cast<int>(visible.width());
+    int middleWidth = std::max(2, static_cast<int>(std::lround(slot - kBarGap)));
+    if ((whole - middleWidth) % 2 != 0) ++middleWidth;  // exactly in the middle
+    const int side = (whole - middleWidth) / 2;
+    const qsizetype higher = levels.size() - bassBars_;
+    if (side < slot || bassBars_ < 1 || higher < 1) return;
+    drawBar(visible.left() + side, middleWidth, strongest(levels, 0, bassBars_), strongest(peaks, 0, bassBars_),
+            bassBars_ - 1);
+    const qsizetype count = std::min(higher, static_cast<qsizetype>(side / slot));
+    for (qsizetype bar = 0; bar < count; ++bar) {
+      const qsizetype from = bassBars_ + bar * higher / count;
+      const qsizetype to = bassBars_ + (bar + 1) * higher / count;
+      const float level = strongest(levels, from, to);
+      const float peak = strongest(peaks, from, to);
+      // Distances from the middle bar's edge, in whole pixels.
+      const qreal inner = static_cast<qreal>(bar * side / count) + kBarGap;
+      const qreal outer = static_cast<qreal>((bar + 1) * side / count);
+      drawBar(visible.left() + side - outer, outer - inner, level, peak, from);
+      drawBar(visible.left() + side + middleWidth + inner, outer - inner, level, peak, from);
+    }
+    return;
   }
+
+  for (qsizetype band = 0; band < centres.size(); ++band)
+    drawBar(leftOf(band), widthOf(band), levels[band], peaks[band], band);
 }

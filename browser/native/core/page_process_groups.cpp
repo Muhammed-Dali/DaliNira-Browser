@@ -125,6 +125,11 @@ int removeGroup(const QString &path) {
   return ::rmdir(QFile::encodeName(path).constData()) == 0 ? 0 : errno;
 }
 
+// See the header for why the groups look like scopes.
+QString groupName(const QString &part) {
+  return QStringLiteral("app-%1-%2.scope").arg(QLatin1String(application_identity::kDesktopFileName), part);
+}
+
 QString failure(const char *step, int error) {
   return QStringLiteral("%1: %2").arg(QLatin1String(step), QString::fromLocal8Bit(std::strerror(error)));
 }
@@ -151,9 +156,7 @@ std::unique_ptr<PageProcessGroups> PageProcessGroups::create(const System &syste
 
   // app-<ApplicationID>-<RANDOM>.scope: desktops and portals read the
   // application, and with it dalinira.desktop, from this name.
-  const QString unit = QStringLiteral("app-%1-%2.scope")
-                           .arg(QLatin1String(application_identity::kDesktopFileName))
-                           .arg(::getpid());
+  const QString unit = groupName(QString::number(::getpid()));
   QString error;
   if (!system.startScope(unit, &error)) {
     *reason = QStringLiteral("systemd gave no scope: ") + error;
@@ -297,16 +300,16 @@ PageProcessGroups::Chunk PageProcessGroups::reclaimChunk(qint64 pid, qint64 byte
 }
 
 void PageProcessGroups::removeEmptyPageGroups() {
-  const QStringList names = QDir(root_).entryList({QStringLiteral("page-*")}, QDir::Dirs | QDir::NoDotAndDotDot);
+  const QStringList names = QDir(root_).entryList({groupName(QStringLiteral("page*"))}, QDir::Dirs | QDir::NoDotAndDotDot);
   for (const QString &name : names) removeGroup(root_ + QLatin1Char('/') + name);
 }
 
 QString PageProcessGroups::mainGroup() const {
-  return root_ + QStringLiteral("/main");
+  return root_ + QLatin1Char('/') + groupName(QStringLiteral("main"));
 }
 
 QString PageProcessGroups::pageGroup(qint64 pid) const {
-  return root_ + QStringLiteral("/page-") + QString::number(pid);
+  return root_ + QLatin1Char('/') + groupName(QStringLiteral("page%1").arg(pid));
 }
 
 }  // namespace dalinira

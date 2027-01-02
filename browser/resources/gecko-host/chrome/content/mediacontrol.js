@@ -5,12 +5,17 @@
  * network stack into the session export directory, and executes validated
  * media-control actions from DaliNira.
  *
+ * While the New Tab's media card asks for it ("media_sources"), every such tab
+ * is reported as well ("media-sources"), and the shown one's cover as a small
+ * picture ("media-art", in memory only). The report above stays as it is.
+ *
  * Web content never receives this object or IPC. */
 "use strict";
 const DngMediaControl = (() => {
   const FEATURE = "media-session-v1";
   const EXPORT_ROOT = Services.env.get("DNG_EXPORT_ROOT");
   const { NetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs");
+  const { PlayerSteps } = ChromeUtils.importESModule("chrome://dng/content/DaliNiraPlayerSteps.sys.mjs");
   const MAX_ART_BYTES = 2 * 1024 * 1024;
   const MAX_TEXT = 512;
   const ALLOWED_KEYS = new Set([
@@ -24,6 +29,19 @@ const DngMediaControl = (() => {
   const tabState = new Map();  // tabId -> { mc, position, artUrl, artToken, artFetchSeq, lastActivated, lastUrl, lastTitle }
   let artSeq = 0;
   let writtenArtFiles = [];
+  // The media card's list.
+  const MAX_SOURCES = 8;
+  const MAX_SOURCE_TEXT = 200;
+  const CARD_ART_EDGE = 256;
+  const MAX_CARD_ART = 32 * 1024;  // as base64
+  const USER_ACTION_MS = 10000;
+  const KEEP_STEP_MS = 400;
+  let sourcesWanted = false;
+  let cardArtTab = "";
+  let lastSources = "";
+  let startCount = 0;
+  let motionQuery = null;
+  let stepsRegistered = false;
 
   function isTorProfileMode() {
     return Services.prefs.getBoolPref("dalinira.tor.mode", false);
@@ -293,6 +311,157 @@ const DngMediaControl = (() => {
   }
 
   function publish() {
+    publishMain();
+    publishSources();
+  }
+
+  // --- the media card -------------------------------------------------------
+
+  // Something the user started: playing for the first time in its tab, or
+  // again while the tab is in front or after a command for it. The next song
+  // of a list in the background is none.
+  function noteStart(t, entry) {
+    const playing = readPlaybackState(entry.mc) === "playing" || !!entry.mc.isPlaying;
+    if (playing && !entry.playing &&
+        (!entry.started || DngTabs.isActive(t) || Date.now() - entry.commandAt < USER_ACTION_MS)) {
+      entry.started = ++startCount;
+      entry.commandAt = 0;  // one command, one start
+    }
+    entry.playing = playing;
+  }
+
+  function reducedMotion() {
+    try {
+      if (!motionQuery) {
+        motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+        motionQuery.addEventListener("change", () => publishSources());
+      }
+      return motionQuery.matches;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function imageMime(bytes) {
+    return bytes[0] === 0x89 ? "image/png" : bytes[0] === 0xff ? "image/jpeg" : bytes[0] === 0x47 ? "image/gif" : "image/webp";
+  }
+
+  // A small JPEG of the cover as base64; "" when it cannot be made.
+  function smallPicture(bytes) {
+    try {
+      const tools = Cc["@mozilla.org/image/tools;1"].getService(Ci.imgITools);
+      const image = tools.decodeImageFromArrayBuffer(bytes.buffer, imageMime(bytes));
+      if (!(image.width > 0 && image.height > 0)) return "";
+      for (const edge of [CARD_ART_EDGE, CARD_ART_EDGE / 2]) {
+        const scale = Math.min(1, edge / Math.max(image.width, image.height));
+        const stream = tools.encodeScaledImage(image, "image/jpeg",
+          Math.max(1, Math.round(image.width * scale)), Math.max(1, Math.round(image.height * scale)));
+        const data = btoa(NetUtil.readInputStreamToString(stream, stream.available()));
+        if (data.length <= MAX_CARD_ART) return data;
+      }
+    } catch (_) {}
+    return "";
+  }
+
+  async function ensureCardArt(t, entry, url) {
+    const art = { url, id: "", data: "" };
+    entry.cardArt = art;
+    const bytes = url.startsWith("data:") ? decodeDataImageUrl(url) : await fetchRemoteImage(url, pagePrincipal(t));
+    if (!bytes || tabState.get(t.id) !== entry || entry.cardArt !== art) return;
+    art.data = smallPicture(bytes);
+    if (!art.data) return;
+    art.id = tokenHex();
+    publishSources();
+  }
+
+  // Something about the media changed, or the card is looked at again. Where
+  // the site says "no next" or "no previous", YouTube's player is asked (see
+  // DaliNiraPlayerSteps.sys.mjs); any other site answers with nothing.
+  async function lookForSteps(t, entry) {
+    if (!sourcesWanted || t.id !== cardArtTab || !isEligibleTab(t)) return;
+    const keys = readSupportedKeys(entry.mc);
+    const look = ++entry.stepLook;
+    const steps = keys.includes("nexttrack") && keys.includes("previoustrack")
+      ? [] : await PlayerSteps.look(t.browser.browsingContext);
+    if (tabState.get(t.id) !== entry || look !== entry.stepLook || String(steps) === String(entry.steps)) return;
+    entry.steps = steps;
+    publishSources();
+  }
+
+  function sourceReport(t, entry) {
+    const pb = readPlaybackState(entry.mc);
+    const meta = readMetadata(t, entry.mc);
+    const pos = currentPositionSnapshot(entry, pb);
+    const title = meta.title.slice(0, MAX_SOURCE_TEXT);
+    if (t.id === cardArtTab) {
+      if (meta.artUrl && meta.artUrl !== entry.cardArt?.url) ensureCardArt(t, entry, meta.artUrl);
+      else if (!meta.artUrl && entry.cardArt && title !== entry.cardTitle) entry.cardArt = null;
+      entry.cardTitle = title;
+    } else {
+      entry.cardArt = null;
+    }
+    let origin = "";
+    try {
+      const uri = t.browser.browsingContext.currentURI;
+      if (uri.schemeIs("https") || uri.schemeIs("http")) origin = `${uri.scheme}://${uri.asciiHostPort}/`;
+    } catch (_) {}
+    return {
+      tabId: t.id,
+      playing: pb === "playing" || !!entry.mc.isPlaying,
+      started: entry.started,
+      title: title.isWellFormed() ? title : title.toWellFormed(),
+      artist: meta.artist.slice(0, MAX_SOURCE_TEXT).toWellFormed(),
+      origin: origin.length <= 300 ? origin : "",
+      artId: entry.cardArt?.id || "",
+      supportedKeys: [...new Set([...readSupportedKeys(entry.mc), ...entry.steps])],
+      hasPosition: pos.hasPosition,
+      duration: pos.duration,
+      position: pos.position,
+      playbackRate: pos.playbackRate,
+    };
+  }
+
+  // Every tab with media, the one pickMainTab() takes first.
+  function publishSources() {
+    if (!sourcesWanted || !enabled || !DngIpc.connected || DngIpc.protocol !== 3) return;
+    const live = [];
+    for (const [id, entry] of tabState) {
+      const t = DngTabs.tabs.get(id);
+      if (!isEligibleTab(t)) continue;
+      const mc = t.browser?.browsingContext?.mediaController;
+      if (!mc || mc !== entry.mc || !isControllerLive(mc)) continue;
+      noteStart(t, entry);
+      if (readPlaybackState(mc) === "none" && !mc.isPlaying && !mc.isActive) continue;
+      live.push([t, entry]);
+    }
+    live.sort(([, a], [, b]) => b.playing - a.playing || b.lastActivated - a.lastActivated);
+    const sources = live.slice(0, MAX_SOURCES).map(([t, entry]) => sourceReport(t, entry));
+    const report = { sources, reducedMotion: reducedMotion() };
+    const key = JSON.stringify(report);
+    if (key === lastSources) return;
+    lastSources = key;
+    for (const [t, entry] of live) {
+      const art = entry.cardArt;
+      if (!art?.id || art.sent) continue;
+      art.sent = true;
+      DngIpc.send("media-art", { tabId: t.id, artId: art.id, data: art.data });
+    }
+    DngIpc.send("media-sources", report);
+  }
+
+  function configureSources(msg) {
+    if (!enabled || typeof msg.wanted !== "boolean" || typeof msg.artTab !== "string" ||
+        (msg.artTab && !/^tab-[0-9a-f]{32}$/.test(msg.artTab))) throw new Error("invalid-argument");
+    if (msg.wanted && !sourcesWanted) lastSources = "";
+    sourcesWanted = msg.wanted;
+    cardArtTab = msg.wanted ? msg.artTab : "";
+    const shown = tabState.get(cardArtTab);
+    if (shown) lookForSteps(DngTabs.tabs.get(cardArtTab), shown);
+    publishSources();
+    return {};
+  }
+
+  function publishMain() {
     if (!enabled || !DngIpc.connected || DngIpc.protocol !== 3) return;
     const chosen = pickMainTab();
     if (!chosen) {
@@ -359,6 +528,7 @@ const DngMediaControl = (() => {
     const entry = tabState.get(tabId);
     if (!entry) return;
     tabState.delete(tabId);
+    stopKeeping(entry);
     if (entry.mc && entry.handlers) {
       for (const [ev, fn] of Object.entries(entry.handlers)) {
         try { entry.mc.removeEventListener(ev, fn); } catch (_) {}
@@ -390,26 +560,39 @@ const DngMediaControl = (() => {
       lastActivated: isControllerLive(mc) ? Date.now() : 0,
       lastUrl: "",
       lastTitle: "",
+      playing: false,
+      started: 0,
+      commandAt: 0,
+      keeping: 0,
+      cardArt: null,
+      cardTitle: "",
+      steps: [],
+      stepLook: 0,
       handlers: {},
     };
     const bump = () => {
       entry.lastActivated = Date.now();
+      noteStart(t, entry);
       publish();
+      lookForSteps(t, entry);
     };
     entry.handlers = {
       activated: bump,
       deactivated: () => {
         entry.position = null;
+        noteStart(t, entry);
         publish();
       },
       playbackstatechange: () => {
         const pb = readPlaybackState(mc);
         if (pb === "playing") entry.lastActivated = Date.now();
+        noteStart(t, entry);
         if (entry.position) currentPositionSnapshot(entry, pb);
         publish();
+        lookForSteps(t, entry);
       },
-      metadatachange: () => publish(),
-      supportedkeyschange: () => publish(),
+      metadatachange: () => { publish(); lookForSteps(t, entry); },
+      supportedkeyschange: () => { publish(); lookForSteps(t, entry); },
       audiblechange: () => {
         if (mc.isAudible) entry.lastActivated = Date.now();
         publish();
@@ -418,6 +601,7 @@ const DngMediaControl = (() => {
         const duration = Number(event?.duration);
         const position = Number(event?.position);
         const rawRate = Number(event?.playbackRate);
+        const before = entry.position?.duration;
         const playbackRate = Number.isFinite(rawRate) && rawRate > 0 && rawRate <= 16 ? rawRate : 1.0;
         if (Number.isFinite(duration) && duration > 0 && duration <= 86400 * 30 &&
             Number.isFinite(position) && position >= 0) {
@@ -433,12 +617,14 @@ const DngMediaControl = (() => {
           entry.position = null;
         }
         publish();
+        if (entry.position?.duration !== before) lookForSteps(t, entry);
       },
     };
     for (const [ev, fn] of Object.entries(entry.handlers)) {
       try { mc.addEventListener(ev, fn); } catch (_) {}
     }
     tabState.set(t.id, entry);
+    noteStart(t, entry);
     if (isControllerLive(mc)) publish();
   }
 
@@ -454,11 +640,34 @@ const DngMediaControl = (() => {
     observeTab(t);
   }
 
+  // The card's jump and its next or previous: what played goes on playing. A
+  // site that stops itself for it, as some do in a tab behind, is started
+  // again. Over as soon as the user is in that tab or gives another command.
+  function keepPlaying(t, entry, forMs) {
+    const until = Date.now() + forMs;
+    let stopped = 0;
+    entry.keeping = setInterval(() => {
+      if (tabState.get(t.id) !== entry || !isEligibleTab(t) || DngTabs.isActive(t) || Date.now() > until) {
+        stopKeeping(entry);
+        return;
+      }
+      stopped = entry.mc.isPlaying ? 0 : stopped + 1;
+      if (stopped < 3 || !isControllerLive(entry.mc)) return;
+      stopped = 0;
+      entry.mc.play();
+    }, KEEP_STEP_MS);
+  }
+  function stopKeeping(entry) {
+    clearInterval(entry.keeping);
+    entry.keeping = 0;
+  }
+
   function action(msg) {
     if (!enabled) throw new Error("invalid-argument");
     const act = msg.action;
     if (typeof act !== "string" ||
-        !["play", "pause", "playpause", "stop", "next", "previous", "seek", "set_position"].includes(act)) {
+        !["play", "pause", "playpause", "stop", "next", "previous", "seek", "set_position",
+         "card_next", "card_previous", "card_seek"].includes(act)) {
       throw new Error("invalid-argument");
     }
     const t = DngTabs.tabs.get(msg.tabId);
@@ -466,6 +675,9 @@ const DngMediaControl = (() => {
     const mc = t.browser?.browsingContext?.mediaController;
     if (!mc) throw new Error("tab-busy");
     const entry = tabState.get(t.id);
+    if (entry) entry.commandAt = ["play", "playpause", "next", "previous", "card_next", "card_previous"].includes(act) ? Date.now() : 0;
+    if (entry) stopKeeping(entry);
+    const played = mc.isPlaying;
     switch (act) {
       case "play": mc.play(); break;
       case "pause": mc.pause(); break;
@@ -501,6 +713,30 @@ const DngMediaControl = (() => {
         mc.seekTo(pos, false);
         break;
       }
+      case "card_next":
+      case "card_previous": {
+        const step = act === "card_next" ? "next" : "previous";
+        if (!readSupportedKeys(mc).includes(step + "track")) PlayerSteps.press(t.browser.browsingContext, step);
+        else if (step === "next") mc.nextTrack();
+        else mc.prevTrack();
+        if (played && entry) keepPlaying(t, entry, 10000);
+        break;
+      }
+      case "card_seek": {
+        const pos = Number(msg.position);
+        if (!Number.isFinite(pos) || pos < 0 || pos > 86400 * 30) throw new Error("invalid-argument");
+        const keys = readSupportedKeys(mc);
+        // As the desktop's slider does; a site that only jumps gets the distance.
+        if (keys.includes("seekto") || !entry?.position) {
+          mc.seekTo(pos, false);
+        } else {
+          const distance = pos - currentPositionSnapshot(entry, readPlaybackState(mc)).position;
+          if (distance >= 0) mc.seekForward(distance);
+          else mc.seekBackward(-distance);
+        }
+        if (played && entry) keepPlaying(t, entry, 5000);
+        break;
+      }
     }
     return {};
   }
@@ -509,11 +745,18 @@ const DngMediaControl = (() => {
     enabled = !isTorProfileMode() && !!EXPORT_ROOT &&
               Array.isArray(features) && features.includes(FEATURE);
     lastPayload = "";
+    lastSources = "";
+    sourcesWanted = false;
+    cardArtTab = "";
+    if (enabled && !stepsRegistered) {
+      stepsRegistered = true;
+      PlayerSteps.register();
+    }
     if (enabled) {
       for (const t of DngTabs.tabs.values()) observeTab(t);
       publish();
     }
   }
 
-  return { feature: FEATURE, get enabled() { return enabled; }, negotiate, observeTab, poll, retire, action };
+  return { feature: FEATURE, get enabled() { return enabled; }, negotiate, observeTab, poll, retire, action, configureSources };
 })();

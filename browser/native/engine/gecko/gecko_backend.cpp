@@ -31,6 +31,7 @@
 #include "engine/gecko/gecko_session.h"
 #include "engine/gecko/gecko_shortcut_router.h"
 #include "i18n/i18n.h"
+#include "media/media_card_sources.h"
 #include "media/mpris_service.h"
 #include "media/mpris_settings.h"
 
@@ -136,16 +137,27 @@ GeckoBackend::GeckoBackend(Config config, QObject *parent)
               }
               session_->sendMediaControlAction(tabId, action, offsetSec, positionSec);
             });
-    connect(mpris_, &dalinira::media::MprisService::raiseRequested, this, [this](const QString &tabId) {
-      GeckoEngineView *view = viewShowing(tabId);
-      if (!view) return;
-      emit mediaRaiseRequested(view);
-      if (QWidget *win = view->window()) {
-        if (win->isMinimized()) win->showNormal();
-        win->raise();
-        win->activateWindow();
-      }
+    connect(mpris_, &dalinira::media::MprisService::raiseRequested, this, &GeckoBackend::raiseMediaTab);
+
+    using dalinira::media::MediaCardSources;
+    mediaCardSources_ = new MediaCardSources(this);
+    connect(session_, &GeckoSession::mediaSourcesChanged, mediaCardSources_, &MediaCardSources::apply);
+    connect(session_, &GeckoSession::mediaArtReceived, mediaCardSources_, &MediaCardSources::applyArt);
+    connect(session_, &GeckoSession::viewClosed, mediaCardSources_,
+            [this](GeckoSessionView *view) { mediaCardSources_->tabClosed(view->tabId()); });
+    connect(session_, &GeckoSession::ready, mediaCardSources_, &MediaCardSources::hostReady);
+    connect(session_, &GeckoSession::disconnected, mediaCardSources_, &MediaCardSources::clear);
+    connect(session_, &GeckoSession::hostExited, mediaCardSources_, &MediaCardSources::clear);
+    const auto ready = [this] { return session_->state() == GeckoSession::State::Ready && session_->supportsMediaSession(); };
+    connect(mediaCardSources_, &MediaCardSources::requestSources, this, [this, ready](bool wanted, const QString &artTab) {
+      if (ready())
+        session_->submit(QStringLiteral("media_sources"), {{QStringLiteral("wanted"), wanted}, {QStringLiteral("artTab"), artTab}});
     });
+    connect(mediaCardSources_, &MediaCardSources::actionRequested, this,
+            [this, ready](const QString &tabId, const QString &action, double positionSec) {
+              if (ready()) session_->sendMediaControlAction(tabId, action, 0, positionSec);
+            });
+    connect(mediaCardSources_, &MediaCardSources::raiseRequested, this, &GeckoBackend::raiseMediaTab);
   }
   connect(session_, &GeckoSession::workerNetworkRequested, this, [this](const QJsonObject &request) {
     const auto decision = siteProtection_ ? siteProtection_->decideRequest(
@@ -707,6 +719,17 @@ GeckoEngineView *GeckoBackend::viewShowing(const QString &tabId) const {
     if (view && view->hostTabId() == tabId) return view;
   }
   return nullptr;
+}
+
+void GeckoBackend::raiseMediaTab(const QString &tabId) {
+  GeckoEngineView *view = viewShowing(tabId);
+  if (!view) return;
+  emit mediaRaiseRequested(view);
+  if (QWidget *win = view->window()) {
+    if (win->isMinimized()) win->showNormal();
+    win->raise();
+    win->activateWindow();
+  }
 }
 
 GeckoSessionView *GeckoBackend::takeHostTab(GeckoEngineView *view, const QString &windowId) {
