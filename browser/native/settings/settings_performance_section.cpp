@@ -431,14 +431,34 @@ QWidget *SettingsPage::createPerformanceSection() {
                                    I18n::text(QStringLiteral("settings.performance.power_saver_desc")), powerButton, powerCard);
   const auto syncPower = [powerButton, powerRow] {
     const auto *saver = PowerSaver::instance();
+    const auto mode = saver ? saver->mode() : PowerSaver::storedMode();
+    const bool battery = !saver || saver->hasBattery();
+    const QString title = I18n::text(battery ? QStringLiteral("settings.performance.power_saver")
+                                             : QStringLiteral("settings.performance.power_saver_no_battery"));
+    powerRow->setTitle(title);
+    powerButton->setAccessibleName(title);
     const QSignalBlocker block(powerButton);
     powerButton->clear();
     powerButton->addItem(I18n::text(QStringLiteral("common.off")), static_cast<int>(PowerSaver::Mode::Off));
-    powerButton->addItem(I18n::text(QStringLiteral("settings.performance.power_saver_battery")), static_cast<int>(PowerSaver::Mode::OnBattery));
+    // Without a battery it would never begin; a choice made before stays visible.
+    if (battery || mode == PowerSaver::Mode::OnBattery)
+      powerButton->addItem(I18n::text(QStringLiteral("settings.performance.power_saver_battery")), static_cast<int>(PowerSaver::Mode::OnBattery));
     powerButton->addItem(I18n::text(QStringLiteral("settings.performance.power_saver_always")), static_cast<int>(PowerSaver::Mode::Always));
-    powerButton->setCurrentIndex(powerButton->findData(static_cast<int>(saver ? saver->mode() : PowerSaver::storedMode())));
-    powerRow->setNote(saver && saver->isActive() ? I18n::text(QStringLiteral("settings.performance.power_saver_active")) : QString());
+    powerButton->setCurrentIndex(powerButton->findData(static_cast<int>(mode)));
+    // Plugged in, a laptop's choice is shown but cannot be changed.
+    const bool pluggedIn = saver && saver->isPluggedIn();
+    QString status;
+    if (saver && saver->isActive())
+      status = I18n::text(QStringLiteral("settings.performance.power_saver_active"));
+    else if (pluggedIn)
+      status = I18n::text(QStringLiteral("settings.performance.power_saver_plugged_in"));
+    powerRow->setStatus(status);
     powerRow->setUsable(saver != nullptr);
+    if (pluggedIn) {
+      powerButton->hidePopup();
+      powerButton->setEnabled(false);
+    }
+    powerButton->setToolTip(pluggedIn ? I18n::text(QStringLiteral("settings.performance.power_saver_locked")) : QString());
     powerRow->refit();
   };
   syncPower();
@@ -449,6 +469,8 @@ QWidget *SettingsPage::createPerformanceSection() {
   if (auto *saver = PowerSaver::instance()) {
     connect(saver, &PowerSaver::modeChanged, powerButton, syncPower);
     connect(saver, &PowerSaver::activeChanged, powerButton, syncPower);
+    connect(saver, &PowerSaver::powerSourceChanged, powerButton, syncPower);
+    saver->followPowerSource();
   }
   addRow(powerCard, powerRow);
   section.layout->addWidget(powerCard);

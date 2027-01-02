@@ -7,6 +7,7 @@
 #include "system_memory_pressure_monitor.h"
 #include "process_tree_memory.h"
 #include "tab_hover_preview.h"
+#include "i18n/i18n.h"
 #include "i18n/language_manager.h"
 
 #include <QApplication>
@@ -528,6 +529,7 @@ int main(int argc, char **argv) {
   // real battery state may arrive at any time, so each step sets its own.)
   {
     auto *choice = page.findChild<QComboBox *>(QStringLiteral("settings-power-saver-combo"));
+    powerSaver.setHasBattery(true);
     assert(choice && choice->count() == 3);
     const auto pick = [&](PowerSaver::Mode mode) { choice->setCurrentIndex(choice->findData(static_cast<int>(mode))); };
     const auto stored = [] { return QSettings().value(QStringLiteral("performance/powerSaver")).toString(); };
@@ -547,8 +549,23 @@ int main(int argc, char **argv) {
     perfManager->setSleepAfterMs(30 * 1000);
     check(perfManager->backgroundFreezeDelayMs() == 30 * 1000, "a shorter time stays");
     perfManager->setSleepAfterMs(0);
+    const auto shows = [&](const char *key) {
+      const QString text = I18n::text(QString::fromLatin1(key));
+      for (const auto *label : choice->parentWidget()->findChildren<QLabel *>())
+        if (!label->isHidden() && label->text() == text) return true;
+      return false;
+    };
+    check(shows("settings.performance.power_saver_active"), "the card says that it saves");
+    check(choice->isEnabled(), "can be changed on battery");
     powerSaver.setOnBattery(false);
     check(!powerSaver.isActive() && !powerSavingNow, "stops when plugged in");
+    check(shows("settings.performance.power_saver_plugged_in"), "the card says that the computer is plugged in");
+    check(!choice->isEnabled() && !choice->toolTip().isEmpty(), "cannot be changed while plugged in");
+    check(choice->currentData().toInt() == static_cast<int>(PowerSaver::Mode::OnBattery), "plugging in keeps the choice");
+    const auto *status = choice->parentWidget()->findChild<QLabel *>(QStringLiteral("settings-row-status"));
+    QCoreApplication::sendPostedEvents();
+    check(status && status->geometry().top() >= choice->geometry().bottom() && status->geometry().center().x() >= choice->geometry().left() &&
+              status->geometry().center().x() <= choice->geometry().right(), "the words stand below the button");
     check(perfManager->backgroundFreezeDelayMs() == 5 * 60 * 1000, "the usual time is back");
 
     pick(PowerSaver::Mode::Always);
@@ -556,6 +573,26 @@ int main(int argc, char **argv) {
     check(PowerSaver::storedMode() == PowerSaver::Mode::Always, "read back at the next start");
     powerSaver.setMode(PowerSaver::Mode::Off);
     check(choice->currentData().toInt() == static_cast<int>(PowerSaver::Mode::Off) && !powerSavingNow, "a change from elsewhere shows");
+    check(!choice->isEnabled(), "locked while off too");
+    powerSaver.setOnBattery(true);
+    check(choice->isEnabled() && choice->toolTip().isEmpty(), "unplugging unlocks it");
+    check(!shows("settings.performance.power_saver_plugged_in"), "no words while off on battery");
+    powerSaver.setOnBattery(false);
+
+    // A computer without a battery is not offered "on battery".
+    const auto offered = [&] { return choice->findData(static_cast<int>(PowerSaver::Mode::OnBattery)) >= 0; };
+    check(offered() && shows("settings.performance.power_saver"), "offered with a battery");
+    powerSaver.setHasBattery(false);
+    check(!offered() && choice->count() == 2, "not offered without a battery");
+    check(choice->isEnabled(), "a desktop computer can always change it");
+    check(shows("settings.performance.power_saver_no_battery"), "named power saver without a battery");
+    check(choice->currentData().toInt() == static_cast<int>(PowerSaver::Mode::Off), "the choice stays");
+    powerSaver.setOnBattery(false);
+    powerSaver.setMode(PowerSaver::Mode::OnBattery);
+    check(offered() && choice->currentData().toInt() == static_cast<int>(PowerSaver::Mode::OnBattery), "an earlier choice stays visible");
+    check(!shows("settings.performance.power_saver_plugged_in"), "no promise without a battery");
+    powerSaver.setMode(PowerSaver::Mode::Off);
+    powerSaver.setHasBattery(true);
   }
 
   const QStringList forbiddenTerms = {

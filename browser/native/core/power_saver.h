@@ -30,12 +30,21 @@ class PowerSaver : public QObject {
   bool isOnBattery() const { return onBattery_; }
   bool isActive() const { return active_; }
 
+  // For the settings card, which calls followPowerSource(): whether the
+  // computer has a battery at all (true until UPower answers), and whether a
+  // computer with one is known to be plugged in.
+  bool hasBattery() const { return hasBattery_; }
+  bool isPluggedIn() const { return hasBattery_ && sourceKnown_ && !onBattery_; }
+  void followPowerSource();
+
   // UPower's answer; tests call it too.
   void setOnBattery(bool onBattery);
+  void setHasBattery(bool hasBattery);
 
  signals:
   void modeChanged();
   void activeChanged(bool active);
+  void powerSourceChanged();
 
  private slots:
   void onPowerPropertiesChanged(const QString &interface, const QVariantMap &changed, const QStringList &invalidated);
@@ -47,6 +56,8 @@ class PowerSaver : public QObject {
 
   Mode mode_ = Mode::Off;
   bool onBattery_ = false;
+  bool hasBattery_ = true;
+  bool sourceKnown_ = false;
   bool active_ = false;
   bool watching_ = false;
 };

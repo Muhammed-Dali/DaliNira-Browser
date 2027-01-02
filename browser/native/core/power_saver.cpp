@@ -17,12 +17,14 @@ QString modeKey() { return QStringLiteral("performance/powerSaver"); }
 QString service() { return QStringLiteral("org.freedesktop.UPower"); }
 QString path() { return QStringLiteral("/org/freedesktop/UPower"); }
 QString properties() { return QStringLiteral("org.freedesktop.DBus.Properties"); }
+// UPower's sum of the computer's own batteries (not a mouse's or a phone's).
+QString batteryPath() { return QStringLiteral("/org/freedesktop/UPower/devices/DisplayDevice"); }
 QString onBatteryName() { return QStringLiteral("OnBattery"); }
 }  // namespace
 
 PowerSaver::PowerSaver(QObject *parent) : QObject(parent), mode_(storedMode()) {
   if (!theInstance) theInstance = this;
-  watchBattery();
+  if (mode_ == Mode::OnBattery) watchBattery();
   update();
 }
 
@@ -45,13 +47,13 @@ void PowerSaver::setMode(Mode mode) {
   QSettings().setValue(modeKey(), mode == Mode::Always      ? QStringLiteral("always")
                                   : mode == Mode::OnBattery ? QStringLiteral("battery")
                                                             : QStringLiteral("off"));
-  watchBattery();
+  if (mode_ == Mode::OnBattery) watchBattery();
   emit modeChanged();
   update();
 }
 
 void PowerSaver::watchBattery() {
-  if (mode_ != Mode::OnBattery || watching_) return;
+  if (watching_) return;
   QDBusConnection bus = QDBusConnection::systemBus();
   if (!bus.isConnected()) return;  // no system bus: never on battery
   watching_ = bus.connect(service(), path(), properties(), QStringLiteral("PropertiesChanged"), this,
@@ -70,6 +72,25 @@ void PowerSaver::readBattery() {
   });
 }
 
+void PowerSaver::followPowerSource() {
+  QDBusMessage ask = QDBusMessage::createMethodCall(service(), batteryPath(), properties(), QStringLiteral("Get"));
+  ask << QStringLiteral("org.freedesktop.UPower.Device") << QStringLiteral("IsPresent");
+  auto *answer = new QDBusPendingCallWatcher(QDBusConnection::systemBus().asyncCall(ask), this);
+  connect(answer, &QDBusPendingCallWatcher::finished, this, [this](QDBusPendingCallWatcher *finished) {
+    const QDBusPendingReply<QDBusVariant> reply = *finished;
+    // Without UPower "on battery" can never begin, as on a computer without one.
+    setHasBattery(!reply.isError() && reply.value().variant().toBool());
+    finished->deleteLater();
+  });
+  watchBattery();
+}
+
+void PowerSaver::setHasBattery(bool hasBattery) {
+  if (hasBattery_ == hasBattery) return;
+  hasBattery_ = hasBattery;
+  emit powerSourceChanged();
+}
+
 void PowerSaver::onPowerPropertiesChanged(const QString &interface, const QVariantMap &changed,
                                           const QStringList &invalidated) {
   if (interface != service()) return;
@@ -81,8 +102,11 @@ void PowerSaver::onPowerPropertiesChanged(const QString &interface, const QVaria
 }
 
 void PowerSaver::setOnBattery(bool onBattery) {
+  const bool news = !sourceKnown_ || onBattery_ != onBattery;
+  sourceKnown_ = true;
   onBattery_ = onBattery;
   update();
+  if (news) emit powerSourceChanged();
 }
 
 void PowerSaver::update() {

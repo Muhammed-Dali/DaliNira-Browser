@@ -275,7 +275,7 @@ void applySettingsAppearance(QWidget *page) {
     #settings-page QComboBox[durationButton="true"]::drop-down { width:0; border:none; }
     #settings-page QComboBox[durationButton="true"]::down-arrow { image:none; }
     QWidget[durationRow="true"] #settings-row-title:disabled, QWidget[durationRow="true"] #settings-row-description:disabled { color:#7b8b9c; }
-    #settings-row-note, #settings-sleep-obstacles-label, #settings-compress-sleeping-unavailable { color:%7; font-size:12px; }
+    #settings-row-note, #settings-row-status, #settings-sleep-obstacles-label, #settings-compress-sleeping-unavailable { background:transparent; color:%7; font-size:12px; }
     #settings-sleeping-count-label { font-weight:600; }
     #settings-page QSlider::sub-page:horizontal { background:%1; border-radius:2px; }
     #settings-page QSlider::handle:horizontal { border-color:%1; }

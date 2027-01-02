@@ -137,12 +137,14 @@ class DurationButton final : public QComboBox {
 
 // Icon, title, explanation and a duration button. In a narrow window the
 // button moves below the explanation. A row that does not apply now is
-// faded; `note` then says why.
+// faded; `note` then says why. `status` is a few words below the button:
+// what the choice does now.
 class DurationRow final : public QWidget {
  public:
   DurationRow(BrowserIcon icon, const QString &title, const QString &description, DurationButton *button, QWidget *parent)
       : QWidget(parent), icon_(new ThemedIconLabel(icon, this)), title_(new QLabel(title, this)),
-        description_(new QLabel(description, this)), note_(new QLabel(this)), button_(button) {
+        description_(new QLabel(description, this)), note_(new QLabel(this)),
+        status_(new QLabel(this)), button_(button) {
     setObjectName(QStringLiteral("settings-row"));
     setProperty("durationRow", true);
     title_->setObjectName(QStringLiteral("settings-row-title"));
@@ -155,11 +157,19 @@ class DurationRow final : public QWidget {
       text->addWidget(label);
     }
     note_->hide();
+    status_->setObjectName(QStringLiteral("settings-row-status"));
+    status_->setAlignment(Qt::AlignCenter);
+    status_->hide();
     button_->setParent(this);
+    side_ = new QVBoxLayout;
+    side_->setSpacing(5);
+    side_->addWidget(button_, 0, Qt::AlignHCenter);
+    side_->addWidget(status_);
     body_ = new QBoxLayout(QBoxLayout::LeftToRight);
     body_->setSpacing(14);
     body_->addLayout(text, 1);
-    body_->addWidget(button_, 0, Qt::AlignVCenter);
+    body_->addLayout(side_);
+    body_->setAlignment(side_, Qt::AlignVCenter);
     auto *line = new QHBoxLayout(this);
     line->setContentsMargins(kSide, 14, kSide, 14);
     line->setSpacing(kIconGap);
@@ -171,17 +181,22 @@ class DurationRow final : public QWidget {
                           static_cast<QWidget *>(description_), static_cast<QWidget *>(button_)})
       part->setEnabled(usable);
   }
+  void setTitle(const QString &title) { title_->setText(title); }
   void setNote(const QString &note) {
     note_->setText(note);
     note_->setVisible(!note.isEmpty());
   }
+  void setStatus(const QString &status) {
+    status_->setText(status);
+    status_->setVisible(!status.isEmpty());
+  }
   // The button's width changed.
   void refit() {
-    const bool narrow = width() - 2 * kSide - icon_->width() - kIconGap < button_->sizeHint().width() + kMinimumText;
+    const bool narrow = width() - 2 * kSide - icon_->width() - kIconGap < side_->sizeHint().width() + kMinimumText;
     const auto direction = narrow ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
     if (body_->direction() == direction) return;
     body_->setDirection(direction);
-    body_->setAlignment(button_, narrow ? Qt::AlignLeft : Qt::AlignVCenter);
+    body_->setAlignment(side_, narrow ? Qt::AlignLeft : Qt::AlignVCenter);
     button_->updateGeometry();  // else Qt keeps the size limit of the old alignment
     updateGeometry();
   }
@@ -195,9 +210,10 @@ class DurationRow final : public QWidget {
  private:
   static constexpr int kSide = 18, kIconGap = 14, kMinimumText = 260;
   ThemedIconLabel *icon_;
-  QLabel *title_, *description_, *note_;
+  QLabel *title_, *description_, *note_, *status_;
   DurationButton *button_;
   QBoxLayout *body_ = nullptr;
+  QVBoxLayout *side_ = nullptr;
 };
 
 }  // namespace dalinira::settings_ui
