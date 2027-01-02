@@ -89,6 +89,7 @@
 #include <QUdpSocket>
 #include <QUrlQuery>
 #include <QUuid>
+#include <QtEndian>
 #include <QVBoxLayout>
 
 #include <algorithm>
