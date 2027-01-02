@@ -104,7 +104,7 @@ assert.deepEqual(await look(WATCH, [button({ visible: false }), button()]), ['ne
 // until it is asked.
 PlayerSteps.register();
 assert.equal(registered.length, 1);
-assert.deepEqual(registered[0][1].matches.toSorted(), ['https://music.youtube.com/*', 'https://www.youtube.com/*', 'https://youtube.com/*']);
+assert.deepEqual([...registered[0][1].matches].sort(), ['https://music.youtube.com/*', 'https://www.youtube.com/*', 'https://youtube.com/*']);
 assert(!registered[0][1].allFrames && !registered[0][1].includeChrome && !registered[0][1].child.events);
 assert.doesNotMatch(source('DaliNiraPlayerSteps.sys.mjs'), /setInterval|setTimeout|MutationObserver|addEventListener/);
 
